@@ -168,8 +168,8 @@ impl ResolutionOutcome {
 /// A synthesized DNS answer produced inside styx.
 ///
 /// **The forged-answer honesty rule**:
-/// `ForgedAnswer::build` is the **only** mechanism to construct an answer
-/// invented by styx. It unconditionally clears the AD bit, attaches no RRSIG
+/// The constructors of `ForgedAnswer` are the **only** mechanism to construct an
+/// answer invented by styx. Each unconditionally clears the AD bit, attaches no RRSIG
 /// or DNSKEY records, applies a short TTL, and marks the outcome uncacheable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgedAnswer {
