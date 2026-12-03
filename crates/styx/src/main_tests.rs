@@ -58,6 +58,7 @@ async fn no_recursors(config: &ServerConfig) -> RecursionWiring {
         RecursionSection::default(),
         pool_config,
         config.query_timeout,
+        &Arc::new(SystemClock::new()),
     )
     .await
     .expect("a forwarder-only pool needs no recursion wiring")

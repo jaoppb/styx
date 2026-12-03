@@ -8,6 +8,7 @@
 //! `Indeterminate/ChainMaterialUnavailable`. It is never taken for an unsigned zone: that
 //! conflation is the downgrade this split exists to prevent.
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,11 +20,20 @@ use styx_dnssec::{
 use styx_proto::{Message, Name, Question, RData, RecordClass, RecordType, ResourceRecord};
 use styx_resolution::{SelectionStrategy, UpstreamPool};
 
-use crate::dnssec::material_cache::MaterialCache;
+use crate::dnssec::material_cache::{DsOrigin, MaterialCache, SourcedMaterial};
 use crate::dnssec::pushed::PushedReferrals;
+use crate::dnssec::zone_flights::{Fetched, ZoneFlights};
 
-/// Fetches chain material through `pool`, preferring DS RRsets `pushed` by recursors.
+/// Fetches chain material through the pool, preferring DS RRsets pushed by recursors.
+///
+/// Concurrent validations that need the same zone share one fetch, and what it ends with,
+/// a failure included, is kept for the next ones.
 pub struct PoolChainSource<S, U, C> {
+    fetcher: Arc<Fetcher<S, U, C>>,
+    flights: ZoneFlights,
+}
+
+struct Fetcher<S, U, C> {
     pool: Arc<UpstreamPool<S, U, C>>,
     pushed: Arc<PushedReferrals<C>>,
     cache: MaterialCache<C>,
@@ -51,49 +61,119 @@ where
         nsec3_cap: Nsec3IterationsCap,
     ) -> Self {
         Self {
-            pool,
-            pushed,
-            cache: MaterialCache::new(Arc::clone(&clock)),
-            clock,
-            query_timeout,
-            anchored: anchors
-                .as_slice()
-                .iter()
-                .map(|anchor| anchor.owner().clone())
-                .collect(),
-            nsec3_cap,
+            fetcher: Arc::new(Fetcher {
+                pool,
+                pushed,
+                cache: MaterialCache::new(Arc::clone(&clock)),
+                clock,
+                query_timeout,
+                anchored: anchors
+                    .as_slice()
+                    .iter()
+                    .map(|anchor| anchor.owner().clone())
+                    .collect(),
+                nsec3_cap,
+            }),
+            flights: ZoneFlights::default(),
         }
     }
 
-    async fn fetch(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
-        if self
-            .anchored
-            .iter()
-            .any(|anchor| anchor.eq_ignore_case(zone))
-        {
-            let dnskey = self.dnskey(zone).await?;
-            return Ok(ZoneCutMaterial::new(
-                zone.clone(),
-                Delegation::Apex { dnskey },
-            ));
-        }
-        let delegation = match self.pushed.ds_for(zone) {
-            Some(ds) => {
-                tracing::debug!(%zone, origin = "pushed", "DS taken from a recursor referral");
-                Delegation::Signed {
-                    ds,
-                    dnskey: self.dnskey(zone).await?,
-                }
+    /// Trusts the material of `zones` less, after a validation that used it ended Bogus: it
+    /// expires soon, and a pushed DS is dropped. Returns whether one was, so that asking
+    /// again may find other material.
+    pub fn distrust(&self, zones: &[Name]) -> bool {
+        let mut dropped = false;
+        for zone in zones {
+            if self.fetcher.cache.distrust(zone) == Some(DsOrigin::Pushed) {
+                self.fetcher.pushed.forget(zone);
+                dropped = true;
             }
-            None => self.pulled_delegation(zone).await?,
+        }
+        dropped
+    }
+}
+
+impl<S, U, C> ChainSource for PoolChainSource<S, U, C>
+where
+    S: SelectionStrategy + 'static,
+    U: Upstream + Clone + 'static,
+    C: Clock,
+{
+    async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
+        if let Some(fetched) = self.fetcher.cache.get(zone) {
+            return fetched;
+        }
+        let fetcher = Arc::clone(&self.fetcher);
+        let wanted = zone.clone();
+        self.flights
+            .join_or_lead(zone, || async move { fetcher.fetch_once(&wanted).await })
+            .await
+    }
+}
+
+impl<S, U, C> Fetcher<S, U, C>
+where
+    S: SelectionStrategy,
+    U: Upstream + Clone + 'static,
+    C: Clock,
+{
+    /// Fetches `zone`'s material and keeps the outcome, unless a fetch that ended between
+    /// the caller's cache lookup and this task has just done so.
+    async fn fetch_once(&self, zone: &Name) -> Fetched {
+        if let Some(fetched) = self.cache.get(zone) {
+            return fetched;
+        }
+        match self.fetch(zone).await {
+            Ok(found) => {
+                self.cache.keep(found.clone());
+                Ok(found.material)
+            }
+            Err(error) => {
+                self.cache.keep_failure(zone, error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    async fn fetch(&self, zone: &Name) -> Result<SourcedMaterial, ChainSourceError> {
+        let mut ds_origin = DsOrigin::Pulled;
+        let delegation = if self.anchored.contains(zone) {
+            Delegation::Apex {
+                dnskey: self.dnskey(zone).await?,
+            }
+        } else if let Some(ds) = self.pushed.ds_for(zone) {
+            ds_origin = DsOrigin::Pushed;
+            tracing::debug!(%zone, origin = "pushed", "DS taken from a recursor referral");
+            Delegation::Signed {
+                ds,
+                dnskey: self.dnskey(zone).await?,
+            }
+        } else {
+            self.pulled_delegation(zone).await?
         };
-        Ok(ZoneCutMaterial::new(zone.clone(), delegation))
+        Ok(SourcedMaterial {
+            material: ZoneCutMaterial::new(zone.clone(), delegation),
+            ds_origin,
+        })
     }
 
     /// Asks for the DS RRset at `zone`: a signed one makes a secure delegation, and its
     /// absence is classified from the parent's denial records.
+    ///
+    /// The DNSKEY RRset is asked for at the same time, so a secure delegation costs one
+    /// round trip. Its query is dropped as soon as the DS reply shows it is not needed.
     async fn pulled_delegation(&self, zone: &Name) -> Result<Delegation, ChainSourceError> {
-        let reply = self.ask(zone, RecordType::DS).await?;
+        let mut asking_dnskey = pin!(self.ask(zone, RecordType::DNSKEY));
+        let mut asking_ds = pin!(self.ask(zone, RecordType::DS));
+        let mut early_dnskey = None;
+        let reply = loop {
+            tokio::select! {
+                reply = &mut asking_ds => break reply?,
+                reply = &mut asking_dnskey, if early_dnskey.is_none() => {
+                    early_dnskey = Some(reply);
+                }
+            }
+        };
         let ds = signed_rrset(&reply.answers, zone, RecordType::DS);
         if ds.records.is_empty() {
             return self.classify_absence(zone, &reply);
@@ -101,9 +181,13 @@ where
         if ds.signatures.is_empty() {
             return Err(stripped(zone, RecordType::DS));
         }
+        let dnskey_reply = match early_dnskey {
+            Some(reply) => reply?,
+            None => asking_dnskey.await?,
+        };
         Ok(Delegation::Signed {
             ds,
-            dnskey: self.dnskey(zone).await?,
+            dnskey: signed_dnskey(zone, &dnskey_reply)?,
         })
     }
 
@@ -151,12 +235,7 @@ where
     }
 
     async fn dnskey(&self, zone: &Name) -> Result<SignedRrset, ChainSourceError> {
-        let reply = self.ask(zone, RecordType::DNSKEY).await?;
-        let dnskey = signed_rrset(&reply.answers, zone, RecordType::DNSKEY);
-        if dnskey.records.is_empty() || dnskey.signatures.is_empty() {
-            return Err(stripped(zone, RecordType::DNSKEY));
-        }
-        Ok(dnskey)
+        signed_dnskey(zone, &self.ask(zone, RecordType::DNSKEY).await?)
     }
 
     async fn ask(&self, zone: &Name, rtype: RecordType) -> Result<Message, ChainSourceError> {
@@ -175,20 +254,12 @@ where
     }
 }
 
-impl<S, U, C> ChainSource for PoolChainSource<S, U, C>
-where
-    S: SelectionStrategy,
-    U: Upstream + Clone + 'static,
-    C: Clock,
-{
-    async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
-        if let Some(material) = self.cache.get(zone) {
-            return Ok(material);
-        }
-        let material = self.fetch(zone).await?;
-        self.cache.keep(&material);
-        Ok(material)
+fn signed_dnskey(zone: &Name, reply: &Message) -> Result<SignedRrset, ChainSourceError> {
+    let dnskey = signed_rrset(&reply.answers, zone, RecordType::DNSKEY);
+    if dnskey.records.is_empty() || dnskey.signatures.is_empty() {
+        return Err(stripped(zone, RecordType::DNSKEY));
     }
+    Ok(dnskey)
 }
 
 /// The records of `rtype` owned by `owner`, and the RRSIGs over them.
@@ -221,7 +292,7 @@ fn covers_denial(record: &ResourceRecord) -> bool {
 }
 
 fn stripped(zone: &Name, rtype: RecordType) -> ChainSourceError {
-    tracing::warn!(
+    tracing::debug!(
         %zone,
         ?rtype,
         "upstream reply lacks the signed records DNSSEC requires; it may strip DNSSEC"

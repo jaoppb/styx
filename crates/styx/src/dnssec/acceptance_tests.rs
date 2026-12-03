@@ -22,16 +22,13 @@ use styx_resolution::{
 use styx_testkit::{DnsClient, FakeNameServer, FakeRole, ZoneScript};
 
 use super::test_zone::{a_record, clock, name, nsec, ZoneKey};
-use super::{DnssecValidator, PoolChainSource, PushedReferrals};
+use super::{test_log, DnssecValidator, PoolChainSource, PushedReferrals};
 
-const SIGNED: &str = "www.com.";
+pub(super) const SIGNED: &str = "www.com.";
 const BOGUS: &str = "bogus.com.";
 
-type Pool = UpstreamPool<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
-type Validator = DnssecValidator<
-    TestClock,
-    PoolChainSource<OrderedFailover, Do53Forwarder<TestClock>, TestClock>,
->;
+pub(super) type Pool = UpstreamPool<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
+pub(super) type Validator = DnssecValidator<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
 type Stage = CacheStage<
     ShardedAnswerCache<TestClock>,
     OrderedFailover,
@@ -43,7 +40,7 @@ type TestServer = Server<NoLocalRecords, AllowAllFilter, DiscardObserver, TestCl
 
 /// What a validating forwarder answers for a signed `com.` under `root`: the chain from the
 /// root down, a signed `www.com.`, and `bogus.com.` signed by a key nobody published.
-fn signed_world(root: &ZoneKey, com: &ZoneKey, stripped: bool) -> ZoneScript {
+pub(super) fn signed_world(root: &ZoneKey, com: &ZoneKey, stripped: bool) -> ZoneScript {
     let forger = ZoneKey::generate("com.");
     let www = name(SIGNED);
     let bogus = name(BOGUS);
@@ -79,7 +76,7 @@ fn signed_world(root: &ZoneKey, com: &ZoneKey, stripped: bool) -> ZoneScript {
     script
 }
 
-fn pool_to(upstream: &FakeNameServer, clock: &Arc<TestClock>) -> Arc<Pool> {
+pub(super) fn pool_to(upstream: &FakeNameServer, clock: &Arc<TestClock>) -> Arc<Pool> {
     let id = UpstreamId::new("validating-forwarder");
     let forwarder = Do53Forwarder::new(
         id.clone(),
@@ -110,6 +107,7 @@ struct Fixture {
 
 impl Fixture {
     async fn boot(mode: FailureMode, stripped: bool) -> Self {
+        test_log::install();
         let root = ZoneKey::generate(".");
         let com = ZoneKey::generate("com.");
         let upstream =
@@ -131,7 +129,7 @@ impl Fixture {
             &anchors,
             policy.nsec3_max_iterations,
         );
-        let validator = DnssecValidator::new(super::test_zone::clock(), policy, anchors, source);
+        let validator = DnssecValidator::new(Arc::clone(&clock), policy, anchors, source);
         let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock)));
         let stage = CacheStage::new(cache, pool, Arc::clone(&clock), Duration::from_secs(2))
             .with_validator(Arc::new(validator));

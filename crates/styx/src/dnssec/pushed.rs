@@ -7,15 +7,16 @@
 //! that child and the RRSIGs over them signed by that parent zone. The validator still
 //! authenticates every record against the parent's keys before relying on it.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use styx_core::Clock;
 use styx_dnssec::SignedRrset;
 use styx_proto::{Name, RData, RecordType, ResourceRecord};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
+
+use crate::dnssec::expiring_map::ExpiringMap;
+use crate::dnssec::lifetime::SignedLifetime;
 
 /// How many zones' DS RRsets are kept at once. Each is a few hundred bytes, and a referral
 /// stream an attacker steers cannot grow the store past this.
@@ -25,13 +26,7 @@ const MAX_ZONES: usize = 4096;
 #[derive(Debug)]
 pub struct PushedReferrals<C> {
     clock: Arc<C>,
-    zones: Mutex<HashMap<Name, PushedDs>>,
-}
-
-#[derive(Debug, Clone)]
-struct PushedDs {
-    ds: SignedRrset,
-    expires_at: Instant,
+    zones: ExpiringMap<SignedRrset, C>,
 }
 
 impl<C: Clock> PushedReferrals<C> {
@@ -39,57 +34,65 @@ impl<C: Clock> PushedReferrals<C> {
     #[must_use]
     pub fn new(clock: Arc<C>) -> Self {
         Self {
+            zones: ExpiringMap::new(Arc::clone(&clock), MAX_ZONES),
             clock,
-            zones: Mutex::new(HashMap::new()),
         }
     }
 
-    /// The signed DS RRset last pushed for `zone`, while its TTL lasts.
+    /// The signed DS RRset last pushed for `zone`, while it lasts: no longer than its TTLs,
+    /// its original TTL and its signatures allow (RFC 4035 §5.3.3), nor than the bound on
+    /// all chain material.
     #[must_use]
     pub fn ds_for(&self, zone: &Name) -> Option<SignedRrset> {
-        let now = self.clock.now_monotonic();
-        self.with_zones(|zones| {
-            zones
-                .get(&zone.to_canonical())
-                .filter(|pushed| pushed.expires_at > now)
-                .map(|pushed| pushed.ds.clone())
-        })
+        self.zones.get(zone)
     }
 
-    fn keep(&self, zone: Name, pushed: PushedDs, now: Instant) {
-        self.with_zones(|zones| {
-            if zones.len() >= MAX_ZONES && !zones.contains_key(&zone) {
-                zones.retain(|_, kept| kept.expires_at > now);
-            }
-            if zones.len() < MAX_ZONES || zones.contains_key(&zone) {
-                zones.insert(zone, pushed);
-            }
-        });
-    }
-
-    fn with_zones<R>(&self, operation: impl FnOnce(&mut HashMap<Name, PushedDs>) -> R) -> R {
-        let mut guard = match self.zones.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        operation(&mut guard)
+    /// Drops the DS RRset pushed for `zone`, so that the pool is asked for it instead.
+    pub fn forget(&self, zone: &Name) {
+        self.zones.remove(zone);
     }
 }
 
 impl<C: Clock> ChainMaterialSink for PushedReferrals<C> {
     fn push(&self, material: ChainMaterial) {
-        let now = self.clock.now_monotonic();
+        let now = self.clock.now_utc();
         for referral in material.referrals() {
-            if let Some(pushed) = in_bailiwick(referral, now) {
-                self.keep(referral.child_zone.to_canonical(), pushed, now);
-            }
+            let Some(ds) = in_bailiwick(referral) else {
+                continue;
+            };
+            let lifetime = SignedLifetime::of(ds.records.iter().chain(&ds.signatures), now);
+            self.zones
+                .insert(&referral.child_zone, ds, lifetime.shortest());
+        }
+    }
+}
+
+/// Where one recursor pushes its referrals.
+///
+/// The validator has one root of trust, so it can only use referrals from descents that
+/// start at the same root servers. When recursors are given different root hints, nothing
+/// says which of them see the public root: none of their referrals is kept, and the
+/// validator asks the pool for every DS.
+#[derive(Debug)]
+pub enum ReferralSink<C> {
+    /// Every recursor starts from the same root hints.
+    Kept(Arc<PushedReferrals<C>>),
+    /// Recursors start from different root hints.
+    Discarded,
+}
+
+impl<C: Clock> ChainMaterialSink for ReferralSink<C> {
+    fn push(&self, material: ChainMaterial) {
+        match self {
+            Self::Kept(store) => store.push(material),
+            Self::Discarded => {}
         }
     }
 }
 
 /// The referral's DS RRset, when it is the parent zone's to give: a child strictly below
 /// the parent, DS records owned by the child, and at least one RRSIG over them by the parent.
-fn in_bailiwick(referral: &SignedReferral, now: Instant) -> Option<PushedDs> {
+fn in_bailiwick(referral: &SignedReferral) -> Option<SignedRrset> {
     let SignedReferral {
         parent_zone,
         child_zone,
@@ -120,16 +123,7 @@ fn in_bailiwick(referral: &SignedReferral, now: Instant) -> Option<PushedDs> {
     if records.is_empty() || signatures.is_empty() {
         return None;
     }
-    let ttl = records
-        .iter()
-        .chain(&signatures)
-        .map(|record| record.ttl.seconds())
-        .min()?;
-    let expires_at = now.checked_add(Duration::from_secs(u64::from(ttl)))?;
-    Some(PushedDs {
-        ds: SignedRrset::new(records, signatures),
-        expires_at,
-    })
+    Some(SignedRrset::new(records, signatures))
 }
 
 #[cfg(test)]

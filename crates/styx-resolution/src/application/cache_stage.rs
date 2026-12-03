@@ -228,7 +228,7 @@ where
         let mut message = upstream_resp.message;
         let validation = match route {
             Some(_) => Validation::UNVALIDATED,
-            None => self.validator.validate(question, &message).await,
+            None => self.validator.validate(question, &message, deadline).await,
         };
         if validation.rejected && !ctx.query.header.checking_disabled {
             return Err(PipelineError::ValidationFailed(validation.status));

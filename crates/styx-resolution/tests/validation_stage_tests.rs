@@ -12,10 +12,10 @@ mod harness;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use harness::{DnsClient, TestClock, TestServer};
-use styx_core::UpstreamId;
+use styx_core::{Clock, UpstreamId};
 use styx_proto::{
     Header, Message, Name, Opcode, Opt, Question, RData, RecordClass, RecordType, ResourceRecord,
     ResponseCode, RrsigRdata, Ttl,
@@ -31,6 +31,7 @@ use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 const QNAME: &str = "www.example.com.";
 const NOW: u64 = 1_700_000_000;
 const RECORD_TTL: u32 = 300;
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn name(text: &str) -> Name {
     Name::from_ascii(text).unwrap_or_else(|_| Name::root())
@@ -96,6 +97,7 @@ fn query(asked: Asked) -> Message {
 struct ScriptedValidator {
     verdict: Mutex<Validation>,
     calls: AtomicUsize,
+    deadline: Mutex<Option<Instant>>,
 }
 
 impl ScriptedValidator {
@@ -103,6 +105,7 @@ impl ScriptedValidator {
         Arc::new(Self {
             verdict: Mutex::new(verdict),
             calls: AtomicUsize::new(0),
+            deadline: Mutex::new(None),
         })
     }
 
@@ -112,8 +115,14 @@ impl ScriptedValidator {
 }
 
 impl ResponseValidator for ScriptedValidator {
-    async fn validate(&self, _question: &Question, _response: &Message) -> Validation {
+    async fn validate(
+        &self,
+        _question: &Question,
+        _response: &Message,
+        deadline: Instant,
+    ) -> Validation {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        *self.deadline.lock().expect("deadline lock") = Some(deadline);
         *self.verdict.lock().expect("verdict lock")
     }
 }
@@ -195,13 +204,8 @@ impl Fixture {
         let pool = pool_of(&upstream, &clock);
         let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock)));
         let stage = Arc::new(
-            CacheStage::new(
-                Arc::clone(&cache),
-                pool,
-                Arc::clone(&clock),
-                Duration::from_secs(2),
-            )
-            .with_validator(validator),
+            CacheStage::new(Arc::clone(&cache), pool, Arc::clone(&clock), QUERY_TIMEOUT)
+                .with_validator(validator),
         );
         let server = TestServer::boot_with_terminal_and_clock(
             Arc::new(NoLocalRecords::new()),
@@ -459,6 +463,21 @@ async fn a_secure_answer_to_an_uncacheable_question_carries_ad_and_is_not_admitt
     assert_eq!(validator.calls.load(Ordering::SeqCst), 2);
     assert_eq!(fixture.upstream_queries(), 2);
     assert_eq!(fixture.cache.stats().admitted, 0);
+    fixture.shutdown().await;
+}
+
+/// Validation shares the request's deadline: it gets what the upstream exchange left, not a
+/// fresh timeout of its own.
+#[tokio::test]
+async fn the_validator_is_given_the_requests_own_deadline() {
+    let validator = ScriptedValidator::new(SECURE);
+    let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
+    let received_at = fixture.clock.now_monotonic();
+
+    fixture.ask(false).await;
+
+    let deadline = *validator.deadline.lock().expect("deadline lock");
+    assert_eq!(deadline, received_at.checked_add(QUERY_TIMEOUT));
     fixture.shutdown().await;
 }
 

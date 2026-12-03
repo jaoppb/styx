@@ -5,6 +5,8 @@
 //! [`RefusedTerminal`](crate::application::RefusedTerminal) is the pipeline's, and this layer
 //! may not name `infrastructure`.
 
+use std::time::Instant;
+
 use styx_proto::{Message, Question};
 
 use crate::domain::ports::validation::{ResponseValidator, Validation};
@@ -15,7 +17,12 @@ use crate::domain::ports::validation::{ResponseValidator, Validation};
 pub struct NoValidation;
 
 impl ResponseValidator for NoValidation {
-    async fn validate(&self, _question: &Question, _response: &Message) -> Validation {
+    async fn validate(
+        &self,
+        _question: &Question,
+        _response: &Message,
+        _deadline: Instant,
+    ) -> Validation {
         Validation::UNVALIDATED
     }
 }

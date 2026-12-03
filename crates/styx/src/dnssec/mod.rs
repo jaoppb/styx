@@ -7,12 +7,18 @@
 
 #[cfg(test)]
 mod acceptance_tests;
+mod expiring_map;
+mod lifetime;
 mod material_cache;
 mod pull;
 mod pushed;
 #[cfg(test)]
-mod test_zone;
+mod test_log;
+#[cfg(test)]
+pub mod test_zone;
 mod validator;
+mod verdict_warning;
+mod zone_flights;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,15 +28,14 @@ use styx_dnssec::{PinnedRootAnchor, TrustAnchorSource, ValidationPolicy};
 use styx_resolution::ConfiguredStrategy;
 
 pub use pull::PoolChainSource;
-pub use pushed::PushedReferrals;
+pub use pushed::{PushedReferrals, ReferralSink};
 pub use validator::DnssecValidator;
 
 use crate::pools::ConcretePool;
 use crate::upstream::PoolUpstream;
 
 /// The validator as wired in production.
-pub type ProductionValidator =
-    DnssecValidator<SystemClock, PoolChainSource<ConfiguredStrategy, PoolUpstream, SystemClock>>;
+pub type ProductionValidator = DnssecValidator<ConfiguredStrategy, PoolUpstream, SystemClock>;
 
 /// Builds the validator over the pinned IANA root anchors and the default policy, whose
 /// failure mode stays `WarnOnly` until the differential run against `unbound` has been read
@@ -52,5 +57,5 @@ pub fn production_validator(
         &anchors,
         policy.nsec3_max_iterations,
     );
-    DnssecValidator::new(SystemClock::new(), policy, anchors, source)
+    DnssecValidator::new(Arc::clone(clock), policy, anchors, source)
 }

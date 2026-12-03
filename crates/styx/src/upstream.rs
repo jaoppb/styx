@@ -16,7 +16,7 @@ use styx_recursion::infrastructure::infra_cache::MemoryInfraCache;
 use styx_recursion::infrastructure::sinks::DiagnosticsStore;
 use styx_resolution::Do53Forwarder;
 
-use crate::dnssec::PushedReferrals;
+use crate::dnssec::ReferralSink;
 
 /// The recursor as wired in production: system clock, Do53 transport, in-memory
 /// infrastructure cache, diagnostics published to a store for the admin layer, and the DS
@@ -25,7 +25,7 @@ pub type ProductionRecursor = Recursor<
     SystemClock,
     Do53Transport<SystemClock>,
     DiagnosticsStore,
-    PushedReferrals<SystemClock>,
+    ReferralSink<SystemClock>,
     MemoryInfraCache,
 >;
 

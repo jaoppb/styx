@@ -2,12 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_proto::Name;
+use styx_proto::{Name, Ttl};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 
-use super::PushedReferrals;
-use crate::dnssec::test_zone::{name, ZoneKey};
+use super::{PushedReferrals, MAX_ZONES};
+use crate::dnssec::test_zone::{self, name, ZoneKey};
 
 fn referral(parent: &ZoneKey, child: &ZoneKey) -> SignedReferral {
     SignedReferral {
@@ -24,7 +24,7 @@ fn push(store: &PushedReferrals<TestClock>, referral: SignedReferral) {
 }
 
 fn store() -> (Arc<TestClock>, PushedReferrals<TestClock>) {
-    let clock = Arc::new(TestClock::new());
+    let clock = Arc::new(test_zone::clock());
     (Arc::clone(&clock), PushedReferrals::new(clock))
 }
 
@@ -93,4 +93,67 @@ fn a_pushed_ds_rrset_lasts_its_ttl() {
     assert!(store.ds_for(com.zone()).is_some());
     clock.advance(Duration::from_secs(1));
     assert!(store.ds_for(com.zone()).is_none());
+}
+
+/// The TTL on the wire is not signed: RFC 4035 §5.3.3 bounds it by the original TTL, 300 s
+/// in the fixture.
+#[test]
+fn a_huge_wire_ttl_does_not_keep_a_pushed_ds_past_its_original_ttl() {
+    let (clock, store) = store();
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let mut huge = referral(&root, &com);
+    for record in &mut huge.ds_records {
+        record.ttl = Ttl::from_secs(u32::MAX);
+    }
+    push(&store, huge);
+
+    clock.advance(Duration::from_secs(299));
+    assert!(store.ds_for(com.zone()).is_some());
+    clock.advance(Duration::from_secs(1));
+    assert!(store.ds_for(com.zone()).is_none());
+}
+
+#[test]
+fn a_ds_rrset_whose_signature_has_expired_is_not_kept() {
+    let (clock, store) = store();
+    let com = ZoneKey::generate("com.");
+    clock.advance(Duration::from_secs(4000));
+
+    push(&store, referral(&ZoneKey::generate("."), &com));
+
+    assert_eq!(store.ds_for(com.zone()), None);
+}
+
+/// A referral stream an attacker steers evicts the zones nobody validates, not the one in
+/// use, and a zone already held is refreshed even when the store is full.
+#[test]
+fn a_full_store_keeps_the_zones_in_use_and_still_refreshes_them() {
+    let (clock, store) = store();
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let template = referral(&root, &com);
+    let under = |child: Name| {
+        let mut referral = template.clone();
+        for record in &mut referral.ds_records {
+            record.owner = child.clone();
+        }
+        referral.child_zone = child;
+        referral
+    };
+    push(&store, template.clone());
+    for index in 1..MAX_ZONES {
+        push(&store, under(name(&format!("n{index}."))));
+    }
+    assert!(store.ds_for(com.zone()).is_some());
+
+    push(&store, under(name("one-more.")));
+    assert!(store.ds_for(&name("n1.")).is_none());
+    assert!(store.ds_for(&name("n2.")).is_some());
+
+    clock.advance(Duration::from_secs(200));
+    push(&store, template.clone());
+    clock.advance(Duration::from_secs(200));
+    assert!(store.ds_for(com.zone()).is_some());
+    assert!(store.ds_for(&name("one-more.")).is_none());
 }

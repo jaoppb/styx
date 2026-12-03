@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
-use dnssec::{ProductionValidator, PushedReferrals};
+use dnssec::{ProductionValidator, PushedReferrals, ReferralSink};
 use pools::Pools;
 use styx_core::{SystemClock, SystemSleeper, UpstreamId};
 use styx_net::Do53Client;
@@ -122,7 +122,8 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
         Some(tls) => Some(encrypted::prepare(tls, Arc::clone(&clock)).await?),
         None => None,
     };
-    let recursion = RecursionWiring::load(recursion, pool_config, config.query_timeout).await?;
+    let recursion =
+        RecursionWiring::load(recursion, pool_config, config.query_timeout, &clock).await?;
     let pools = Pools::build(pool_config, &recursion, &clock)?;
     let answer_cache = build_cache(clock.clone(), &cache)?;
     let validator = dnssec::production_validator(
@@ -216,8 +217,8 @@ fn log_listeners<L, F, O, C, T>(server: &Server<L, F, O, C, T>) {
 
 /// Validated per-member recursion settings, each unique root-hints file loaded once,
 /// the diagnostics store the admin/web layer will read (Phase 11), shared by every
-/// recursor and keyed by member, and the store every recursor pushes its referrals' DS
-/// RRsets to for the DNSSEC validator.
+/// recursor and keyed by member, and the store recursors push their referrals' DS RRsets
+/// to for the DNSSEC validator (see [`ReferralSink`]).
 struct RecursionWiring {
     configs: BTreeMap<String, RecursionConfig>,
     hints: HashMap<PathBuf, RootHints>,
@@ -234,6 +235,7 @@ impl RecursionWiring {
         section: RecursionSection,
         pool_config: &PoolConfig,
         query_timeout: Duration,
+        clock: &Arc<SystemClock>,
     ) -> anyhow::Result<Self> {
         let recursors = pool_config.recursor_names();
         let mut configs = section.validate(&recursors, query_timeout)?;
@@ -259,7 +261,7 @@ impl RecursionWiring {
             configs,
             hints,
             diagnostics: Arc::new(DiagnosticsStore::new()),
-            chain_material: Arc::new(PushedReferrals::new(Arc::new(SystemClock::new()))),
+            chain_material: Arc::new(PushedReferrals::new(Arc::clone(clock))),
         })
     }
 
@@ -274,6 +276,18 @@ impl RecursionWiring {
             .get(&config.root_hints)
             .with_context(|| format!("missing loaded root hints for '{id}'"))?;
         Ok(MemberRecursion { config, hints })
+    }
+
+    /// Where every recursor pushes its referrals: the validator's store, unless the
+    /// recursors start from different root servers.
+    fn referral_sink(&self) -> ReferralSink<SystemClock> {
+        let mut roots = self.hints.values();
+        let first = roots.next();
+        if roots.all(|hints| Some(hints) == first) {
+            ReferralSink::Kept(Arc::clone(&self.chain_material))
+        } else {
+            ReferralSink::Discarded
+        }
     }
 
     fn recursor(
@@ -291,7 +305,7 @@ impl RecursionWiring {
                 clock: Arc::clone(clock),
                 transport: Arc::new(Do53Transport::new(client, DNS_PORT)),
                 diagnostics: Arc::clone(&self.diagnostics),
-                chain_material: Arc::clone(&self.chain_material),
+                chain_material: Arc::new(self.referral_sink()),
                 infra: Arc::new(MemoryInfraCache::new(config.capacity)),
             },
         ))

@@ -18,11 +18,12 @@ use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::PoolChainSource;
 use crate::dnssec::pushed::PushedReferrals;
-use crate::dnssec::test_zone::{a_record, name, nsec, ZoneKey};
+use crate::dnssec::test_zone::{self, a_record, name, nsec, ZoneKey};
 
 type Source = PoolChainSource<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
 
 struct Fixture {
+    clock: Arc<TestClock>,
     upstream: FakeNameServer,
     pushed: Arc<PushedReferrals<TestClock>>,
     source: Source,
@@ -33,7 +34,7 @@ impl Fixture {
         let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
             .await
             .unwrap();
-        let clock = Arc::new(TestClock::new());
+        let clock = Arc::new(test_zone::clock());
         let id = UpstreamId::new("validating-forwarder");
         let forwarder = Do53Forwarder::new(
             id.clone(),
@@ -59,16 +60,27 @@ impl Fixture {
         let source = PoolChainSource::new(
             pool,
             Arc::clone(&pushed),
-            clock,
+            Arc::clone(&clock),
             Duration::from_secs(1),
             &anchor.anchors(),
             Nsec3IterationsCap::DEFAULT,
         );
         Self {
+            clock,
             upstream,
             pushed,
             source,
         }
+    }
+
+    fn push_ds(&self, parent: &ZoneKey, child: &ZoneKey, ds: &ZoneKey) {
+        let mut material = ChainMaterial::default();
+        material.push_referral(SignedReferral {
+            parent_zone: parent.zone().clone(),
+            child_zone: child.zone().clone(),
+            ds_records: parent.signed(vec![ds.ds_record()]),
+        });
+        self.pushed.push(material);
     }
 
     fn asked(&self) -> Vec<(String, RecordType)> {
@@ -131,13 +143,7 @@ async fn a_pushed_ds_rrset_saves_the_ds_query() {
     let root = ZoneKey::generate(".");
     let com = ZoneKey::generate("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
-    let mut material = ChainMaterial::default();
-    material.push_referral(SignedReferral {
-        parent_zone: Name::root(),
-        child_zone: com.zone().clone(),
-        ds_records: root.signed(vec![com.ds_record()]),
-    });
-    fixture.pushed.push(material);
+    fixture.push_ds(&root, &com, &com);
 
     let material = fixture.source.material_for(com.zone()).await.unwrap();
 
@@ -229,4 +235,64 @@ async fn fetched_material_is_kept_for_the_next_validation() {
 
     assert_eq!(first, second);
     assert_eq!(fixture.upstream.received().len(), 2);
+}
+
+/// AGENTS.md: work shared between callers belongs to a task. Ten clients asking under one
+/// cold zone cost one DS and one DNSKEY query.
+#[tokio::test]
+async fn concurrent_misses_for_one_zone_share_one_fetch() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
+
+    let source = &fixture.source;
+    let (first, second, third) = tokio::join!(
+        source.material_for(com.zone()),
+        source.material_for(com.zone()),
+        source.material_for(com.zone()),
+    );
+
+    assert!(first.is_ok());
+    assert_eq!(first, second);
+    assert_eq!(second, third);
+    assert_eq!(fixture.upstream.received().len(), 2);
+}
+
+/// A stripping or dead upstream is not asked again for every client query, but is soon.
+#[tokio::test]
+async fn a_failed_fetch_is_remembered_for_a_few_seconds() {
+    let root = ZoneKey::generate(".");
+    let fixture = Fixture::boot(ZoneScript::new().origin(".", 300), &root).await;
+    let root_zone = Name::root();
+
+    assert!(fixture.source.material_for(&root_zone).await.is_err());
+    assert!(fixture.source.material_for(&root_zone).await.is_err());
+    assert_eq!(fixture.upstream.received().len(), 1);
+
+    fixture.clock.advance(Duration::from_secs(5));
+    assert!(fixture.source.material_for(&root_zone).await.is_err());
+    assert_eq!(fixture.upstream.received().len(), 2);
+}
+
+/// Once a validation that used it ends Bogus, a pushed DS gives way to the pool's.
+#[tokio::test]
+async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let stale = ZoneKey::generate("com.");
+    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
+    fixture.push_ds(&root, &com, &stale);
+    let ds_of = |material: Delegation| match material {
+        Delegation::Signed { ds, .. } => ds.records,
+        other => panic!("expected a signed delegation, got {other:?}"),
+    };
+    let zones = [Name::root(), com.zone().clone()];
+
+    let pushed = fixture.source.material_for(com.zone()).await.unwrap();
+    assert_eq!(ds_of(pushed.delegation), vec![stale.ds_record()]);
+    assert!(fixture.source.distrust(&zones));
+
+    let pulled = fixture.source.material_for(com.zone()).await.unwrap();
+    assert_eq!(ds_of(pulled.delegation), vec![com.ds_record()]);
+    assert!(!fixture.source.distrust(&zones));
 }

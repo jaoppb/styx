@@ -5,6 +5,7 @@
 //! AAAA filter — leave the pipeline before the cache stage, so they never reach it (ADR 0010).
 
 use std::future::Future;
+use std::time::Instant;
 
 use styx_proto::{Message, Question};
 
@@ -30,13 +31,15 @@ impl Validation {
 
 /// Port judging an upstream answer against the DNSSEC chain of trust.
 pub trait ResponseValidator: Send + Sync + 'static {
-    /// Validates `response`, the upstream answer to `question`.
+    /// Validates `response`, the upstream answer to `question`, by `deadline`: the
+    /// request's own, which the upstream exchange has already spent part of.
     ///
-    /// Never fails: a chain that cannot be built is a verdict
+    /// Never fails: a chain that cannot be built, or not in time, is a verdict
     /// ([`SecurityStatus::Indeterminate`]), not an error.
     fn validate(
         &self,
         question: &Question,
         response: &Message,
+        deadline: Instant,
     ) -> impl Future<Output = Validation> + Send;
 }
