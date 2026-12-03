@@ -30,7 +30,7 @@ query_timeout_secs = 5
 
 # Answer every AAAA question NOERROR with no records, without asking an upstream, so
 # clients on a network with a broken IPv6 path fall back to IPv4. A local record for the
-# name still answers, and a blocked name is still blocked.
+# name still answers, localhost still answers ::1, and a blocked name is still blocked.
 # filter_aaaa = false
 
 # doh_canary answers use-application-dns.net NXDOMAIN, which tells Firefox to keep its

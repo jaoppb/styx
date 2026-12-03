@@ -6,7 +6,7 @@
 
 mod harness;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use harness::{CommandableUpstream, DnsClient};
@@ -112,6 +112,7 @@ impl Fixture {
             clock.clone(),
         )
         .with_locally_served(config.locally_served())
+        .with_filter_aaaa(config.filter_aaaa)
         .with_terminal(Arc::new(stage));
         let server = Server::bind(
             config,
@@ -190,6 +191,25 @@ async fn test_localhost_answers_the_loopback_address() {
         Some(&RData::A(Ipv4Addr::LOCALHOST))
     );
     fixture.assert_locally_served(&response, "localhost.", RecordType::A);
+
+    fixture.server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn test_localhost_answers_the_ipv6_loopback_with_filter_aaaa_on() {
+    let mut fixture = Fixture::boot("filter_aaaa = true").await.expect("boot");
+
+    let response = fixture
+        .ask("localhost.", RecordType::AAAA)
+        .await
+        .expect("answer");
+
+    assert_eq!(response.header.rcode, ResponseCode::NOERROR);
+    assert_eq!(
+        response.answers.first().map(|record| &record.rdata),
+        Some(&RData::Aaaa(Ipv6Addr::LOCALHOST))
+    );
+    fixture.assert_locally_served(&response, "localhost.", RecordType::AAAA);
 
     fixture.server.shutdown().await.expect("shutdown");
 }

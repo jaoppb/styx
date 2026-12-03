@@ -79,6 +79,12 @@ conditional entry added later within a minute rather than three hours.
   someone needs it.
 - RFC 6303 §3 asks for AA=1 on these answers. `conform_to_query` clears AA on every reply,
   since styx is a recursive resolver, and this stage does not change that.
+- RFC 6761 §6.3 and §6.4 say the answers for `localhost` and `invalid` cannot be modified
+  by local configuration. A local record for either name still wins, because one rule for
+  every local record is simpler than an exception for two names, and only the operator
+  can write one. A conditional domain still never does, as decided above.
+- `localhost` AAAA answers `::1` even with `filter_aaaa` on, as this stage runs before the
+  AAAA filter: the loopback address does not depend on the network's IPv6 path.
 - The zones added to the IANA registry after RFC 6303 (`64.100.in-addr.arpa` to
   `127.100.in-addr.arpa` by RFC 7793, `home.arpa` by RFC 8375, `resolver.arpa`,
   `service.arpa`) are not served. `home.arpa` in particular belongs to the home router,
