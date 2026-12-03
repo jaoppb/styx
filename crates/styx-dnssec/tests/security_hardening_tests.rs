@@ -107,9 +107,6 @@ async fn test_validator_memoises_zone_descent_across_cname_chain() {
     let inner = InMemoryChainSource::new();
     inner.insert_cut(root.apex_cut());
     inner.insert_cut(example.signed_cut(&root));
-    for label in ["a.example.", "b.example.", "c.example."] {
-        inner.record_not_a_cut(name(label));
-    }
 
     let c1 = record(
         &name("a.example."),
@@ -144,9 +141,9 @@ async fn test_validator_memoises_zone_descent_across_cname_chain() {
     .await;
 
     assert_eq!(outcome.verdict, ValidationVerdict::Secure);
-    // Only 5 unique names fetched across 3 CNAME links: `.`, `example.`, `a.example.`,
-    // `b.example.`, and `c.example.` (root and `example.` are memoised after link 1).
-    assert_eq!(counting.calls.load(Ordering::Relaxed), 5);
+    // `.` and `example.` once each across 3 CNAME links: memoised after link 1, and every
+    // descent stops at `example.`, the signer.
+    assert_eq!(counting.calls.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -329,21 +326,21 @@ async fn test_descent_allows_35_non_cut_labels_and_enforces_max_zone_cuts() {
     let deep_name = name(&deep);
     mark_non_cuts(&source, &deep_name, &Name::root());
 
-    let answer = a_record(&deep_name, 1);
+    // Unsigned, so no signer ends the descent early and every label is probed.
     let mut message = query(&deep_name, RecordType::A);
-    message
-        .answers
-        .push(root.sign(std::slice::from_ref(&answer)));
-    message.answers.push(answer);
+    message.answers.push(a_record(&deep_name, 1));
 
-    let ok_outcome = Validator::new(
+    let deep_outcome = Validator::new(
         clock(),
         ValidationPolicy::default(),
         TrustAnchors::new(root.anchor()),
     )
     .validate(&message, &source)
     .await;
-    assert_eq!(ok_outcome.verdict, ValidationVerdict::Secure);
+    assert_eq!(
+        deep_outcome,
+        ValidationOutcome::bogus(VerdictReason::NoValidRrsig)
+    );
 
     let child_a = ZoneKey::generate(&name("a."));
     let child_b = ZoneKey::generate(&name("b.a."));
