@@ -13,7 +13,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use styx_proto::{Message, RData, Ttl};
+use styx_proto::{Message, RData, RrsigRdata, Ttl};
 
 /// RFC 1982 half-range: a serial-number difference at or past it means "before", not "after".
 const SERIAL_HALF_RANGE: u32 = 0x8000_0000;
@@ -22,17 +22,24 @@ const SERIAL_HALF_RANGE: u32 = 0x8000_0000;
 /// `message` expires: zero for one already expired, `None` when the message has no RRSIG.
 #[must_use]
 pub fn remaining_signature_life(message: &Message, now: SystemTime) -> Option<Ttl> {
-    let now = serial_seconds(now);
     message
         .answers
         .iter()
         .chain(&message.authorities)
         .filter_map(|record| match &record.rdata {
-            RData::Rrsig(signature) => Some(seconds_until(signature.signature_expiration(), now)),
+            RData::Rrsig(signature) => Some(time_to_expiration(signature, now)),
             _ => None,
         })
         .min()
-        .map(Ttl::from_secs)
+}
+
+/// The time left at `now` before `signature` expires: zero for one already expired.
+#[must_use]
+pub fn time_to_expiration(signature: &RrsigRdata, now: SystemTime) -> Ttl {
+    Ttl::from_secs(seconds_until(
+        signature.signature_expiration(),
+        serial_seconds(now),
+    ))
 }
 
 /// Lowers every answer and authority TTL above `limit` to it.

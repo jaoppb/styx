@@ -7,29 +7,35 @@ use crate::infrastructure::admission::WARN_INTERVAL;
 
 /// What a caller does with one occurrence of the warned-about event.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     /// Log now, reporting how many occurrences were suppressed since the previous line.
-    Emit { suppressed: u64 },
+    Emit {
+        /// Occurrences held back since that line.
+        suppressed: u64,
+    },
     /// Do not log. `flush` is `Some` for the first suppression of an interval, which must
     /// arrange to report the count once the interval closes.
-    Suppressed { flush: Option<FlushPlan> },
+    Suppressed {
+        /// The report to arrange, if this occurrence is the one to arrange it.
+        flush: Option<FlushPlan>,
+    },
 }
 
 /// When, and on behalf of which interval, a suppressed count is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FlushPlan {
+pub struct FlushPlan {
     epoch: Instant,
     after: Duration,
 }
 
 impl FlushPlan {
     /// How long to wait before calling [`WarnGate::flush`].
-    pub(crate) const fn after(&self) -> Duration {
+    pub const fn after(&self) -> Duration {
         self.after
     }
 
     /// The interval this plan reports, to be handed back to [`WarnGate::flush`].
-    pub(crate) const fn epoch(&self) -> Instant {
+    pub const fn epoch(&self) -> Instant {
         self.epoch
     }
 }
@@ -48,13 +54,13 @@ struct GateState {
 /// closes even if no further occurrence ever arrives. A line emitted by a later occurrence
 /// first takes the count itself, which supersedes the plan.
 #[derive(Debug, Default)]
-pub(crate) struct WarnGate {
+pub struct WarnGate {
     state: Mutex<GateState>,
 }
 
 impl WarnGate {
     /// Records one occurrence at `now`.
-    pub(crate) fn record(&self, now: Instant) -> Verdict {
+    pub fn record(&self, now: Instant) -> Verdict {
         let Ok(mut state) = self.state.lock() else {
             return Verdict::Suppressed { flush: None };
         };
@@ -89,7 +95,7 @@ impl WarnGate {
     ///
     /// Returns `None` when a later line already reported it, or when nothing was suppressed.
     /// Otherwise the report is itself a line, so it opens the next interval.
-    pub(crate) fn flush(&self, epoch: Instant, now: Instant) -> Option<u64> {
+    pub fn flush(&self, epoch: Instant, now: Instant) -> Option<u64> {
         let mut state = self.state.lock().ok()?;
         if state.last_emitted != Some(epoch) {
             return None;
