@@ -52,6 +52,8 @@ jobs:
           mkdir -p "$staging"
           cp "target/${{ matrix.target }}/release/styx" "$staging/"
           cp README.md "$staging/" 2>/dev/null || true
+          # What the README's systemd steps install, at the paths they have in the repository.
+          cp --parents packaging/styx.toml config/named.root packaging/systemd/styx.service "$staging/"
           tar czf "${staging}.tar.gz" "$staging"
           sha256sum "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
 
@@ -100,7 +102,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Lower-cases the repository for the image name, and tags the image
-      # with the release version.
+      # with the release version. A pre-release gets its exact version alone,
+      # never the `major.minor` tag.
       - id: meta
         uses: docker/metadata-action@v6
         with:
