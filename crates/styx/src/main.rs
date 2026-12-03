@@ -14,6 +14,7 @@
 //! the DoT/DoH certificate and exits; `styx health [address]` exits 0 when a resolver
 //! answers there.
 
+mod command;
 mod encrypted;
 mod health;
 mod pools;
@@ -22,12 +23,12 @@ mod recursion_wiring_tests;
 mod upstream;
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
+use command::Invocation;
 use pools::Pools;
 use styx_core::{SystemClock, SystemSleeper, UpstreamId};
 use styx_net::Do53Client;
@@ -60,34 +61,23 @@ type ConcreteStage = CacheStage<ConcreteCache, ConfiguredStrategy, PoolUpstream,
 type ConcretePipeline =
     Pipeline<NoLocalRecords, AllowAllFilter, DiscardObserver, SystemClock, ConcreteStage>;
 
-/// The `pin` subcommand's name, the one argument that is not a config path: a config file
-/// named `pin` is passed as `./pin`.
-const PIN_COMMAND: &str = "pin";
-
-const PIN_USAGE: &str = "usage: styx pin [config]";
-
 /// Dispatches to the resolver, to `styx pin` or to `styx health`.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next() {
-        Some(command) if command == PIN_COMMAND => pin(args).await,
-        Some(command) if command == health::HEALTH_COMMAND => health::health(args).await,
+        Some(name) if name == command::PIN.name => pin(args).await,
+        Some(name) if name == command::HEALTH.name => health::health(args).await,
         path => run(path).await,
     }
 }
 
 /// Prints the SPKI pin of the DoT/DoH certificate named by the config, or the usage.
-async fn pin(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
+async fn pin(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     init_tracing(LogOutput::Stderr);
-    let config = args.next();
-    if args.next().is_some() {
-        bail!("too many arguments; {PIN_USAGE}");
-    }
-    if matches!(config.as_deref(), Some("-h" | "--help")) {
-        writeln!(std::io::stdout().lock(), "{PIN_USAGE}").context("failed to write the usage")?;
+    let Invocation::Run(config) = command::PIN.parse(args)? else {
         return Ok(());
-    }
+    };
     let path = config_path(config).await?;
     let content = read_config(&path).await?;
     let tls = TlsConfig::from_toml_str(&content)

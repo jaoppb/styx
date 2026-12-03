@@ -119,17 +119,24 @@ async fn health_passes_against_a_running_resolver_whose_upstream_never_answers()
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let resolver = start_resolver(&write_config(&scratch(), silent.local_addr().unwrap()).await);
 
-    let started = Instant::now();
     let output = health(&[resolver.address.to_string()]);
 
+    // A check routed to the silent upstream would get no answer within its own timeout,
+    // which is shorter than the resolver's query timeout.
     assert!(output.status.success(), "{}", text(&output.stderr));
-    // The resolver answers the check itself; a check routed to the silent upstream would
-    // only end at the five-second query timeout.
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+}
+
+#[test]
+fn health_fails_when_a_bound_socket_never_answers() {
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap();
+
+    let output = health(&[address.to_string()]);
+
+    assert!(!output.status.success());
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains(&address.to_string()), "{stderr}");
+    assert!(stderr.contains("timed out"), "{stderr}");
 }
 
 #[test]
@@ -146,11 +153,23 @@ fn health_fails_naming_the_address_when_nothing_answers() {
 }
 
 #[test]
-fn health_rejects_an_argument_that_is_not_a_socket_address() {
+fn health_rejects_a_host_name_showing_what_an_address_looks_like() {
     let output = health(&["localhost".into()]);
 
     assert!(!output.status.success());
-    assert!(text(&output.stderr).contains("localhost"));
+    let stderr = text(&output.stderr);
+    for expected in ["localhost", "127.0.0.1:53", "[::1]:53"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
+fn health_refuses_surplus_arguments_with_its_usage() {
+    let output = health(&["127.0.0.1:53".into(), "surplus".into()]);
+
+    assert!(!output.status.success());
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("usage: styx health [address]"), "{stderr}");
 }
 
 #[test]
