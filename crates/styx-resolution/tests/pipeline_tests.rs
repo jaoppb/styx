@@ -74,6 +74,10 @@ impl CountingObserver {
             details: Mutex::new(Vec::new()),
         }
     }
+
+    fn first_outcome(&self) -> Option<ResolutionOutcome> {
+        self.outcomes.lock().ok()?.first().cloned()
+    }
 }
 
 impl QueryObserver for CountingObserver {
@@ -195,13 +199,7 @@ async fn test_local_records_short_circuit_filter() {
     );
 
     // 3. Observer recorded LocalRecord source and uncacheable
-    let outcome = observer
-        .outcomes
-        .lock()
-        .expect("lock")
-        .first()
-        .expect("outcome")
-        .clone();
+    let outcome = observer.first_outcome().expect("outcome");
     assert_eq!(outcome.source(), AnswerSource::LocalRecord);
     assert!(!outcome.is_cacheable());
     assert!(outcome.is_forged());
@@ -237,13 +235,7 @@ async fn test_filter_policy_block_honesty() {
     assert!(resp.answers.is_empty(), "NXDOMAIN carries no answers");
     assert_eq!(filter.consulted.load(Ordering::SeqCst), 1);
 
-    let outcome = observer
-        .outcomes
-        .lock()
-        .expect("lock")
-        .first()
-        .expect("outcome")
-        .clone();
+    let outcome = observer.first_outcome().expect("outcome");
     assert_eq!(outcome.source(), AnswerSource::Blocked);
     assert!(outcome.is_forged());
     assert!(!outcome.is_cacheable());
@@ -278,13 +270,7 @@ async fn test_a_local_record_wins_over_a_locally_served_name() {
             Some(&RData::A(Ipv4Addr::new(192, 168, 1, 1))),
             "{name}: the operator's record, not the built-in answer"
         );
-        let outcome = observer
-            .outcomes
-            .lock()
-            .expect("lock")
-            .first()
-            .expect("outcome")
-            .clone();
+        let outcome = observer.first_outcome().expect("outcome");
         assert_eq!(outcome.source(), AnswerSource::LocalRecord, "{name}");
 
         server.shutdown().await.expect("shutdown");
@@ -320,13 +306,7 @@ async fn test_a_blocklisted_doh_canary_is_locally_served_not_blocked() {
         0,
         "the locally served stage short-circuits the filter"
     );
-    let outcome = observer
-        .outcomes
-        .lock()
-        .expect("lock")
-        .first()
-        .expect("outcome")
-        .clone();
+    let outcome = observer.first_outcome().expect("outcome");
     assert_eq!(outcome.source(), AnswerSource::LocallyServed);
 
     server.shutdown().await.expect("shutdown");
