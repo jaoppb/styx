@@ -18,6 +18,11 @@ const DOCKERFILE: &str = include_str!(concat!(
     "/../../packaging/docker/Dockerfile"
 ));
 
+/// Whether the Dockerfile has exactly this instruction, as opposed to a comment naming it.
+fn has_instruction(instruction: &str) -> bool {
+    DOCKERFILE.lines().any(|line| line.trim() == instruction)
+}
+
 #[test]
 fn the_packaged_config_listens_on_every_address_on_the_exposed_port() {
     let server = ServerConfig::from_toml_str(PACKAGED_CONFIG).unwrap();
@@ -26,7 +31,7 @@ fn the_packaged_config_listens_on_every_address_on_the_exposed_port() {
         server.listen_addrs,
         vec!["0.0.0.0:53".parse::<SocketAddr>().unwrap()]
     );
-    assert!(DOCKERFILE.contains("EXPOSE 53/udp 53/tcp"));
+    assert!(has_instruction("EXPOSE 53/udp 53/tcp"));
 }
 
 #[test]
@@ -51,6 +56,24 @@ fn the_packaged_root_hints_are_where_the_image_copies_them() {
     let root_hints = recursion.for_member("recursor").unwrap().root_hints;
 
     assert_eq!(root_hints, Path::new("/etc/styx/named.root"));
-    assert!(DOCKERFILE.contains("COPY named.root /etc/styx/named.root"));
-    assert!(DOCKERFILE.contains("COPY styx.toml /etc/styx/styx.toml"));
+    assert!(has_instruction("COPY named.root /etc/styx/named.root"));
+    assert!(has_instruction("COPY styx.toml /etc/styx/styx.toml"));
+}
+
+#[test]
+fn the_image_stops_with_the_signal_styx_drains_on() {
+    assert!(has_instruction("STOPSIGNAL SIGINT"));
+}
+
+#[test]
+fn the_image_healthcheck_runs_styx_health() {
+    let healthcheck = DOCKERFILE
+        .lines()
+        .find(|line| line.starts_with("HEALTHCHECK "))
+        .unwrap();
+
+    assert!(
+        healthcheck.ends_with(r#"CMD ["/styx", "health"]"#),
+        "{healthcheck}"
+    );
 }

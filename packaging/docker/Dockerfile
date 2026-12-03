@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # The static musl binary the release workflow already built, on an empty base. Nothing is
 # compiled here and nothing runs, so one build covers every platform without emulation.
 #
