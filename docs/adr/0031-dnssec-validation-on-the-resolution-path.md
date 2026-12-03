@@ -79,15 +79,17 @@ material lives for the least of its TTLs, its RRSIGs' original TTLs, the time to
 earliest signature expiration (RFC 4035 §5.3.3) and one hour. When a validation ends
 Bogus, everything that validation consulted lives 60 s more at most, as unbound's
 `BOGUS_KEY_TTL`; and if one of its DS RRsets had been pushed, that DS is dropped and the
-answer is validated once more, with the DS of the pool. A failed fetch is remembered for
-5 s (RFC 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. The stores are bounded
-and evict the zone used least recently. Non-cuts and failures have a store of their own,
-so that names a client makes up cannot push out the root and the TLDs.
+answer is validated once more, with the DS of the pool. A failed fetch is remembered for 5
+s (RFC 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. A pushed DS with no
+DNSKEY RRset to match it is dropped at once, and the pool is asked for the DS. The stores
+are bounded and evict the zone used least recently. Non-cuts and failures have a store of
+their own, so that names a client makes up cannot push out the root and the TLDs.
 
 **Concurrent validations share one fetch per zone, and each ends at its request's
-deadline.** The fetch belongs to a detached task that keeps its own result. The DS and
-DNSKEY RRsets of a zone are asked for at the same time. A validation that runs out of time
-is `Indeterminate/ChainMaterialUnavailable`.
+deadline.** The fetch belongs to a detached task that keeps its own result. At most 512
+run at once, since a fetch outlives a client that gives up; past that a zone is
+unavailable. The DS and DNSKEY RRsets of a zone are asked for at the same time. A
+validation that runs out of time is `Indeterminate/ChainMaterialUnavailable`.
 
 **The descent stops at the signer the response names.** The validator used to probe every
 label down to the owner, up to 127 DS queries for a name the client chooses. It now walks

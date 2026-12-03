@@ -70,9 +70,9 @@ impl<V: Clone, C: Clock> ExpiringMap<V, C> {
         });
     }
 
-    /// Drops what is held for `zone`.
-    pub fn remove(&self, zone: &Name) {
-        self.with_entries(|entries| entries.remove(zone));
+    /// Drops what is held for `zone`, returning whether anything was.
+    pub fn remove(&self, zone: &Name) -> bool {
+        self.with_entries(|entries| entries.remove(zone))
     }
 
     /// Lets the value held for `zone` live at most `limit` longer. Never extends it.
@@ -122,10 +122,12 @@ impl<V: Clone> Entries<V> {
         self.by_zone.insert(zone.clone(), entry);
     }
 
-    fn remove(&mut self, zone: &Name) {
-        if let Some(entry) = self.by_zone.remove(zone) {
-            self.by_use.remove(&entry.last_use);
-        }
+    fn remove(&mut self, zone: &Name) -> bool {
+        let Some(entry) = self.by_zone.remove(zone) else {
+            return false;
+        };
+        self.by_use.remove(&entry.last_use);
+        true
     }
 
     fn evict_least_recent(&mut self) -> bool {

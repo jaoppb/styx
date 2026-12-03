@@ -296,3 +296,46 @@ async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
     assert_eq!(ds_of(pulled.delegation), vec![com.ds_record()]);
     assert!(!fixture.source.distrust(&zones));
 }
+
+/// A DS forged for an unsigned zone has no DNSKEY to go with it. It must not keep the zone
+/// unavailable for as long as it is held: the parent's signed denial decides.
+#[tokio::test]
+async fn a_pushed_ds_without_a_dnskey_gives_way_to_the_parents_denial() {
+    let root = ZoneKey::generate(".");
+    let insecure = ZoneKey::generate("insecure.");
+    let proof = root.signed(vec![nsec(
+        insecure.zone(),
+        &name("zzz."),
+        &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
+    )]);
+    let script = ZoneScript::new()
+        .origin(".", 300)
+        .denial("insecure.", RecordType::DS, proof);
+    let fixture = Fixture::boot(script, &root).await;
+    fixture.push_ds(&root, &insecure, &insecure);
+
+    let material = fixture.source.material_for(insecure.zone()).await.unwrap();
+
+    assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
+    assert_eq!(fixture.pushed.ds_for(insecure.zone()), None);
+}
+
+/// Material with a zero TTL is never held, so its origin is unknown; the pushed DS it was
+/// built on must still give way.
+#[tokio::test]
+async fn a_distrusted_pushed_ds_is_dropped_even_when_its_material_was_not_held() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let mut dnskey = com.dnskey_rrset();
+    for record in &mut dnskey {
+        record.ttl = styx_proto::Ttl::from_secs(0);
+    }
+    let script = ZoneScript::new().answer("com.", RecordType::DNSKEY, dnskey);
+    let fixture = Fixture::boot(script, &root).await;
+    fixture.push_ds(&root, &com, &ZoneKey::generate("com."));
+    assert!(fixture.source.material_for(com.zone()).await.is_ok());
+
+    assert!(fixture.source.distrust(&[com.zone().clone()]));
+
+    assert_eq!(fixture.pushed.ds_for(com.zone()), None);
+}

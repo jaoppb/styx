@@ -81,12 +81,14 @@ where
     /// Trusts the material of `zones` less, after a validation that used it ended Bogus: it
     /// expires soon, and a pushed DS is dropped. Returns whether one was, so that asking
     /// again may find other material.
+    ///
+    /// Material too short-lived to be held leaves no origin to look at, so a DS still pushed
+    /// for such a zone is taken for the one it was built on.
     pub fn distrust(&self, zones: &[Name]) -> bool {
         let mut dropped = false;
         for zone in zones {
-            if self.fetcher.cache.distrust(zone) == Some(DsOrigin::Pushed) {
-                self.fetcher.pushed.forget(zone);
-                dropped = true;
+            if self.fetcher.cache.distrust(zone) != Some(DsOrigin::Pulled) {
+                dropped |= self.fetcher.pushed.forget(zone);
             }
         }
         dropped
@@ -136,25 +138,40 @@ where
     }
 
     async fn fetch(&self, zone: &Name) -> Result<SourcedMaterial, ChainSourceError> {
-        let mut ds_origin = DsOrigin::Pulled;
-        let delegation = if self.anchored.contains(zone) {
-            Delegation::Apex {
-                dnskey: self.dnskey(zone).await?,
-            }
-        } else if let Some(ds) = self.pushed.ds_for(zone) {
-            ds_origin = DsOrigin::Pushed;
-            tracing::debug!(%zone, origin = "pushed", "DS taken from a recursor referral");
-            Delegation::Signed {
-                ds,
-                dnskey: self.dnskey(zone).await?,
-            }
-        } else {
-            self.pulled_delegation(zone).await?
-        };
-        Ok(SourcedMaterial {
+        let sourced = |delegation, ds_origin| SourcedMaterial {
             material: ZoneCutMaterial::new(zone.clone(), delegation),
             ds_origin,
-        })
+        };
+        if self.anchored.contains(zone) {
+            let dnskey = self.dnskey(zone).await?;
+            return Ok(sourced(Delegation::Apex { dnskey }, DsOrigin::Pulled));
+        }
+        if let Some(delegation) = self.pushed_delegation(zone).await {
+            return Ok(sourced(delegation, DsOrigin::Pushed));
+        }
+        Ok(sourced(
+            self.pulled_delegation(zone).await?,
+            DsOrigin::Pulled,
+        ))
+    }
+
+    /// The secure delegation a pushed DS RRset makes with the zone's DNSKEY RRset.
+    ///
+    /// A pushed DS is not authenticated yet, and a forged one for an unsigned zone has no
+    /// DNSKEY RRset to go with it: it is dropped, so that the pool's answer decides.
+    async fn pushed_delegation(&self, zone: &Name) -> Option<Delegation> {
+        let ds = self.pushed.ds_for(zone)?;
+        match self.dnskey(zone).await {
+            Ok(dnskey) => {
+                tracing::debug!(%zone, origin = "pushed", "DS taken from a recursor referral");
+                Some(Delegation::Signed { ds, dnskey })
+            }
+            Err(error) => {
+                tracing::debug!(%zone, %error, "pushed DS dropped: no DNSKEY to match it");
+                self.pushed.forget(zone);
+                None
+            }
+        }
     }
 
     /// Asks for the DS RRset at `zone`: a signed one makes a secure delegation, and its

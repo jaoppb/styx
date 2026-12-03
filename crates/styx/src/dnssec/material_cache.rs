@@ -109,7 +109,9 @@ impl<C: Clock> MaterialCache<C> {
     pub fn distrust(&self, zone: &Name) -> Option<DsOrigin> {
         let origin = self.cuts.get(zone)?.ds_origin;
         match origin {
-            DsOrigin::Pushed => self.cuts.remove(zone),
+            DsOrigin::Pushed => {
+                self.cuts.remove(zone);
+            }
             DsOrigin::Pulled => self.cuts.shorten(zone, REJECTED_LIFETIME),
         }
         Some(origin)

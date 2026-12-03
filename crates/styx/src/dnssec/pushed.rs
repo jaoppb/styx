@@ -48,8 +48,9 @@ impl<C: Clock> PushedReferrals<C> {
     }
 
     /// Drops the DS RRset pushed for `zone`, so that the pool is asked for it instead.
-    pub fn forget(&self, zone: &Name) {
-        self.zones.remove(zone);
+    /// Returns whether there was one.
+    pub fn forget(&self, zone: &Name) -> bool {
+        self.zones.remove(zone)
     }
 }
 

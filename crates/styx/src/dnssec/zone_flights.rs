@@ -10,7 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use styx_dnssec::{ChainSourceError, ZoneCutMaterial};
 use styx_proto::Name;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
+
+/// How many fetches run at once. A client that resets its stream frees its query slot while
+/// the fetch it started goes on, so the query budget does not bound them.
+const MAX_FLIGHTS: usize = 512;
 
 /// What fetching one zone's material ended with.
 pub type Fetched = Result<ZoneCutMaterial, ChainSourceError>;
@@ -18,22 +22,40 @@ pub type Fetched = Result<ZoneCutMaterial, ChainSourceError>;
 type Pending = Mutex<HashMap<Name, watch::Receiver<Option<Fetched>>>>;
 
 /// The fetches in flight, by zone.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ZoneFlights {
     pending: Arc<Pending>,
+    slots: Arc<Semaphore>,
+}
+
+impl Default for ZoneFlights {
+    fn default() -> Self {
+        Self::with_capacity(MAX_FLIGHTS)
+    }
 }
 
 impl ZoneFlights {
+    /// No fetch in flight, and at most `capacity` at once.
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            pending: Arc::default(),
+            slots: Arc::new(Semaphore::new(capacity)),
+        }
+    }
+
     /// Joins the fetch in flight for `zone`, or hands `fetch()` to a task and awaits that.
     ///
     /// The entry goes before the result is published, so `fetch` must have stored the
-    /// result wherever a later caller looks first.
+    /// result wherever a later caller looks first. With every slot taken, a zone not in
+    /// flight is unavailable at once, and nothing remembers it as failed.
     pub async fn join_or_lead<F, Fut>(&self, zone: &Name, fetch: F) -> Fetched
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Fetched> + Send + 'static,
     {
-        let mut receiver = self.receiver(zone, fetch);
+        let Some(mut receiver) = self.receiver(zone, fetch) else {
+            return Err(ChainSourceError::Unavailable(zone.clone()));
+        };
         let published = receiver.wait_for(Option::is_some).await;
         match published.as_deref() {
             Ok(Some(fetched)) => fetched.clone(),
@@ -41,15 +63,16 @@ impl ZoneFlights {
         }
     }
 
-    fn receiver<F, Fut>(&self, zone: &Name, fetch: F) -> watch::Receiver<Option<Fetched>>
+    fn receiver<F, Fut>(&self, zone: &Name, fetch: F) -> Option<watch::Receiver<Option<Fetched>>>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Fetched> + Send + 'static,
     {
         let mut pending = lock(&self.pending);
         if let Some(receiver) = pending.get(zone) {
-            return receiver.clone();
+            return Some(receiver.clone());
         }
+        let slot = Arc::clone(&self.slots).try_acquire_owned().ok()?;
         let (result, receiver) = watch::channel(None);
         pending.insert(zone.clone(), receiver.clone());
         drop(pending);
@@ -62,9 +85,10 @@ impl ZoneFlights {
         tokio::spawn(async move {
             let fetched = fetching.await;
             drop(entry);
+            drop(slot);
             result.send_replace(Some(fetched));
         });
-        receiver
+        Some(receiver)
     }
 }
 
@@ -144,5 +168,35 @@ mod tests {
 
         assert_eq!(panicked, Err(ChainSourceError::Unavailable(name("com."))));
         assert_eq!(retried, not_a_cut(&zone));
+    }
+
+    /// Clients that come and go must not pile up detached fetches.
+    #[tokio::test]
+    async fn fetches_past_the_bound_are_refused_until_a_slot_is_free() {
+        let flights = ZoneFlights::with_capacity(1);
+        let (com, org) = (name("com."), name("org."));
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let abandoned = flights.join_or_lead(&com, || {
+            slow_fetch(com.clone(), Arc::clone(&fetches), Arc::clone(&release))
+        });
+        assert!(tokio::time::timeout(Duration::from_millis(20), abandoned)
+            .await
+            .is_err());
+
+        let refused = flights
+            .join_or_lead(&org, || std::future::ready(not_a_cut(&name("org."))))
+            .await;
+        release.notify_one();
+        let joined = flights
+            .join_or_lead(&com, || std::future::ready(not_a_cut(&name("com."))))
+            .await;
+        let admitted = flights
+            .join_or_lead(&org, || std::future::ready(not_a_cut(&name("org."))))
+            .await;
+
+        assert_eq!(refused, Err(ChainSourceError::Unavailable(org.clone())));
+        assert_eq!(joined, not_a_cut(&com));
+        assert_eq!(admitted, not_a_cut(&org));
     }
 }
