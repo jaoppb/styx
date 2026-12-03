@@ -100,7 +100,8 @@ styx/
 │   │                           # pools.rs: the main and conditional upstream pools;
 │   │                           # encrypted.rs: certificate, TLS setup and `styx pin`;
 │   │                           # dnssec/: the ResponseValidator adapter over styx-dnssec,
-│   │                           # pushed DS store, pool chain source, material cache
+│   │                           # pushed DS store, pool chain source (one shared fetch per
+│   │                           # zone), material cache, throttled verdict warning
 │   ├── styx-proto/             # Shared foundation: DNS wire codec (owned domain types)
 │   │   └── src/
 │   │       ├── domain/         # Wire types: Header, Question, Name, Record, RData, EDNS

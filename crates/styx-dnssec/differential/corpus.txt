@@ -10,7 +10,8 @@
 # that sets DO (AD is "ad" when set, "-" when clear). HARD_FAIL_RCODE is the RCODE once 6d.9
 # has flipped the failure mode; every other field is the same after the flip, except that a
 # SERVFAIL carries no AD. Under WarnOnly a Bogus answer is served with AD clear, so the bogus
-# family's verdict is read from the log ("DNSSEC validation completed", verdict=Bogus).
+# family's verdict is read from the log ("DNSSEC validation completed", verdict=Bogus, at
+# debug: run styx with RUST_LOG=info,styx_dnssec=debug).
 #
 # Observed on 2026-11-27 with delv (BIND 9.20.31) and through 1.1.1.1. Where styx's
 # algorithm policy differs from those validators the line says so; such a disagreement

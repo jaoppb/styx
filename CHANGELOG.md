@@ -12,11 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DNSSEC validation on every upstream answer, forwarded or recursed, against the pinned
   IANA root anchors. A Secure answer carries AD for a client that set DO or AD; AD from an
   upstream is never passed on. The failure mode is `WarnOnly` for now: a Bogus or
-  Indeterminate verdict is logged at `warn` and the answer is served without AD, until the
-  differential run against unbound has been read. Under `HardFail` such a verdict is
-  SERVFAIL, except for a client that set CD, which gets the answer without AD. A Secure
-  answer is cached no longer than its earliest signature is valid. Answers from a
-  conditional route are not validated. See ADR 0031.
+  Indeterminate verdict raises a throttled `warn` (with per-answer detail at `debug`) and the
+  answer is served without AD, until the differential run against unbound has been read.
+  Under `HardFail` a Bogus verdict is SERVFAIL, and so is an Indeterminate one unless no
+  trust anchor covers the name (`NoPathToAnchor`). A client that set CD gets the answer
+  without AD instead. A Secure answer is cached no longer than its earliest signature is
+  valid. Answers from a conditional route are not validated. See ADR 0031.
 - DNS over TLS and DNS over HTTPS (HTTP/2, `GET` and `POST`) listeners, configured in a new
   `[tls]` section and off by default. They answer through the same pipeline as UDP and TCP.
   An operator certificate is named with `cert_path` and `key_path`; without them styx
