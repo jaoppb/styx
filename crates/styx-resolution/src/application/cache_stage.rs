@@ -176,7 +176,11 @@ where
         deadline: std::time::Instant,
     ) -> Result<ResolutionResponse, PipelineError> {
         let validated = self.resolve_validated(ctx, question, deadline).await?;
-        Ok(validated.into_response(false))
+        let uncacheable = Validated {
+            cacheable: false,
+            ..validated
+        };
+        Ok(uncacheable.into_response())
     }
 
     async fn resolve_and_admit(
@@ -193,7 +197,7 @@ where
                     .map_err(|e| PipelineError::Internal(e.to_string()))?;
             let _ = self.cache.admit(self.admission.evaluate(request));
         }
-        Ok(validated.into_response(true))
+        Ok(validated.into_response())
     }
 
     /// Resolves `question` upstream and judges the answer: AD reflects only styx's own
@@ -250,17 +254,18 @@ where
 struct Validated {
     message: styx_proto::Message,
     source: ResolvedSource,
-    /// Whether the answer may enter the cache: not a refused verdict served to a CD=1
-    /// client, and not signed for less time than the cache's TTL floor would keep it.
+    /// Whether the answer may enter the cache: not the answer to an uncacheable question,
+    /// not a refused verdict served to a CD=1 client, and not signed for less time than the
+    /// cache's TTL floor would keep it.
     cacheable: bool,
 }
 
 impl Validated {
-    fn into_response(self, cacheable: bool) -> ResolutionResponse {
+    fn into_response(self) -> ResolutionResponse {
         let outcome = ResolutionOutcome::Resolved {
             source: self.source,
             rcode: self.message.header.rcode,
-            cacheable: cacheable && self.cacheable,
+            cacheable: self.cacheable,
             authentic_data: self.message.header.authentic_data,
         };
         ResolutionResponse::new(self.message, outcome)

@@ -180,7 +180,9 @@ fn pool_of(
 
 impl Fixture {
     async fn boot(validator: Arc<ScriptedValidator>, signed_for: u32) -> Self {
-        let script = ZoneScript::new().answer(QNAME, RecordType::A, signed_answer(signed_for));
+        let script = ZoneScript::new()
+            .answer(QNAME, RecordType::A, signed_answer(signed_for))
+            .answer(QNAME, RecordType::ANY, signed_answer(signed_for));
         let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
             .await
             .expect("fake upstream");
@@ -229,6 +231,18 @@ impl Fixture {
     async fn ask_as(&self, asked: Asked) -> Message {
         DnsClient::new()
             .query_udp(self.server.udp_addr(), &query(asked))
+            .await
+            .expect("reply")
+    }
+
+    /// Asks for `ANY`, a question the cache has no key for.
+    async fn ask_uncacheable(&self) -> Message {
+        let mut asked = query(VALIDATING);
+        if let Some(question) = asked.questions.first_mut() {
+            question.qtype = RecordType::ANY;
+        }
+        DnsClient::new()
+            .query_udp(self.server.udp_addr(), &asked)
             .await
             .expect("reply")
     }
@@ -413,6 +427,38 @@ async fn a_cd1_client_gets_the_same_verdict_from_an_entry_a_cd0_query_filled() {
     assert_eq!(fixture.cache.stats().hits, 1);
     assert!(checking_disabled.header.checking_disabled);
     assert!(checking_disabled.header.authentic_data);
+    fixture.shutdown().await;
+}
+
+/// An uncacheable question skips the cache, not the verdict.
+#[tokio::test]
+async fn a_refused_answer_to_an_uncacheable_question_is_servfail() {
+    let validator = ScriptedValidator::new(BOGUS_REJECTED);
+    let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
+
+    let reply = fixture.ask_uncacheable().await;
+
+    assert_eq!(reply.header.rcode, ResponseCode::SERVFAIL);
+    assert!(reply.answers.is_empty());
+    assert_eq!(validator.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.cache.stats().admitted, 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_secure_answer_to_an_uncacheable_question_carries_ad_and_is_not_admitted() {
+    let validator = ScriptedValidator::new(SECURE);
+    let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
+
+    let first = fixture.ask_uncacheable().await;
+    let second = fixture.ask_uncacheable().await;
+
+    assert_eq!(first.header.rcode, ResponseCode::NOERROR);
+    assert!(first.header.authentic_data);
+    assert!(second.header.authentic_data);
+    assert_eq!(validator.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.upstream_queries(), 2);
+    assert_eq!(fixture.cache.stats().admitted, 0);
     fixture.shutdown().await;
 }
 
