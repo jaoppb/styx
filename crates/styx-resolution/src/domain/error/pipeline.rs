@@ -11,6 +11,7 @@ use thiserror::Error;
 /// Every variant maps totally to an explicit DNS [`ResponseCode`],
 /// ensuring no query is silently dropped on failure.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PipelineError {
     /// The incoming query violates DNS wire specifications (QDCOUNT != 1 or corrupt).
     #[error("malformed query")]
