@@ -39,6 +39,9 @@ impl<C: Clock> Validator<C> {
     }
 
     /// Evaluates a DNS message and returns a [`ValidationOutcome`].
+    ///
+    /// Runs on every upstream answer and its events name what the client asked, so all of
+    /// them are at `debug`; a caller that wants a warning raises its own, throttled.
     pub async fn validate<S: ChainSource>(
         &self,
         message: &Message,
@@ -48,40 +51,27 @@ impl<C: Clock> Validator<C> {
             return ValidationOutcome::indeterminate(VerdictReason::MalformedResponse);
         };
 
-        let span = tracing::info_span!(
+        let span = tracing::debug_span!(
             "dnssec_validate",
             qname = %question.qname,
             qtype = %question.qtype.value(),
         );
-        let outcome = self
-            .validate_inner(message, question, chain_source)
-            .instrument(span)
-            .await;
-
-        self.log_outcome(&outcome);
-        outcome
+        async {
+            let outcome = self.validate_inner(message, question, chain_source).await;
+            self.log_outcome(&outcome);
+            outcome
+        }
+        .instrument(span)
+        .await
     }
 
     fn log_outcome(&self, outcome: &ValidationOutcome) {
-        let failure_mode = self.authenticator.policy().failure_mode;
-        match outcome.verdict {
-            ValidationVerdict::Bogus | ValidationVerdict::Indeterminate => {
-                tracing::warn!(
-                    verdict = ?outcome.verdict,
-                    reason = ?outcome.reason,
-                    ?failure_mode,
-                    "DNSSEC validation completed"
-                );
-            }
-            ValidationVerdict::Secure | ValidationVerdict::Insecure => {
-                tracing::info!(
-                    verdict = ?outcome.verdict,
-                    reason = ?outcome.reason,
-                    ?failure_mode,
-                    "DNSSEC validation completed"
-                );
-            }
-        }
+        tracing::debug!(
+            verdict = ?outcome.verdict,
+            reason = ?outcome.reason,
+            failure_mode = ?self.authenticator.policy().failure_mode,
+            "DNSSEC validation completed"
+        );
     }
 
     /// Validates every link of the answer chain in the zone that signs it, then the

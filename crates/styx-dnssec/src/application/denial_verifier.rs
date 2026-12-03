@@ -77,7 +77,7 @@ pub(crate) fn authenticated_denial_proof<C: Clock>(
         .authenticate_unexpanded(denial_records.iter().copied(), signatures, keys, budget)
         .map_err(ValidationOutcome::bogus)?;
     DenialProof::from_records(&denial_records).map_err(|error| {
-        tracing::warn!(%error, "failed to construct denial proof from records");
+        tracing::debug!(%error, "failed to construct denial proof from records");
         ValidationOutcome::from(error)
     })
 }
@@ -117,7 +117,7 @@ pub(crate) fn verify_denial_proofs<C: Clock>(
     match proof.verify(signer_zone, qname, qtype, rcode, cap) {
         Ok(strength) => denial_outcome(strength),
         Err(error) => {
-            tracing::warn!(%error, %qname, ?qtype, ?rcode, "denial of existence verification failed");
+            tracing::debug!(%error, %qname, ?qtype, ?rcode, "denial of existence verification failed");
             ValidationOutcome::from(error)
         }
     }
