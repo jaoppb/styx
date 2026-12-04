@@ -1,4 +1,4 @@
-# ADR 0031 — styx answers locally served zones, special-use names and the DoH canary itself
+# ADR 0032 — styx answers locally served zones, special-use names and the DoH canary itself
 
 - **Status**: accepted
 - **Date**: 2026-11-26
