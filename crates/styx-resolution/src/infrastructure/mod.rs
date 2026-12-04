@@ -30,7 +30,7 @@ pub mod tcp_connection;
 pub mod tls;
 pub mod udp;
 pub mod udp_socket;
-mod warn_gate;
+pub mod warn_gate;
 
 pub use admission::{ConnectionBudget, ConnectionPermit, ListenerShared, QueryBudget, QueryPermit};
 pub use cache::{Eviction, EvictionReport, ShardedAnswerCache, DEFAULT_SHARDS};

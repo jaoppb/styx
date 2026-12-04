@@ -851,6 +851,20 @@ Norm 14.
 
 **Do not merge with 6a, 6b or 6c.**
 
+> **Status (#133, 2026-11-27).** 6d.2 to 6d.7 are wired, with the failure mode still
+> `WarnOnly`; 6d.8 and 6d.9 remain. The choices this group left open are recorded in
+> ADR 0031: upstream queries always carry DO=1 and CD=1 rather than the client's bits (no
+> request flags on `Upstream`); CD=1 lifts enforcement but validation always runs; 6d.6
+> bounds the cache entry by its earliest RRSIG instead of re-validating on a hit; answers
+> from a conditional route are not validated. Both adapters live in the binary as
+> `PushedReferrals` and `PoolChainSource`. `MaterialOrigin` was not introduced in the
+> validator's types: the chain source keeps a DS RRset's origin for itself, to drop a pushed
+> one that ended Bogus, and logs it only when the DS was pushed. Two more departures:
+> `ValidationOutcome::refuses_under` takes the place of the `enforced` flag of 6a and 6d.9,
+> and the corpus of 6d.7 uses the algorithm matrix at `rootcanary.net`, not
+> `rootcanary.org`. The per-validation span and outcome are at `debug`, and the `warn` of
+> 6d.5 is throttled and names no question (Norm 7, read with the client's privacy in mind).
+
 #### 6d.1 — Define `ChainSource`, `ChainMaterial`, `ZoneCutMaterial`
 
 1. Responsibility: the port through which the validator obtains chain material, and the

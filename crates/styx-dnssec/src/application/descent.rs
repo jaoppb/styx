@@ -207,7 +207,7 @@ async fn fetch_material<S: ChainSource>(
     zone: &Name,
 ) -> Result<ZoneCutMaterial, ValidationOutcome> {
     let material = chain_source.material_for(zone).await.map_err(|error| {
-        tracing::warn!(%zone, %error, "DNSSEC chain material unavailable");
+        tracing::debug!(%zone, %error, "DNSSEC chain material unavailable");
         ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable)
     })?;
     if !material.zone.eq_ignore_case(zone) {
@@ -311,7 +311,7 @@ fn verify_ds_denial<C: Clock>(
         authenticator.policy().nsec3_max_iterations,
     );
     result.map_err(|error| {
-        tracing::warn!(%zone, %error, "DS-absence denial proof failed verification");
+        tracing::debug!(%zone, %error, "DS-absence denial proof failed verification");
         ValidationOutcome::from(error)
     })
 }

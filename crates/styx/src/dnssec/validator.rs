@@ -1,0 +1,151 @@
+//! The resolution path's [`ResponseValidator`] port, implemented over `styx-dnssec`.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+use styx_core::{Clock, Upstream};
+use styx_dnssec::{
+    ChainSource, ChainSourceError, FailureMode, TrustAnchors, ValidationOutcome, ValidationPolicy,
+    ValidationVerdict, Validator, VerdictReason, ZoneCutMaterial,
+};
+use styx_proto::{Message, Name, Question};
+use styx_resolution::{ResponseValidator, SecurityStatus, SelectionStrategy, Validation};
+
+use crate::dnssec::pull::PoolChainSource;
+use crate::dnssec::verdict_warning::VerdictWarning;
+
+/// Validates every upstream answer with `styx-dnssec`'s [`Validator`], fed by the pool.
+pub struct DnssecValidator<S, U, C: Clock> {
+    validator: Validator<Arc<C>>,
+    source: PoolChainSource<S, U, C>,
+    clock: Arc<C>,
+    warning: Arc<VerdictWarning<C>>,
+    mode: FailureMode,
+}
+
+impl<S, U, C> DnssecValidator<S, U, C>
+where
+    S: SelectionStrategy + 'static,
+    U: Upstream + Clone + 'static,
+    C: Clock,
+{
+    /// Judges answers under `policy` against `anchors`, refusing the verdicts its failure
+    /// mode refuses.
+    #[must_use]
+    pub fn new(
+        clock: Arc<C>,
+        policy: ValidationPolicy,
+        anchors: TrustAnchors,
+        source: PoolChainSource<S, U, C>,
+    ) -> Self {
+        let mode = policy.failure_mode;
+        Self {
+            validator: Validator::new(Arc::clone(&clock), policy, anchors),
+            source,
+            warning: VerdictWarning::new(Arc::clone(&clock), mode),
+            clock,
+            mode,
+        }
+    }
+
+    /// Validates `response`, and once more when it ends Bogus on a DS RRset a recursor
+    /// pushed: that DS is dropped, so the second validation asks the pool for it.
+    async fn judge(&self, response: &Message) -> ValidationOutcome {
+        let first = self.judge_once(response).await;
+        if first.may_differ {
+            return self.judge_once(response).await.outcome;
+        }
+        first.outcome
+    }
+
+    async fn judge_once(&self, response: &Message) -> Judged {
+        let consulted = ConsultedZones::new(&self.source);
+        let outcome = self.validator.validate(response, &consulted).await;
+        let may_differ = outcome.verdict == ValidationVerdict::Bogus
+            && self.source.distrust(&consulted.into_zones());
+        Judged {
+            outcome,
+            may_differ,
+        }
+    }
+}
+
+struct Judged {
+    outcome: ValidationOutcome,
+    /// Whether a pushed DS was dropped, so that validating again may end otherwise.
+    may_differ: bool,
+}
+
+impl<S, U, C> ResponseValidator for DnssecValidator<S, U, C>
+where
+    S: SelectionStrategy + 'static,
+    U: Upstream + Clone + 'static,
+    C: Clock,
+{
+    async fn validate(
+        &self,
+        _question: &Question,
+        response: &Message,
+        deadline: Instant,
+    ) -> Validation {
+        let remaining = deadline.saturating_duration_since(self.clock.now_monotonic());
+        let outcome = match tokio::time::timeout(remaining, self.judge(response)).await {
+            Ok(outcome) => outcome,
+            Err(_) => ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable),
+        };
+        let status = match outcome.verdict {
+            ValidationVerdict::Secure => SecurityStatus::Secure,
+            ValidationVerdict::Insecure => SecurityStatus::Insecure,
+            ValidationVerdict::Bogus => SecurityStatus::Bogus,
+            ValidationVerdict::Indeterminate => SecurityStatus::Indeterminate,
+        };
+        if matches!(
+            status,
+            SecurityStatus::Bogus | SecurityStatus::Indeterminate
+        ) {
+            self.warning.record(&outcome);
+        }
+        Validation {
+            status,
+            rejected: outcome.refuses_under(self.mode),
+        }
+    }
+}
+
+/// A chain source that remembers which zones one validation asked it about, so that a Bogus
+/// verdict can be held against the material it rests on.
+struct ConsultedZones<'a, T> {
+    source: &'a T,
+    zones: Mutex<Vec<Name>>,
+}
+
+impl<'a, T> ConsultedZones<'a, T> {
+    fn new(source: &'a T) -> Self {
+        Self {
+            source,
+            zones: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Name>> {
+        match self.zones.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn into_zones(self) -> Vec<Name> {
+        std::mem::take(&mut *self.lock())
+    }
+}
+
+impl<T: ChainSource> ChainSource for ConsultedZones<'_, T> {
+    async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
+        self.lock().push(zone.clone());
+        self.source.material_for(zone).await
+    }
+}
+
+#[cfg(test)]
+#[path = "validator_tests.rs"]
+mod tests;

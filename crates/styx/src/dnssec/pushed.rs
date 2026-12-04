@@ -1,0 +1,132 @@
+//! The push half of the validator's chain source (Phase 06, 6d.2): the DS RRsets the
+//! recursor's DO=1 descent already received in its referrals (RFC 4035 §3.1.4), kept so the
+//! pull half need not ask for them again.
+//!
+//! Pushed material is a shortcut around a fetch, not around provenance: a referral is kept
+//! only for a child strictly below the zone that gave it, and only the DS records owned by
+//! that child and the RRSIGs over them signed by that parent zone. The validator still
+//! authenticates every record against the parent's keys before relying on it.
+
+use std::sync::Arc;
+
+use styx_core::Clock;
+use styx_dnssec::SignedRrset;
+use styx_proto::{Name, RData, RecordType, ResourceRecord};
+use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
+use styx_recursion::domain::ports::ChainMaterialSink;
+
+use crate::dnssec::expiring_map::ExpiringMap;
+use crate::dnssec::lifetime::SignedLifetime;
+
+/// How many zones' DS RRsets are kept at once. Each is a few hundred bytes, and a referral
+/// stream an attacker steers cannot grow the store past this.
+const MAX_ZONES: usize = 4096;
+
+/// DS RRsets pushed by recursor descents, keyed by the delegated zone.
+#[derive(Debug)]
+pub struct PushedReferrals<C> {
+    clock: Arc<C>,
+    zones: ExpiringMap<SignedRrset, C>,
+}
+
+impl<C: Clock> PushedReferrals<C> {
+    /// An empty store reading time from `clock`.
+    #[must_use]
+    pub fn new(clock: Arc<C>) -> Self {
+        Self {
+            zones: ExpiringMap::new(Arc::clone(&clock), MAX_ZONES),
+            clock,
+        }
+    }
+
+    /// The signed DS RRset last pushed for `zone`, while it lasts: no longer than its TTLs,
+    /// its original TTL and its signatures allow (RFC 4035 §5.3.3), nor than the bound on
+    /// all chain material.
+    #[must_use]
+    pub fn ds_for(&self, zone: &Name) -> Option<SignedRrset> {
+        self.zones.get(zone)
+    }
+
+    /// Drops the DS RRset pushed for `zone`, so that the pool is asked for it instead.
+    /// Returns whether there was one.
+    pub fn forget(&self, zone: &Name) -> bool {
+        self.zones.remove(zone)
+    }
+}
+
+impl<C: Clock> ChainMaterialSink for PushedReferrals<C> {
+    fn push(&self, material: ChainMaterial) {
+        let now = self.clock.now_utc();
+        for referral in material.referrals() {
+            let Some(ds) = in_bailiwick(referral) else {
+                continue;
+            };
+            let lifetime = SignedLifetime::of(ds.records.iter().chain(&ds.signatures), now);
+            self.zones
+                .insert(&referral.child_zone, ds, lifetime.shortest());
+        }
+    }
+}
+
+/// Where one recursor pushes its referrals.
+///
+/// The validator has one root of trust, so it can only use referrals from descents that
+/// start at the same root servers. When recursors are given different root hints, nothing
+/// says which of them see the public root: none of their referrals is kept, and the
+/// validator asks the pool for every DS.
+#[derive(Debug)]
+pub enum ReferralSink<C> {
+    /// Every recursor starts from the same root hints.
+    Kept(Arc<PushedReferrals<C>>),
+    /// Recursors start from different root hints.
+    Discarded,
+}
+
+impl<C: Clock> ChainMaterialSink for ReferralSink<C> {
+    fn push(&self, material: ChainMaterial) {
+        match self {
+            Self::Kept(store) => store.push(material),
+            Self::Discarded => {}
+        }
+    }
+}
+
+/// The referral's DS RRset, when it is the parent zone's to give: a child strictly below
+/// the parent, DS records owned by the child, and at least one RRSIG over them by the parent.
+fn in_bailiwick(referral: &SignedReferral) -> Option<SignedRrset> {
+    let SignedReferral {
+        parent_zone,
+        child_zone,
+        ds_records,
+    } = referral;
+    if !child_zone.is_subdomain_of(parent_zone) || child_zone.eq_ignore_case(parent_zone) {
+        return None;
+    }
+    let owned = |record: &&ResourceRecord| record.owner.eq_ignore_case(child_zone);
+    let records: Vec<ResourceRecord> = ds_records
+        .iter()
+        .filter(owned)
+        .filter(|record| matches!(record.rdata, RData::Ds(_)))
+        .cloned()
+        .collect();
+    let signatures: Vec<ResourceRecord> = ds_records
+        .iter()
+        .filter(owned)
+        .filter(|record| match &record.rdata {
+            RData::Rrsig(signature) => {
+                signature.type_covered() == RecordType::DS
+                    && signature.signer_name().eq_ignore_case(parent_zone)
+            }
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    if records.is_empty() || signatures.is_empty() {
+        return None;
+    }
+    Some(SignedRrset::new(records, signatures))
+}
+
+#[cfg(test)]
+#[path = "pushed_tests.rs"]
+mod tests;
