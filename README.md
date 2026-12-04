@@ -91,6 +91,71 @@ cause problems, and that lets you disable IPv6.
    [encrypted inbound guide](docs/operator/encrypted-inbound.md) covers the certificate,
    the limits and `styx pin [config]`, which prints the certificate's SPKI pin.
 
+### Running as a service
+
+Both packagings read `/etc/styx/styx.toml`, and both start from
+[`packaging/styx.toml`](packaging/styx.toml): only the iterative recursor, so no
+third-party resolver is chosen for you, listening on `0.0.0.0:53`, with its root hints at
+`/etc/styx/named.root`. A recursor needs outbound port 53 to the internet's nameservers;
+on a network that intercepts it, add a forwarder member (see `config/styx.example.toml`).
+
+**Container.** Each `v*` release publishes `ghcr.io/jaoppb/styx` for `linux/amd64` and
+`linux/arm64`. The image holds the static binary, that default config and `named.root`,
+and runs as an unprivileged user, so it starts with nothing mounted. Publish it on the
+host's LAN address, here `192.168.1.2`; the image tag has no leading `v` (`:0.4.0`, not
+`:v0.4.0`):
+
+```sh
+docker run -d --name styx -p 192.168.1.2:53:53/udp -p 192.168.1.2:53:53/tcp \
+  ghcr.io/jaoppb/styx:<version>
+```
+
+**Do not publish a bare `-p 53:53` on a host reachable from the internet.** It opens the port
+on every host address, IPv6 included, and Docker's proxy can hand styx such a query with the
+bridge gateway (`172.17.0.1`) as its client. That is a private address, so the default
+`allow_networks` lets it through and styx becomes an open resolver. A bare `-p 53:53` also
+fails with "Address already in use" where systemd-resolved holds `127.0.0.53:53`.
+
+To change anything, mount your own file over the default:
+`-v "$PWD/styx.toml:/etc/styx/styx.toml:ro"`.
+
+`docker stop` sends SIGINT, on which styx stops accepting queries and finishes the ones in
+flight. The healthcheck runs `styx health [address]`, which exits 0 when a resolver answers
+at `127.0.0.1:53` (or the address given, such as `[::1]:53`); when `listen_addrs` uses
+another port or does not cover the loopback, override the healthcheck. A self-signed
+`[tls]` certificate is written to `/var/lib/styx/tls`, so mount a volume the container's user
+(`65532`) can write there before enabling it.
+
+`health` and `pin` are subcommands, so a config file with either name is passed as
+`./health` or `./pin`.
+
+**systemd.** The release tarball holds the static binary, the default config, the root hints
+and [`packaging/systemd/styx.service`](packaging/systemd/styx.service). From the directory it
+extracts to, install them (`cp -n` keeps a config you already have):
+
+```sh
+sudo install -m 0755 styx /usr/local/bin/styx
+sudo install -d /etc/styx
+sudo cp -n packaging/styx.toml config/named.root /etc/styx/
+sudo install -m 0644 packaging/systemd/styx.service /etc/systemd/system/
+```
+
+On a host running systemd-resolved, which holds `127.0.0.53:53`, the default
+`0.0.0.0:53` fails with "Address already in use": before starting styx, set `listen_addrs`
+in `/etc/styx/styx.toml` to the host's LAN address, such as `"192.168.1.2:53"`.
+
+Then start it, now and at every boot:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now styx
+```
+
+The unit runs styx as a transient unprivileged user that holds only the capability to bind
+port 53, restarts it on failure, and keeps `/var/lib/styx` as its only persistent writable
+path. Its sandbox hides `/home` and `/root`, so keep certificates and other files the config
+names elsewhere, such as `/etc/styx`.
+
 ## 🤝 Contributors
 
 <a href="https://github.com/jaoppb/styx/graphs/contributors">
