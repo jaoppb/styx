@@ -81,7 +81,8 @@ d4a14n3.rootcanary.net. SOA       NOERROR ad Secure NOERROR
 d2a15n1.rootcanary.net. SOA       NOERROR ad Secure NOERROR
 d2a15n3.rootcanary.net. SOA       NOERROR ad Secure NOERROR
 d4a15n3.rootcanary.net. SOA       NOERROR ad Secure NOERROR
-# A SHA-1 DS (digest 1) is deprecated for DS matching (RFC 8624 §3.3): with no usable DS
+# RFC 8624 §3.3 forbids creating SHA-1 DS records (digest 1) while still permitting
+# validation; styx chooses not to validate SHA-1 DS as local policy, so with no usable DS
 # the zone is Insecure for styx. delv and 1.1.1.1 validate these, so unbound is expected to
 # answer AD here: a policy disagreement.
 d1a8n3.rootcanary.net. SOA        NOERROR - Insecure NOERROR

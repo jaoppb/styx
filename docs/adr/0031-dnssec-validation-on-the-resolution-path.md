@@ -78,12 +78,14 @@ validator can authenticate it, so the chain source bounds it instead. Pushed and
 material lives for the least of its TTLs, its RRSIGs' original TTLs, the time to its
 earliest signature expiration (RFC 4035 §5.3.3) and one hour. When a validation ends
 Bogus, everything that validation consulted lives 60 s more at most, as unbound's
-`BOGUS_KEY_TTL`; and if one of its DS RRsets had been pushed, that DS is dropped and the
-answer is validated once more, with the DS of the pool. A failed fetch is remembered for 5
-s (RFC 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. A pushed DS with no
-DNSKEY RRset to match it is dropped at once, and the pool is asked for the DS. The stores
-are bounded and evict the zone used least recently. Non-cuts and failures have a store of
-their own, so that names a client makes up cannot push out the root and the TLDs.
+`BOGUS_KEY_TTL` (with `NotACut` entries shortened to 5 s so a poisoned non-cut recovers
+quickly without per-query leaf refetches); and if one of its DS RRsets had been pushed,
+that DS is dropped and the answer is validated once more, with the DS of the pool. A failed
+fetch is remembered for 5 s (RFC 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60
+s. A pushed DS with no DNSKEY RRset to match it is dropped at once, and the pool is asked
+for the DS. The stores are bounded and evict the zone used least recently. Non-cuts and
+failures have a store of their own, so that names a client makes up cannot push out the
+root and the TLDs.
 
 **Concurrent validations share one fetch per zone, and each ends at its request's
 deadline.** The fetch belongs to a detached task that keeps its own result. At most 512
@@ -93,15 +95,19 @@ validation that runs out of time is `Indeterminate/ChainMaterialUnavailable`.
 
 **The descent stops at the signer the response names.** The validator used to probe every
 label down to the owner, up to 127 DS queries for a name the client chooses. It now walks
-to the zone the covering RRSIG names as its signer, as unbound does, and takes the result
-unless it is Bogus. A Bogus result is followed by the full descent, so, within one
-signature budget, an answer that was not Bogus before is not Bogus now. The price: data
-signed by a zone above a real cut is accepted for a name below the cut, where RFC 4035
-§5.3.1 wants the signer to be the zone that contains the RRset. Only a key holder of the
-parent can make such a signature, and that key already controls the child's DS. What
-remains is the replay of a signature the parent made before it delegated the name, until
-that signature expires. A denial gains nothing: the parent's NSEC and NSEC3 records prove
-nothing below a delegation (RFC 6840 §4.1), and the verifier checks that.
+to the zone the covering RRSIG names as its signer, as unbound does, and accepts that
+result only when it is Secure; any non-Secure outcome (Bogus, Insecure, or Indeterminate)
+falls through to the full descent, so a forged signer above an island trust anchor cannot
+bypass validation, and within one signature budget an answer that was not Bogus before is
+not Bogus now. The price: data signed by a zone above a real cut is accepted for a name
+below the cut, where RFC 4035 §5.3.1 wants the signer to be the zone that contains the
+RRset. Only a key holder of the parent can make such a signature, and that key already
+controls the child's DS. What remains is the replay of a signature the parent made before
+it delegated the name, until that signature expires. That replay window covers denials too:
+a replayed pre-delegation parent NSEC spanning the child verifies under the parent's keys
+until its signature expires, whereas an NSEC at the delegation itself is still rejected
+(RFC 6840 §4.1), and a replayed parent opt-out NSEC3 ends Insecure and falls through to
+the full descent.
 
 **The default log level names no client question.** Each validation's span and outcome,
 and every detail that names a zone, are at `debug`. A Bogus or Indeterminate verdict also
@@ -123,9 +129,11 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
   while it is being asked for.
 - Reading a verdict per name needs `RUST_LOG=styx_dnssec=debug`.
 - Public surface: `PipelineError` gains `ValidationFailed` and becomes `#[non_exhaustive]`,
-  so a match on it outside `styx-resolution` needs a catch-all arm. `ResponseValidator` is
-  new. `infrastructure::warn_gate` and `WARN_INTERVAL` become public, and `Arc<C>` is a
-  `Clock` when `C` is.
+  so a match on it outside `styx-resolution` needs a catch-all arm. `ResponseValidator` and
+  `Validation` (with `cacheable`, keeping transient `Indeterminate` verdicts out of the
+  cache under `WarnOnly` while unvalidated paths stay cacheable) are new. `styx-core`
+  exports `SingleFlight` for shared detached tasks. `infrastructure::warn_gate` and
+  `WARN_INTERVAL` become public, and `Arc<C>` is a `Clock` when `C` is.
 - A negative cache entry keeps the SOA and not the NSEC or NSEC3 proof, so a cached denial
   carries no proof and no AD for a DO=1 client, while the live one does.
 - A wall clock set back after admission can keep an entry past its signatures by as much
