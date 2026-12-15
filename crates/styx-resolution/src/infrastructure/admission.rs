@@ -16,7 +16,7 @@ use crate::domain::client_access::ClientAccess;
 use crate::domain::request::MaxResponseSize;
 
 /// Minimum spacing between two rate-limited warnings from one listener.
-pub(crate) const WARN_INTERVAL: Duration = Duration::from_secs(1);
+pub const WARN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The one process-wide budget of concurrently processed queries.
 ///

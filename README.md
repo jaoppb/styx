@@ -28,9 +28,10 @@ The project is in early development. v1 is planned as 12 phases in the
 [ROADMAP](ROADMAP.md), and the tree currently covers the first ones: the `styx-proto`
 DNS wire codec (fuzzed, bounds-checked), the UDP/TCP server loop with its socket-level
 test harness, the upstream pool with the Do53 forwarder, health tracking and circuit
-breaker, the sharded answer cache, the iterative recursor, and encrypted inbound (DoT and
-DoH) listeners. DNSSEC validation, filtering, storage and the admin UI are still ahead, so
-styx is not yet ready to replace a running resolver.
+breaker, the sharded answer cache, the iterative recursor, encrypted inbound (DoT and DoH)
+listeners, and DNSSEC validation of every upstream answer, which for now only warns about
+the answers it would refuse. Enforcing that verdict, filtering, storage and the admin UI are
+still ahead, so styx is not yet ready to replace a running resolver.
 
 Correctness is enforced mechanically: each feature is its own crate with
 `domain`/`application`/`infrastructure` layers, and `just gate` checks formatting,

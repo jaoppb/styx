@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::domain::policy::{DigestType, Nsec3HashAlgorithm};
 
 /// Errors occurring while retrieving chain material.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ChainSourceError {
     /// Requested zone material was unavailable.
     #[error("chain material unavailable for zone {0}")]
