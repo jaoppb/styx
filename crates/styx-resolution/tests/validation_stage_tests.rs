@@ -130,14 +130,22 @@ impl ResponseValidator for ScriptedValidator {
 const SECURE: Validation = Validation {
     status: SecurityStatus::Secure,
     rejected: false,
+    cacheable: true,
 };
 const BOGUS_REJECTED: Validation = Validation {
     status: SecurityStatus::Bogus,
     rejected: true,
+    cacheable: false,
 };
 const BOGUS_WARNED: Validation = Validation {
     status: SecurityStatus::Bogus,
     rejected: false,
+    cacheable: true,
+};
+const INDETERMINATE_UNCACHEABLE: Validation = Validation {
+    status: SecurityStatus::Indeterminate,
+    rejected: false,
+    cacheable: false,
 };
 
 type Stage = CacheStage<
@@ -341,6 +349,25 @@ async fn a_warned_verdict_is_served_and_cached_without_ad() {
     assert!(!live.header.authentic_data);
     assert!(!cached.header.authentic_data);
     assert_eq!(fixture.upstream_queries(), 1);
+    fixture.shutdown().await;
+}
+
+/// Under `WarnOnly`, a transient `Indeterminate` verdict is served without AD and is not
+/// cached, so once validation succeeds again a Secure name immediately recovers AD.
+#[tokio::test]
+async fn an_indeterminate_verdict_is_served_without_ad_and_not_cached() {
+    let validator = ScriptedValidator::new(INDETERMINATE_UNCACHEABLE);
+    let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
+
+    let transient = fixture.ask(false).await;
+    validator.set(SECURE);
+    let recovered = fixture.ask(false).await;
+
+    assert_eq!(transient.header.rcode, ResponseCode::NOERROR);
+    assert!(!transient.header.authentic_data);
+    assert!(recovered.header.authentic_data);
+    assert_eq!(fixture.cache.stats().hits, 0);
+    assert_eq!(fixture.upstream_queries(), 2);
     fixture.shutdown().await;
 }
 

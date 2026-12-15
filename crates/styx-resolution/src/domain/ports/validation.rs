@@ -19,6 +19,11 @@ pub struct Validation {
     /// Whether the configured failure mode answers this verdict with SERVFAIL. A client that
     /// set CD gets the answer anyway (RFC 4035 §3.2.2), but it is never cached.
     pub rejected: bool,
+    /// Whether this verdict permits admitting the answer to the cache. Unvalidated paths
+    /// (`NoValidation`, conditional routes) stay cacheable, while a validating resolver
+    /// marks transient `Indeterminate` outcomes non-cacheable so a Secure name does not
+    /// lose AD for its full TTL under `WarnOnly`.
+    pub cacheable: bool,
 }
 
 impl Validation {
@@ -26,6 +31,7 @@ impl Validation {
     pub const UNVALIDATED: Self = Self {
         status: SecurityStatus::Indeterminate,
         rejected: false,
+        cacheable: true,
     };
 }
 

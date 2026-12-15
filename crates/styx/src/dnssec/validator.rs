@@ -105,9 +105,11 @@ where
         ) {
             self.warning.record(&outcome);
         }
+        let rejected = outcome.refuses_under(self.mode);
         Validation {
             status,
-            rejected: outcome.refuses_under(self.mode),
+            rejected,
+            cacheable: !rejected && status != SecurityStatus::Indeterminate,
         }
     }
 }

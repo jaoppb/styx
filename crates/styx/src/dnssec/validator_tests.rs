@@ -31,6 +31,10 @@ struct Fixture {
 
 impl Fixture {
     async fn boot(silent: bool) -> Self {
+        Self::boot_with_mode(silent, FailureMode::HardFail).await
+    }
+
+    async fn boot_with_mode(silent: bool, failure_mode: FailureMode) -> Self {
         test_log::install();
         let root = ZoneKey::generate(".");
         let com = ZoneKey::generate("com.");
@@ -46,7 +50,7 @@ impl Fixture {
         let pushed = Arc::new(PushedReferrals::new(Arc::clone(&clock)));
         let anchors = root.anchors();
         let policy = ValidationPolicy {
-            failure_mode: FailureMode::HardFail,
+            failure_mode,
             ..ValidationPolicy::default()
         };
         let source = PoolChainSource::new(
@@ -130,7 +134,21 @@ async fn validation_ends_indeterminate_at_the_requests_deadline() {
 
     assert_eq!(validation.status, SecurityStatus::Indeterminate);
     assert!(validation.rejected);
+    assert!(!validation.cacheable);
     assert!(started.elapsed() < Duration::from_millis(400));
+}
+
+/// Under `WarnOnly`, a transient `Indeterminate` verdict is not refused, but is still
+/// marked uncacheable so a Secure name does not lose AD for its full TTL.
+#[tokio::test]
+async fn indeterminate_verdict_is_not_cacheable_under_warn_only() {
+    let fixture = Fixture::boot_with_mode(true, FailureMode::WarnOnly).await;
+
+    let validation = fixture.judge(&fixture.com, Duration::from_millis(50)).await;
+
+    assert_eq!(validation.status, SecurityStatus::Indeterminate);
+    assert!(!validation.rejected);
+    assert!(!validation.cacheable);
 }
 
 /// The default level must not be a log of what every client asks, nor repeat a warning per

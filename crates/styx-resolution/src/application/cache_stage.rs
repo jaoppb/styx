@@ -235,7 +235,7 @@ where
         }
         let secure = validation.status == SecurityStatus::Secure;
         message.header.authentic_data = secure;
-        let mut cacheable = !validation.rejected;
+        let mut cacheable = !validation.rejected && validation.cacheable;
         if secure {
             if let Some(life) = remaining_signature_life(&message, self.clock.now_utc()) {
                 cap_ttls(&mut message, life);
