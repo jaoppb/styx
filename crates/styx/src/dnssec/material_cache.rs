@@ -83,8 +83,8 @@ impl<C: Clock> MaterialCache<C> {
     pub fn get(&self, zone: &Name) -> Option<Fetched> {
         self.cuts
             .get(zone)
-            .map(|kept| Ok(kept.material))
-            .or_else(|| self.dead_ends.get(zone))
+            .map(|kept| Ok(kept.material.clone()))
+            .or_else(|| self.dead_ends.get(zone).map(|kept| (*kept).clone()))
     }
 
     /// Keeps `found` for as long as its records allow.
@@ -103,11 +103,14 @@ impl<C: Clock> MaterialCache<C> {
         self.dead_ends.insert(zone, Err(error), FAILURE_LIFETIME);
     }
 
-    /// Trusts `zone`'s material less, after a validation that used it ended Bogus. Material
-    /// built on a pushed DS is dropped, since the pool may give another DS; anything else
-    /// lives [`REJECTED_LIFETIME`] more at most. Returns the origin of what was held.
+    /// Trusts `zone`'s material less, after a validation that used it ended Bogus. Any
+    /// `dead_ends` entry (`NotACut`) is shortened to [`FAILURE_LIFETIME`] rather than dropped
+    /// at once so a genuinely bogus leaf is not refetched on every query; cut material built
+    /// on a pushed DS is dropped, since the pool may give another DS; anything else lives
+    /// [`REJECTED_LIFETIME`] more at most. Returns the origin of what was held in `cuts`.
     pub fn distrust(&self, zone: &Name) -> Option<DsOrigin> {
-        let origin = self.cuts.get(zone)?.ds_origin;
+        self.dead_ends.shorten(zone, FAILURE_LIFETIME);
+        let origin = self.cuts.peek(zone)?.ds_origin;
         match origin {
             DsOrigin::Pushed => {
                 self.cuts.remove(zone);

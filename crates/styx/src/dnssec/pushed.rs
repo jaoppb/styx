@@ -44,7 +44,7 @@ impl<C: Clock> PushedReferrals<C> {
     /// all chain material.
     #[must_use]
     pub fn ds_for(&self, zone: &Name) -> Option<SignedRrset> {
-        self.zones.get(zone)
+        self.zones.get(zone).map(|ds| (*ds).clone())
     }
 
     /// Drops the DS RRset pushed for `zone`, so that the pool is asked for it instead.

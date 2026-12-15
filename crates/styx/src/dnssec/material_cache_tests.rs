@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_dnssec::{ChainSourceError, Delegation, SignedRrset, ZoneCutMaterial};
-use styx_proto::{Name, ResourceRecord, Ttl};
+use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset, ZoneCutMaterial};
+use styx_proto::{Name, RecordType, ResourceRecord, Ttl};
 
 use super::{DsOrigin, MaterialCache, SourcedMaterial, MAX_CUTS, MAX_DEAD_ENDS};
-use crate::dnssec::test_zone::{clock, name, ZoneKey};
+use crate::dnssec::test_zone::{clock, name, nsec, ZoneKey};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -120,4 +120,87 @@ fn names_that_are_no_cut_never_push_out_a_zone_cut() {
 
     assert!(cache.get(&name("com.")).is_some());
     assert!(cache.get(&name("n0.com.")).is_none());
+}
+
+fn with_ttl(mut records: Vec<ResourceRecord>, ttl: u32) -> SignedRrset {
+    for record in &mut records {
+        record.ttl = Ttl::from_secs(ttl);
+    }
+    let signatures = records.split_off(1);
+    SignedRrset::new(records, signatures)
+}
+
+fn signed_delegation(ds_ttl: u32, dnskey_ttl: u32) -> SourcedMaterial {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let ds = with_ttl(root.signed(vec![com.ds_record()]), ds_ttl);
+    let dnskey = with_ttl(com.dnskey_rrset(), dnskey_ttl);
+    pulled(com.zone(), Delegation::Signed { ds, dnskey })
+}
+
+fn unsigned_delegation(nsec_ttl: u32) -> SourcedMaterial {
+    let root = ZoneKey::generate(".");
+    let insecure = name("insecure.");
+    let mut proof = root.signed(vec![nsec(
+        &insecure,
+        &name("zzz."),
+        &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
+    )]);
+    for record in &mut proof {
+        record.ttl = Ttl::from_secs(nsec_ttl);
+    }
+    let signatures = proof.split_off(1);
+    let refs: Vec<&ResourceRecord> = proof.iter().collect();
+    let ds_denial = DenialProof::from_records(&refs).unwrap();
+    pulled(
+        &insecure,
+        Delegation::Unsigned {
+            ds_denial,
+            signatures,
+        },
+    )
+}
+
+#[test]
+fn a_signed_delegation_lasts_the_shorter_of_its_ds_and_dnskey_ttls() {
+    let (clock, store) = cache();
+    store.keep(signed_delegation(90, 240));
+    assert_lasts(&clock, &store, &name("com."), Duration::from_secs(90));
+
+    let (clock, store) = cache();
+    store.keep(signed_delegation(240, 80));
+    assert_lasts(&clock, &store, &name("com."), Duration::from_secs(80));
+}
+
+#[test]
+fn an_unsigned_delegation_lasts_the_shorter_of_its_nsec_ttl_and_signature_expiry() {
+    // At fixture NOW, the signature has 3500 s left, so NSEC TTL (100 s) bounds it.
+    let (clock, store) = cache();
+    store.keep(unsigned_delegation(100));
+    assert_lasts(&clock, &store, &name("insecure."), Duration::from_secs(100));
+
+    // Advance until only 120 s remain on the signature, shorter than NSEC TTL (300 s).
+    let (clock, store) = cache();
+    clock.advance(Duration::from_secs(3380));
+    store.keep(unsigned_delegation(300));
+    assert_lasts(&clock, &store, &name("insecure."), Duration::from_secs(120));
+}
+
+#[test]
+fn an_unsigned_delegation_with_an_expired_signature_gets_the_sixty_second_floor() {
+    let (clock, cache) = cache();
+    clock.advance(Duration::from_secs(4000));
+    cache.keep(unsigned_delegation(300));
+    assert_lasts(&clock, &cache, &name("insecure."), Duration::from_secs(60));
+}
+
+#[test]
+fn distrust_shortens_not_a_cut_entries_in_dead_ends_to_failure_lifetime() {
+    let (clock, store) = cache();
+    let zone = name("www.com.");
+    store.keep(pulled(&zone, Delegation::NotACut));
+    assert!(store.get(&zone).is_some());
+
+    assert_eq!(store.distrust(&zone), None);
+    assert_lasts(&clock, &store, &zone, Duration::from_secs(5));
 }

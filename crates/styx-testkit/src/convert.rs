@@ -45,18 +45,7 @@ pub(crate) fn hickory_record(record: &ResourceRecord) -> Result<HRecord, Harness
             soa_field(soa.expire())?,
             soa.minimum(),
         )),
-        RData::Dnskey(_) | RData::Ds(_) | RData::Rrsig(_) | RData::Nsec(_) | RData::Nsec3(_) => {
-            HRData::Unknown {
-                code: hickory_type(record.rtype),
-                rdata: NULL::with(dnssec_rdata(&record.rdata)?),
-            }
-        }
-        other => {
-            return Err(HarnessError::Protocol(format!(
-                "the fake name server does not serve {:?} records",
-                other.rtype()
-            )))
-        }
+        other => unknown_dnssec_rdata(record.rtype, other)?,
     };
     let mut converted = HRecord::from_rdata(owner, record.ttl.seconds(), rdata);
     converted.dns_class = HDnsClass::IN;
@@ -83,7 +72,7 @@ pub(crate) fn dname_record(owner: &str, target: &str, ttl: u32) -> Result<HRecor
 /// DNAME. Names are encoded by hickory, uncompressed as RFC 4034 §6.2 requires, and every
 /// other field is a fixed-width big-endian integer or an opaque octet string, so no byte
 /// passes through `styx-proto`'s encoder.
-fn dnssec_rdata(rdata: &RData) -> Result<Vec<u8>, HarnessError> {
+fn unknown_dnssec_rdata(rtype: RecordType, rdata: &RData) -> Result<HRData, HarnessError> {
     let mut bytes = Vec::new();
     match rdata {
         RData::Dnskey(key) => {
@@ -121,12 +110,15 @@ fn dnssec_rdata(rdata: &RData) -> Result<Vec<u8>, HarnessError> {
         }
         other => {
             return Err(HarnessError::Protocol(format!(
-                "{:?} is not a DNSSEC record type",
+                "the fake name server does not serve {:?} records",
                 other.rtype()
             )))
         }
     }
-    Ok(bytes)
+    Ok(HRData::Unknown {
+        code: hickory_type(rtype),
+        rdata: NULL::with(bytes),
+    })
 }
 
 fn length_octet(length: usize) -> Result<u8, HarnessError> {

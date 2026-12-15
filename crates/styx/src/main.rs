@@ -222,6 +222,7 @@ fn log_listeners<L, F, O, C, T>(server: &Server<L, F, O, C, T>) {
 struct RecursionWiring {
     configs: BTreeMap<String, RecursionConfig>,
     hints: HashMap<PathBuf, RootHints>,
+    uniform_roots: bool,
     diagnostics: Arc<DiagnosticsStore>,
     chain_material: Arc<PushedReferrals<SystemClock>>,
 }
@@ -257,9 +258,13 @@ impl RecursionWiring {
                 })?;
             hints.insert(config.root_hints.clone(), loaded);
         }
+        let mut roots = hints.values();
+        let first = roots.next();
+        let uniform_roots = roots.all(|loaded| Some(loaded) == first);
         Ok(Self {
             configs,
             hints,
+            uniform_roots,
             diagnostics: Arc::new(DiagnosticsStore::new()),
             chain_material: Arc::new(PushedReferrals::new(Arc::clone(clock))),
         })
@@ -281,9 +286,7 @@ impl RecursionWiring {
     /// Where every recursor pushes its referrals: the validator's store, unless the
     /// recursors start from different root servers.
     fn referral_sink(&self) -> ReferralSink<SystemClock> {
-        let mut roots = self.hints.values();
-        let first = roots.next();
-        if roots.all(|hints| Some(hints) == first) {
+        if self.uniform_roots {
             ReferralSink::Kept(Arc::clone(&self.chain_material))
         } else {
             ReferralSink::Discarded

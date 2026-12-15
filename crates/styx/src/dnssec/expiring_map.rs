@@ -29,12 +29,12 @@ struct Entries<V> {
 
 #[derive(Debug)]
 struct Entry<V> {
-    value: V,
+    value: Arc<V>,
     expires_at: Instant,
     last_use: u64,
 }
 
-impl<V: Clone, C: Clock> ExpiringMap<V, C> {
+impl<V, C: Clock> ExpiringMap<V, C> {
     /// An empty map holding at most `capacity` zones, reading time from `clock`.
     #[must_use]
     pub fn new(clock: Arc<C>, capacity: usize) -> Self {
@@ -49,11 +49,18 @@ impl<V: Clone, C: Clock> ExpiringMap<V, C> {
         }
     }
 
-    /// The value held for `zone`, unless it has expired.
+    /// The value held for `zone`, unless it has expired. Touches LRU recency.
     #[must_use]
-    pub fn get(&self, zone: &Name) -> Option<V> {
+    pub fn get(&self, zone: &Name) -> Option<Arc<V>> {
         let now = self.clock.now_monotonic();
         self.with_entries(|entries| entries.touch(zone, now))
+    }
+
+    /// The value held for `zone`, unless it has expired, without touching LRU recency.
+    #[must_use]
+    pub fn peek(&self, zone: &Name) -> Option<Arc<V>> {
+        let now = self.clock.now_monotonic();
+        self.with_entries(|entries| entries.peek(zone, now))
     }
 
     /// Holds `value` for `zone` for `lifetime`, evicting the zone used least recently when
@@ -63,6 +70,7 @@ impl<V: Clone, C: Clock> ExpiringMap<V, C> {
         let Some(expires_at) = now.checked_add(lifetime).filter(|expiry| *expiry > now) else {
             return;
         };
+        let value = Arc::new(value);
         self.with_entries(|entries| {
             entries.remove(zone);
             while entries.by_zone.len() >= self.capacity && entries.evict_least_recent() {}
@@ -96,8 +104,8 @@ impl<V: Clone, C: Clock> ExpiringMap<V, C> {
     }
 }
 
-impl<V: Clone> Entries<V> {
-    fn touch(&mut self, zone: &Name, now: Instant) -> Option<V> {
+impl<V> Entries<V> {
+    fn touch(&mut self, zone: &Name, now: Instant) -> Option<Arc<V>> {
         let this_use = self.next_use();
         let entry = self.by_zone.get_mut(zone)?;
         if entry.expires_at <= now {
@@ -108,10 +116,19 @@ impl<V: Clone> Entries<V> {
             self.by_use.insert(this_use, name);
         }
         entry.last_use = this_use;
-        Some(entry.value.clone())
+        Some(Arc::clone(&entry.value))
     }
 
-    fn add(&mut self, zone: &Name, value: V, expires_at: Instant) {
+    fn peek(&mut self, zone: &Name, now: Instant) -> Option<Arc<V>> {
+        let entry = self.by_zone.get(zone)?;
+        if entry.expires_at <= now {
+            self.remove(zone);
+            return None;
+        }
+        Some(Arc::clone(&entry.value))
+    }
+
+    fn add(&mut self, zone: &Name, value: Arc<V>, expires_at: Instant) {
         let last_use = self.next_use();
         self.by_use.insert(last_use, zone.clone());
         let entry = Entry {
@@ -158,15 +175,19 @@ mod tests {
         (Arc::clone(&clock), ExpiringMap::new(clock, capacity))
     }
 
+    fn get_u8(map: &ExpiringMap<u8, TestClock>, zone: &str) -> Option<u8> {
+        map.get(&name(zone)).as_deref().copied()
+    }
+
     #[test]
     fn an_entry_lasts_its_lifetime_in_any_letter_case() {
         let (clock, map) = map_of(2);
         map.insert(&name("com."), 1, MINUTE);
 
         clock.advance(Duration::from_secs(59));
-        assert_eq!(map.get(&name("COM.")), Some(1));
+        assert_eq!(get_u8(&map, "COM."), Some(1));
         clock.advance(Duration::from_secs(1));
-        assert_eq!(map.get(&name("com.")), None);
+        assert_eq!(get_u8(&map, "com."), None);
     }
 
     /// Client-chosen names must not push out the zones every chain uses.
@@ -175,13 +196,27 @@ mod tests {
         let (_, map) = map_of(2);
         map.insert(&name("com."), 1, MINUTE);
         map.insert(&name("a.com."), 2, MINUTE);
-        assert_eq!(map.get(&name("com.")), Some(1));
+        assert_eq!(get_u8(&map, "com."), Some(1));
 
         map.insert(&name("b.com."), 3, MINUTE);
 
-        assert_eq!(map.get(&name("com.")), Some(1));
-        assert_eq!(map.get(&name("a.com.")), None);
-        assert_eq!(map.get(&name("b.com.")), Some(3));
+        assert_eq!(get_u8(&map, "com."), Some(1));
+        assert_eq!(get_u8(&map, "a.com."), None);
+        assert_eq!(get_u8(&map, "b.com."), Some(3));
+    }
+
+    #[test]
+    fn peeking_does_not_refresh_lru_recency() {
+        let (_, map) = map_of(2);
+        map.insert(&name("com."), 1, MINUTE);
+        map.insert(&name("a.com."), 2, MINUTE);
+        assert_eq!(map.peek(&name("com.")).as_deref().copied(), Some(1));
+
+        map.insert(&name("b.com."), 3, MINUTE);
+
+        assert_eq!(get_u8(&map, "com."), None);
+        assert_eq!(get_u8(&map, "a.com."), Some(2));
+        assert_eq!(get_u8(&map, "b.com."), Some(3));
     }
 
     #[test]
@@ -194,9 +229,9 @@ mod tests {
         map.insert(&name("com."), 3, MINUTE);
         clock.advance(Duration::from_secs(29));
 
-        assert_eq!(map.get(&name("org.")), Some(2));
+        assert_eq!(get_u8(&map, "org."), Some(2));
         clock.advance(Duration::from_secs(1));
-        assert_eq!(map.get(&name("com.")), Some(3));
+        assert_eq!(get_u8(&map, "com."), Some(3));
     }
 
     #[test]
@@ -209,20 +244,20 @@ mod tests {
         map.shorten(&name("org."), Duration::from_secs(10));
         clock.advance(Duration::from_secs(5));
 
-        assert_eq!(map.get(&name("com.")), Some(1));
-        assert_eq!(map.get(&name("org.")), None);
+        assert_eq!(get_u8(&map, "com."), Some(1));
+        assert_eq!(get_u8(&map, "org."), None);
         clock.advance(Duration::from_secs(5));
-        assert_eq!(map.get(&name("com.")), None);
+        assert_eq!(get_u8(&map, "com."), None);
     }
 
     #[test]
     fn a_zero_lifetime_and_a_removed_zone_hold_nothing() {
         let (_, map) = map_of(2);
         map.insert(&name("com."), 1, Duration::ZERO);
-        assert_eq!(map.get(&name("com.")), None);
+        assert_eq!(get_u8(&map, "com."), None);
 
         map.insert(&name("com."), 1, MINUTE);
         map.remove(&name("com."));
-        assert_eq!(map.get(&name("com.")), None);
+        assert_eq!(get_u8(&map, "com."), None);
     }
 }

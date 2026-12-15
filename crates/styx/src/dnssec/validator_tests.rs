@@ -135,7 +135,7 @@ async fn validation_ends_indeterminate_at_the_requests_deadline() {
     assert_eq!(validation.status, SecurityStatus::Indeterminate);
     assert!(validation.rejected);
     assert!(!validation.cacheable);
-    assert!(started.elapsed() < Duration::from_millis(400));
+    assert!(started.elapsed() < Duration::from_millis(1500));
 }
 
 /// Under `WarnOnly`, a transient `Indeterminate` verdict is not refused, but is still

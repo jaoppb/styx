@@ -339,3 +339,30 @@ async fn a_distrusted_pushed_ds_is_dropped_even_when_its_material_was_not_held()
 
     assert_eq!(fixture.pushed.ds_for(com.zone()), None);
 }
+
+/// A stray or forged denial RRSIG listed ahead of the parent's must not misclassify an
+/// unsigned delegation as `NotACut`.
+#[tokio::test]
+async fn a_stray_denial_rrsig_listed_first_does_not_hide_an_unsigned_delegation() {
+    let root = ZoneKey::generate(".");
+    let stray = ZoneKey::generate("other.");
+    let insecure = name("insecure.");
+    let denial = nsec(
+        &insecure,
+        &name("zzz."),
+        &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
+    );
+    let authority = vec![
+        stray.sign(std::slice::from_ref(&denial)),
+        root.sign(std::slice::from_ref(&denial)),
+        denial,
+    ];
+    let script = ZoneScript::new()
+        .origin(".", 300)
+        .denial("insecure.", RecordType::DS, authority);
+    let fixture = Fixture::boot(script, &root).await;
+
+    let material = fixture.source.material_for(&insecure).await.unwrap();
+
+    assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
+}

@@ -230,19 +230,29 @@ where
             .filter(|record| covers_denial(record))
             .cloned()
             .collect();
-        let signer = signatures.iter().find_map(|record| match &record.rdata {
-            RData::Rrsig(signature) => Some(signature.signer_name().clone()),
-            _ => None,
-        });
-        let (Some(signer), false) = (signer, proof_records.is_empty()) else {
+        let mut signers: Vec<Name> = Vec::new();
+        for record in &signatures {
+            let RData::Rrsig(signature) = &record.rdata else {
+                continue;
+            };
+            let signer = signature.signer_name();
+            if !zone.is_subdomain_of(signer) {
+                continue;
+            }
+            if !signers.iter().any(|seen| seen.eq_ignore_case(signer)) {
+                signers.push(signer.clone());
+            }
+        }
+        if signers.is_empty() || proof_records.is_empty() {
             return Err(stripped(zone, RecordType::NSEC));
-        };
+        }
         let ds_denial = DenialProof::from_records(&proof_records)
             .map_err(|_| stripped(zone, RecordType::NSEC))?;
-        if ds_denial
-            .prove_ds_absence(&signer, zone, self.nsec3_cap)
-            .is_ok()
-        {
+        if signers.iter().any(|signer| {
+            ds_denial
+                .prove_ds_absence(signer, zone, self.nsec3_cap)
+                .is_ok()
+        }) {
             return Ok(Delegation::Unsigned {
                 ds_denial,
                 signatures,
