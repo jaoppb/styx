@@ -52,8 +52,8 @@ jobs:
           mkdir -p "$staging"
           cp "target/${{ matrix.target }}/release/styx" "$staging/"
           cp README.md "$staging/" 2>/dev/null || true
-          # What the README's systemd steps install, at the paths they have in the repository.
-          cp --parents packaging/styx.toml config/named.root packaging/systemd/styx.service "$staging/"
+          # What the README's systemd steps install and reference, at the paths they have in the repository.
+          cp --parents packaging/styx.toml config/named.root config/styx.example.toml packaging/systemd/styx.service "$staging/"
           tar czf "${staging}.tar.gz" "$staging"
           sha256sum "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
 

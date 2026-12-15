@@ -97,7 +97,8 @@ Both packagings read `/etc/styx/styx.toml`, and both start from
 [`packaging/styx.toml`](packaging/styx.toml): only the iterative recursor, so no
 third-party resolver is chosen for you, listening on `0.0.0.0:53`, with its root hints at
 `/etc/styx/named.root`. A recursor needs outbound port 53 to the internet's nameservers;
-on a network that intercepts it, add a forwarder member (see `config/styx.example.toml`).
+on a network that intercepts it, add a forwarder member (see
+[`config/styx.example.toml`][example-config]).
 
 **Container.** Each `v*` release publishes `ghcr.io/jaoppb/styx` for `linux/amd64` and
 `linux/arm64`. The image holds the static binary, that default config and `named.root`,
@@ -106,7 +107,8 @@ host's LAN address, here `192.168.1.2`; the image tag has no leading `v` (`:0.4.
 `:v0.4.0`):
 
 ```sh
-docker run -d --name styx -p 192.168.1.2:53:53/udp -p 192.168.1.2:53:53/tcp \
+docker run -d --name styx --restart unless-stopped \
+  -p 192.168.1.2:53:53/udp -p 192.168.1.2:53:53/tcp \
   ghcr.io/jaoppb/styx:<version>
 ```
 
@@ -120,11 +122,11 @@ To change anything, mount your own file over the default:
 `-v "$PWD/styx.toml:/etc/styx/styx.toml:ro"`.
 
 `docker stop` sends SIGINT, on which styx stops accepting queries and finishes the ones in
-flight. The healthcheck runs `styx health [address]`, which exits 0 when a resolver answers
-at `127.0.0.1:53` (or the address given, such as `[::1]:53`); when `listen_addrs` uses
-another port or does not cover the loopback, override the healthcheck. A self-signed
-`[tls]` certificate is written to `/var/lib/styx/tls`, so mount a volume the container's user
-(`65532`) can write there before enabling it.
+flight. The image's healthcheck runs `/styx health` with no argument, exiting 0 when a
+resolver answers at `127.0.0.1:53`; `styx health [address]` probes another target such as
+`[::1]:53`, so override the healthcheck when `listen_addrs` uses another port or does not
+cover the loopback. A self-signed `[tls]` certificate is written to `/var/lib/styx/tls`,
+so mount a volume the container's user (`65532`) can write there before enabling it.
 
 `health` and `pin` are subcommands, so a config file with either name is passed as
 `./health` or `./pin`.
@@ -165,3 +167,5 @@ names elsewhere, such as `/etc/styx`.
 ## 📄 License
 
 Distributed under the [AGPL-3.0-or-later](LICENSE) license.
+
+[example-config]: https://github.com/jaoppb/styx/blob/main/config/styx.example.toml

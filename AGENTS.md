@@ -100,7 +100,7 @@ styx/
 │   │                           # pools.rs: the main and conditional upstream pools;
 │   │                           # encrypted.rs: certificate, TLS setup and `styx pin`;
 │   │                           # health.rs: `styx health`, the container healthcheck;
-│   │                           # command.rs: the subcommands' names, usage and argument
+│   │                           # command.rs: the subcommands' names, usage and argument parsing
 │   ├── styx-proto/             # Shared foundation: DNS wire codec (owned domain types)
 │   │   └── src/
 │   │       ├── domain/         # Wire types: Header, Question, Name, Record, RData, EDNS
