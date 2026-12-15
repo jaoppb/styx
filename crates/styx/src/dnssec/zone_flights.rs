@@ -1,16 +1,14 @@
 //! One fetch per zone, shared by every validation waiting for that zone's material.
 //!
-//! The fetch belongs to a detached task, not to the validation that started it: a client
-//! that gives up neither strands the others nor wastes what was fetched. Each waiter gives
-//! up under its own request's deadline, which bounds its whole validation.
+//! Built on [`styx_core::SingleFlight`] with a concurrency cap: a client that gives up
+//! neither strands other waiters nor wastes what was fetched, and detached fetches cannot
+//! grow unbounded.
 
-use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard};
 
+use styx_core::SingleFlight;
 use styx_dnssec::{ChainSourceError, ZoneCutMaterial};
 use styx_proto::Name;
-use tokio::sync::{watch, Semaphore};
 
 /// How many fetches run at once. A client that resets its stream frees its query slot while
 /// the fetch it started goes on, so the query budget does not bound them.
@@ -19,13 +17,10 @@ const MAX_FLIGHTS: usize = 512;
 /// What fetching one zone's material ended with.
 pub type Fetched = Result<ZoneCutMaterial, ChainSourceError>;
 
-type Pending = Mutex<HashMap<Name, watch::Receiver<Option<Fetched>>>>;
-
 /// The fetches in flight, by zone.
 #[derive(Debug)]
 pub struct ZoneFlights {
-    pending: Arc<Pending>,
-    slots: Arc<Semaphore>,
+    flights: SingleFlight<Name, Fetched>,
 }
 
 impl Default for ZoneFlights {
@@ -38,8 +33,7 @@ impl ZoneFlights {
     /// No fetch in flight, and at most `capacity` at once.
     fn with_capacity(capacity: usize) -> Self {
         Self {
-            pending: Arc::default(),
-            slots: Arc::new(Semaphore::new(capacity)),
+            flights: SingleFlight::with_capacity(capacity),
         }
     }
 
@@ -53,67 +47,17 @@ impl ZoneFlights {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Fetched> + Send + 'static,
     {
-        let Some(mut receiver) = self.receiver(zone, fetch) else {
-            return Err(ChainSourceError::Unavailable(zone.clone()));
-        };
-        let published = receiver.wait_for(Option::is_some).await;
-        match published.as_deref() {
-            Ok(Some(fetched)) => fetched.clone(),
-            Ok(None) | Err(_) => Err(ChainSourceError::Unavailable(zone.clone())),
+        match self.flights.join_or_lead(zone.clone(), fetch).await {
+            Ok(outcome) => outcome.value,
+            Err(_) => Err(ChainSourceError::Unavailable(zone.clone())),
         }
-    }
-
-    fn receiver<F, Fut>(&self, zone: &Name, fetch: F) -> Option<watch::Receiver<Option<Fetched>>>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Fetched> + Send + 'static,
-    {
-        let mut pending = lock(&self.pending);
-        if let Some(receiver) = pending.get(zone) {
-            return Some(receiver.clone());
-        }
-        let slot = Arc::clone(&self.slots).try_acquire_owned().ok()?;
-        let (result, receiver) = watch::channel(None);
-        pending.insert(zone.clone(), receiver.clone());
-        drop(pending);
-
-        let entry = PendingEntry {
-            pending: Arc::clone(&self.pending),
-            zone: zone.clone(),
-        };
-        let fetching = fetch();
-        tokio::spawn(async move {
-            let fetched = fetching.await;
-            drop(entry);
-            drop(slot);
-            result.send_replace(Some(fetched));
-        });
-        Some(receiver)
-    }
-}
-
-/// Removes a fetch's entry when dropped, so it goes even if the task panics.
-struct PendingEntry {
-    pending: Arc<Pending>,
-    zone: Name,
-}
-
-impl Drop for PendingEntry {
-    fn drop(&mut self) {
-        lock(&self.pending).remove(&self.zone);
-    }
-}
-
-fn lock(pending: &Pending) -> MutexGuard<'_, HashMap<Name, watch::Receiver<Option<Fetched>>>> {
-    match pending.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use styx_dnssec::Delegation;
@@ -151,7 +95,7 @@ mod tests {
 
         assert_eq!(patient, Ok(not_a_cut(&zone)));
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
-        assert!(lock(&flights.pending).is_empty());
+        assert!(flights.flights.is_empty());
     }
 
     #[tokio::test]
