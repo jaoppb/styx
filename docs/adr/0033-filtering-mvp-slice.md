@@ -1,6 +1,6 @@
 # ADR 0033 — A file-configured slice of filtering lands before storage
 
-- **Status**: proposed
+- **Status**: accepted
 - **Date**: 2026-12-02
 - **Phase**: 8 — Filtering
 - **Extends**: [ADR 0010](0010-pipeline-ordering-and-dnssec-honesty.md),
