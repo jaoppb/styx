@@ -21,9 +21,9 @@ decide whether that step may exist.
 
 **1. May the slice land before DNSSEC is wired and before encrypted inbound? Yes.** The
 encrypted listeners (#9) are merged. Only wiring the validator (#133) is open, and the
-slice does not depend on it. A forged answer leaves the pipeline before the terminal
-stage, so it reaches neither the cache nor a validator placed behind the cache. It already
-clears AD (ADR 0010). The slice and #133 may merge in either order.
+slice does not depend on it. A block verdict short-circuits at the `filter` stage, before
+`cache` (ADR 0010), so a forged answer reaches neither the cache nor a validator placed
+behind it, and already clears AD. The slice and #133 may merge in either order.
 
 **2. May the Phase 8 storage ports be implemented from `styx.toml` until Phase 9? Yes, as
 a replacement for the database and never beside it.** `RuleStore` and `IngestJournal` stay
@@ -31,8 +31,9 @@ ports in `styx-filtering`. The binary implements them in memory from a `[filteri
 section holding the lists, the extra allow and block domains, the fetch bounds and the
 refresh interval of #101. The change that brings the storage adapters removes the policy
 keys from the file. The two stores therefore never hold the same key, which is the rule
-the Phase 9 canvas protects. Whether that change imports the old keys once is for #11 to
-decide.
+the Phase 9 canvas protects. Whether that change imports the old keys once is for #11
+(Phase 9 storage) to decide; at minimum, Phase 9 must fail loudly or warn on legacy
+policy keys and never silently ignore them.
 
 **3. Is every client in one implicit group until Phase 9? Yes.** The adapter passes a mask
 with one bit set. The terminals keep the full `u64` allow and block pair from the first
@@ -41,9 +42,10 @@ version, so Phase 9 adds the lookup from client to groups without touching the m
 **4. Which HTTP client fetches the lists, and how are their hosts resolved?** Is a new HTTP
 client crate needed? No. Does the system resolver resolve the list hosts? No.
 
-- The fetcher uses `hyper`'s HTTP/1 client connection over a stream it opens itself, with
-  `tokio-rustls` for `https`. Both are already workspace dependencies; `hyper` gains its
-  `client` feature outside the tests.
+- `styx-filtering`'s `infrastructure` layer implements `AdlistFetcher` (taking on `hyper`,
+  `tokio-rustls` and `webpki-roots`), using `hyper`'s HTTP/1 client connection over a
+  stream it opens itself, with `tokio-rustls` for `https`. Both `hyper` and `tokio-rustls`
+  are already workspace dependencies; `hyper` gains its `client` feature outside tests.
 - Trust roots come from `webpki-roots`, compiled in. The container image planned in #100
   is built `FROM scratch` and has no system certificate store to read.
 - Names are resolved through a port declared in `styx-filtering` and implemented in the
@@ -71,9 +73,9 @@ lists. Memory is bytes requested from the allocator, not resident set.
 | Trie, `u8` masks | 1 M | 42.2 MB | 79.7 MB | 343 ms | 403 ns | 38 ns |
 | Suffix hash set, `u64` masks | 1 M | 86.7 MB | 119.9 MB | 354 ms | 293 ns | 84 ns |
 
-- The trie with full masks fits the canvas budget of 45 to 75 MB per million domains and
-  its sub-microsecond lookup, with no allocation per lookup. The hash set answers a
-  blocked name faster and exceeds the budget.
+- The trie with full masks fits the canvas budget of 45 to 75 MB per million domains, and
+  looks up in under a microsecond with no allocation. The hash set answers a blocked name
+  faster and exceeds the budget.
 - Keeping `u64` masks instead of one byte costs 14 MB per million domains. That is the
   price of adding groups without reshaping the matcher.
 - A reload holds the old snapshot while it builds the new one: about 43 MB for the home
@@ -94,6 +96,10 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
 
 - #159 and #160 can start, then #161, then #162. #101 no longer waits for #11: its
   interval is a `[filtering]` key until Phase 9 moves it.
+- Because #133 is not yet merged, #162 must include an acceptance check proving that the
+  `filter` stage runs before `cache` and clears `AD`.
+- Once accepted, `ROADMAP.md` and the Phase 8 and Phase 9 canvases must cite ADR 0033 for
+  this out-of-order exception.
 - Changing a list, an allow or a block needs a restart until Phases 9 and 11 make it
   editable.
 - The last good copy lives in memory. It survives a failed refresh and not a restart: a
@@ -103,13 +109,15 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
 - The accept-the-shrink override needs the UI. Until then, a restart is the override.
 - A list that cannot be resolved or fetched is stale, never fatal: resolution does not
   wait for the fetcher.
+- Failing open must stay visible without the UI: styx must emit a `warn`-level (or higher)
+  `tracing` event while the matcher is empty or any list is stale.
 - The pools answer the fetcher without DNSSEC validation. An `https` list is authenticated
   by its certificate. An `http` list is not authenticated at all.
 - Trust roots age with the binary, so a release refreshes `webpki-roots`. A list served
   under a private CA cannot be fetched over `https` in the slice.
 - Regex rules, groups, the other blocking modes and the million-domain exit criterion stay
-  with #10. The figures above come from a prototype on a server. #10 still has to measure
-  the real matcher, resident set included, on the target device.
+  with #10 (Phase 8 filtering). The figures above come from a prototype on a server. #10
+  still has to measure the real matcher, resident set included, on the target device.
 
 ## Alternatives rejected
 
