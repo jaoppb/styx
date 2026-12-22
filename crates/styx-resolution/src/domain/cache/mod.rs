@@ -15,6 +15,7 @@ pub mod key;
 pub mod negative_entry;
 pub mod port;
 pub mod positive_entry;
+mod proof_scope;
 pub mod refusal;
 pub mod rrset;
 mod section_admission;

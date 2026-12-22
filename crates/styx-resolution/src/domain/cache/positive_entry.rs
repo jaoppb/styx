@@ -14,6 +14,7 @@ use crate::domain::cache::error::CacheError;
 use crate::domain::cache::key::CanonicalName;
 use crate::domain::cache::rrset::RRset;
 use crate::domain::cache::ttl::Deadline;
+use crate::domain::client_reply::RequestedDnssec;
 
 /// Header flags preserved for a cached DNS response message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -215,11 +216,16 @@ impl CachedMessage {
         self.deadline
     }
 
-    /// Assembles an outgoing DNS [`Message`] with recomputed remaining TTLs.
+    /// Assembles an outgoing DNS [`Message`] with recomputed remaining TTLs, copying only the
+    /// RRsets `requested` admits.
     ///
     /// # Errors
     /// Returns [`CacheError`] if TTL calculation fails.
-    pub fn to_response(&self, now: Instant) -> Result<Message, CacheError> {
+    pub fn to_response(
+        &self,
+        now: Instant,
+        requested: RequestedDnssec,
+    ) -> Result<Message, CacheError> {
         let mut header = Header::new_query(0, Opcode::Query, false);
         header.kind = MessageKind::Response;
         header.rcode = self.rcode;
@@ -227,14 +233,14 @@ impl CachedMessage {
 
         let mut msg = Message::new(header);
 
-        for rrset in &self.answer {
-            msg.answers.extend(rrset.to_resource_records(now)?);
-        }
-        for rrset in &self.authority {
-            msg.authorities.extend(rrset.to_resource_records(now)?);
-        }
-        for rrset in &self.additional {
-            msg.additionals.extend(rrset.to_resource_records(now)?);
+        for (section, rrsets) in [
+            (&mut msg.answers, &self.answer),
+            (&mut msg.authorities, &self.authority),
+            (&mut msg.additionals, &self.additional),
+        ] {
+            for rrset in rrsets.iter().filter(|set| requested.admits(set.rtype())) {
+                section.extend(rrset.to_resource_records(now)?);
+            }
         }
 
         Ok(msg)
@@ -285,11 +291,16 @@ impl PositiveEntry {
         }
     }
 
-    /// Synthesizes an outgoing DNS response [`Message`] from this entry.
+    /// Synthesizes an outgoing DNS response [`Message`] from this entry. A single RRset is
+    /// always of the type asked, so only a composite message has anything to leave out.
     ///
     /// # Errors
     /// Returns [`CacheError`] if response construction fails.
-    pub fn to_response(&self, now: Instant) -> Result<Message, CacheError> {
+    pub fn to_response(
+        &self,
+        now: Instant,
+        requested: RequestedDnssec,
+    ) -> Result<Message, CacheError> {
         match self {
             Self::RRset(rrset) => {
                 let mut header = Header::new_query(0, Opcode::Query, false);
@@ -301,7 +312,7 @@ impl PositiveEntry {
                 msg.answers = rrset.to_resource_records(now)?;
                 Ok(msg)
             }
-            Self::Message(msg) => msg.to_response(now),
+            Self::Message(msg) => msg.to_response(now, requested),
         }
     }
 }
@@ -309,7 +320,7 @@ impl PositiveEntry {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
-    use styx_proto::Name;
+    use styx_proto::{Name, Opt, Question};
 
     use super::*;
 
@@ -351,5 +362,50 @@ mod tests {
         );
         assert_eq!(secure_cached.security(), SecurityStatus::Secure);
         assert!(secure_cached.dnssec().is_secure());
+    }
+    /// Stripping on the way out would hide a copy made for nothing, so this reads the
+    /// message the entry assembles.
+    #[test]
+    fn test_a_hit_copies_only_the_dnssec_records_its_client_asked_for() {
+        let now = Instant::now();
+        let deadline = Deadline::from_ttl(now, Ttl::from_secs(300)).expect("valid deadline");
+        let cached = |rtype, rdata| {
+            let owner = CanonicalName::canonicalize(&Name::root());
+            let rrset = RRset::new(owner, rtype, RecordClass::In, vec![rdata]).expect("rrset");
+            CachedRRset::new(rrset, Ttl::from_secs(300), deadline)
+        };
+        let signature = |covered| {
+            let root = Name::root();
+            let rdata = RrsigRdata::new(covered, 13, 0, 300, 2, 1, 7, root, vec![0; 64]);
+            cached(RecordType::RRSIG, RData::Rrsig(rdata))
+        };
+        let address = cached(RecordType::A, RData::A(Ipv4Addr::LOCALHOST));
+        let name_server = cached(RecordType::NS, RData::Ns(Name::root()));
+        let entry = CachedMessage::new(
+            ResponseCode::NOERROR,
+            MessageFlags::default(),
+            vec![address, signature(RecordType::A)],
+            vec![name_server, signature(RecordType::NS)],
+            Vec::new(),
+            deadline,
+        );
+
+        for (dnssec_ok, qtype, records) in [
+            (true, RecordType::A, 4),
+            (false, RecordType::A, 2),
+            (false, RecordType::RRSIG, 4),
+        ] {
+            let mut query = Message::new(Header::new_query(1, Opcode::Query, true));
+            query
+                .questions
+                .push(Question::new(Name::root(), qtype, RecordClass::In));
+            query.opt = Some(Opt::new(1232, 0, dnssec_ok, Vec::new()));
+
+            let reply = entry
+                .to_response(now, RequestedDnssec::of(&query))
+                .expect("reply");
+
+            assert_eq!(reply.answers.len() + reply.authorities.len(), records);
+        }
     }
 }

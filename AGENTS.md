@@ -119,11 +119,13 @@ styx/
 │   │   └── src/
 │   ├── styx-resolution/        # DNS resolution engine and upstream forwarding
 │   │   ├── src/
-│   │   │   ├── domain/         # Domain logic, circuit breaker, health, ports/, cache/
+│   │   │   ├── domain/         # Domain logic, circuit breaker, health, ports/ (filter,
+│   │   │   │                   # local, observer, validation), signature_lifetime, cache/
 │   │   │   │                   # (admission, CacheCapacity: per-shard split and byte floor),
 │   │   │   │                   # tls/ ([tls] values, serving identity, SPKI pin, cert ports)
 │   │   │   ├── application/    # Pipeline, selection strategies, probe scheduler,
-│   │   │   │                   # CacheStage, [cache] and [tls] config, CertificateProvisioner
+│   │   │   │                   # CacheStage (validates main-pool answers), NoValidation,
+│   │   │   │                   # [cache] and [tls] config, CertificateProvisioner
 │   │   │   └── infrastructure/ # UDP/TCP listeners, client transports, port adapters,
 │   │   │                       # accept, connection_bounds, stream_query, framing
 │   │   │                       # (shared stream length prefix), server/encrypted, tls, dot,
