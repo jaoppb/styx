@@ -4,25 +4,14 @@
 // The helpers below sit outside `#[test]` functions, where clippy's allowances stop.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod common;
+
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
-/// Every process here exits or is killed within this budget, so a hang fails instead of
-/// stalling CI.
-const RUN_BUDGET: Duration = Duration::from_secs(30);
-
-fn scratch() -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "styx-health-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
-}
+use common::{run_to_exit, scratch, text, RUN_BUDGET};
 
 /// A config whose only upstream is `silent`, a socket that never answers: a check that went
 /// through an upstream would wait out the query timeout instead of passing.
@@ -91,27 +80,12 @@ fn start_resolver(config: &Path) -> Resolver {
     }
 }
 
-fn health(args: &[String]) -> Output {
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_styx"))
-        .arg("health")
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if started.elapsed() >= RUN_BUDGET {
-            let _ = child.kill();
-            panic!("styx health did not exit within {RUN_BUDGET:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    child.wait_with_output().unwrap()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+fn health(args: &[&str]) -> Output {
+    let args: Vec<String> = std::iter::once("health")
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    run_to_exit(&args)
 }
 
 #[tokio::test]
@@ -119,7 +93,7 @@ async fn health_passes_against_a_running_resolver_whose_upstream_never_answers()
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let resolver = start_resolver(&write_config(&scratch(), silent.local_addr().unwrap()).await);
 
-    let output = health(&[resolver.address.to_string()]);
+    let output = health(&[&resolver.address.to_string()]);
 
     // A check routed to the silent upstream would get no answer within its own timeout,
     // which is shorter than the resolver's query timeout.
@@ -131,7 +105,7 @@ fn health_fails_when_a_bound_socket_never_answers() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = silent.local_addr().unwrap();
 
-    let output = health(&[address.to_string()]);
+    let output = health(&[&address.to_string()]);
 
     assert!(!output.status.success());
     let stderr = text(&output.stderr);
@@ -145,7 +119,7 @@ fn health_fails_naming_the_address_when_nothing_answers() {
     let address = free.local_addr().unwrap();
     drop(free);
 
-    let output = health(&[address.to_string()]);
+    let output = health(&[&address.to_string()]);
 
     assert!(!output.status.success());
     let stderr = text(&output.stderr);
@@ -154,7 +128,7 @@ fn health_fails_naming_the_address_when_nothing_answers() {
 
 #[test]
 fn health_rejects_a_host_name_showing_what_an_address_looks_like() {
-    let output = health(&["localhost".into()]);
+    let output = health(&["localhost"]);
 
     assert!(!output.status.success());
     let stderr = text(&output.stderr);
@@ -165,7 +139,7 @@ fn health_rejects_a_host_name_showing_what_an_address_looks_like() {
 
 #[test]
 fn health_refuses_surplus_arguments_with_its_usage() {
-    let output = health(&["127.0.0.1:53".into(), "surplus".into()]);
+    let output = health(&["127.0.0.1:53", "surplus"]);
 
     assert!(!output.status.success());
     let stderr = text(&output.stderr);
@@ -175,7 +149,7 @@ fn health_refuses_surplus_arguments_with_its_usage() {
 #[test]
 fn health_help_prints_its_usage() {
     for flag in ["-h", "--help"] {
-        let output = health(&[flag.into()]);
+        let output = health(&[flag]);
 
         assert!(output.status.success(), "{flag}: {}", text(&output.stderr));
         assert_eq!(
