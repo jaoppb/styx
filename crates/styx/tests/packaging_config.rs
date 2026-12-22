@@ -1,6 +1,7 @@
 //! `packaging/styx.toml` (issue #100) is the config the container image starts with when
 //! none is mounted, so it must load as-is, listen where the image exposes, and find its
-//! root hints where the Dockerfile puts them.
+//! root hints where the Dockerfile puts them. The image and the systemd unit must also start
+//! styx with that config and stop it with the signal it drains on.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -18,9 +19,19 @@ const DOCKERFILE: &str = include_str!(concat!(
     "/../../packaging/docker/Dockerfile"
 ));
 
+const UNIT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packaging/systemd/styx.service"
+));
+
 /// Whether the Dockerfile has exactly this instruction, as opposed to a comment naming it.
 fn has_instruction(instruction: &str) -> bool {
     DOCKERFILE.lines().any(|line| line.trim() == instruction)
+}
+
+/// Whether the unit has exactly this directive, as opposed to a comment naming it.
+fn has_directive(directive: &str) -> bool {
+    UNIT.lines().any(|line| line.trim() == directive)
 }
 
 #[test]
@@ -61,8 +72,22 @@ fn the_packaged_root_hints_are_where_the_image_copies_them() {
 }
 
 #[test]
-fn the_image_stops_with_the_signal_styx_drains_on() {
+fn the_image_runs_styx_with_the_packaged_config() {
+    assert!(has_instruction(r#"ENTRYPOINT ["/styx"]"#));
+    assert!(has_instruction(r#"CMD ["/etc/styx/styx.toml"]"#));
+}
+
+#[test]
+fn the_unit_runs_styx_with_the_installed_config() {
+    assert!(has_directive(
+        "ExecStart=/usr/local/bin/styx /etc/styx/styx.toml"
+    ));
+}
+
+#[test]
+fn the_image_and_the_unit_stop_with_the_signal_styx_drains_on() {
     assert!(has_instruction("STOPSIGNAL SIGINT"));
+    assert!(has_directive("KillSignal=SIGINT"));
 }
 
 #[test]
