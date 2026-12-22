@@ -13,6 +13,11 @@
 //! Usage: `styx [config]` runs the resolver; `styx pin [config]` prints the SPKI pin of
 //! the DoT/DoH certificate and exits.
 
+// The listener's future holds every stage a query passes by value, down to the DNSSEC chain
+// fetch. Its layout nests past the default limit of 128 when nothing is cached from an
+// earlier build.
+#![recursion_limit = "256"]
+
 mod dnssec;
 mod encrypted;
 mod pools;
