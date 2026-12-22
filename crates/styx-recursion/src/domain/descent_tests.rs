@@ -6,8 +6,10 @@ use super::*;
 use crate::domain::budget::DescentLimits;
 use crate::domain::topology::{GlueOrigin, Nameserver, NsSet};
 
+#[path = "descent_proof_limit_tests.rs"]
+mod proof_limit_tests;
 #[path = "descent_proof_tests.rs"]
-mod proof;
+mod proof_tests;
 
 fn name(text: &str) -> Name {
     Name::from_ascii(text).unwrap()

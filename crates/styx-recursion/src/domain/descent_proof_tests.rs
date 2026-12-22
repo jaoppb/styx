@@ -4,7 +4,7 @@ use styx_proto::{DsRdata, Nsec3Rdata, NsecRdata, RrsigRdata, SoaRdata, TypeBitma
 
 use super::*;
 
-fn rrsig(owner: &str, covered: RecordType, signer: &str) -> ResourceRecord {
+pub(super) fn rrsig(owner: &str, covered: RecordType, signer: &str) -> ResourceRecord {
     let signature = RrsigRdata::new(
         covered,
         13,
@@ -19,7 +19,7 @@ fn rrsig(owner: &str, covered: RecordType, signer: &str) -> ResourceRecord {
     record(owner, RData::Rrsig(signature))
 }
 
-fn nsec(owner: &str, next: &str) -> ResourceRecord {
+pub(super) fn nsec(owner: &str, next: &str) -> ResourceRecord {
     record(
         owner,
         RData::Nsec(NsecRdata::new(
@@ -41,7 +41,7 @@ fn signed_nsec3() -> [ResourceRecord; 2] {
     ]
 }
 
-fn soa(zone: &str) -> ResourceRecord {
+pub(super) fn soa(zone: &str) -> ResourceRecord {
     let rdata = SoaRdata::new(name(zone), name(zone), 1, 2, 3, 4, 5);
     record(zone, RData::Soa(rdata))
 }

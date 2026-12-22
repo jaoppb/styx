@@ -22,7 +22,7 @@ use crate::domain::error::RecursionError;
 use crate::domain::metrics::{MetricEvent, MinimisationVerdict};
 use crate::domain::minimisation::{BadResponse, FallbackDecision, MinimisationState};
 use crate::domain::ports::TransportError;
-use crate::domain::proof::{denial_proof, extend_rrsets, negative_proof};
+use crate::domain::proof::{denial_proof, extend_rrsets, hold_alias_proof, negative_proof};
 use crate::domain::topology::{Delegation, NameserverAddr, ZoneCut};
 
 /// How long a `MishandlesMinimised` verdict lasts. Long enough that a broken server
@@ -328,7 +328,7 @@ impl Descent {
             return DescentAction::Fail(error);
         }
         extend_rrsets(&mut self.aliases, link.records);
-        extend_rrsets(&mut self.alias_proof, link.proof);
+        hold_alias_proof(&mut self.alias_proof, link.proof);
         self.minimisation
             .retarget(link.target.clone(), &self.cut.zone);
         DescentAction::FollowCname(link.target)
