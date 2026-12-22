@@ -207,7 +207,8 @@ mod tests {
     }
 
     /// Every upstream query sets DO, so an upstream reply carries DO=1; the client must see
-    /// its own bit back (RFC 6840 §5.6), not the one styx asked the upstream with.
+    /// its own bit back (RFC 6840 §5.6), not the one styx asked the upstream with. A response
+    /// from the cache has no OPT, and carries the client's bit too.
     #[test]
     fn response_opt_carries_the_query_do_bit_not_the_upstream_one() {
         for client_do in [false, true] {
@@ -224,6 +225,10 @@ mod tests {
                 Instant::now(),
             );
             let mut response = Message::new(Header::new_query(1, Opcode::Query, false));
+            let without_opt = ResponseWriter::normalize_opt(response.clone(), &ctx);
+            assert!(without_opt
+                .opt
+                .is_some_and(|opt| opt.dnssec_ok() == client_do));
             let options = vec![EdnsOption::new(15, vec![0, 6])];
             response.opt = Some(Opt::new(4096, 1, !client_do, options.clone()));
 

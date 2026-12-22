@@ -13,16 +13,14 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness::{DnsClient, TestClock, TestServer};
-use styx_core::UpstreamId;
+use harness::{single_forwarder_pool, DnsClient, TestClock, TestServer};
 use styx_proto::{
     Header, Message, Name, Opcode, Opt, Question, RData, RecordClass, RecordType, ResourceRecord,
     RrsigRdata, Ttl,
 };
 use styx_resolution::{
-    AllowAllFilter, AnswerCache, CacheStage, CanaryConfig, CircuitConfig, DiscardObserver,
-    Do53Forwarder, EdnsBufferSize, NoLocalRecords, OrderedFailover, PoolMember, ProbeConfig,
-    ProbePolicy, ShardedAnswerCache, UpstreamPool, Weight,
+    AllowAllFilter, AnswerCache, CacheStage, DiscardObserver, Do53Forwarder, NoLocalRecords,
+    OrderedFailover, ShardedAnswerCache,
 };
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
@@ -98,32 +96,7 @@ impl Fixture {
             .await
             .expect("fake upstream");
         let clock = Arc::new(TestClock::new());
-        let id = UpstreamId::new("signed");
-        let forwarder = Do53Forwarder::new(
-            id.clone(),
-            upstream.udp_addr(),
-            EdnsBufferSize::default(),
-            Duration::from_millis(500),
-            Duration::from_millis(500),
-            Arc::clone(&clock),
-        );
-        let member = PoolMember::new(
-            id,
-            forwarder,
-            Weight::new(1),
-            CanaryConfig {
-                qname: name("canary.check."),
-                qtype: RecordType::A,
-                timeout: Duration::from_millis(500),
-            },
-        );
-        let pool = Arc::new(UpstreamPool::new(
-            vec![member],
-            OrderedFailover::new(),
-            Arc::clone(&clock),
-            CircuitConfig::default(),
-            ProbePolicy::new(ProbeConfig::default()),
-        ));
+        let pool = single_forwarder_pool(upstream.udp_addr(), &clock);
         let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock)));
         let stage = Arc::new(CacheStage::new(
             Arc::clone(&cache),
