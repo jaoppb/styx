@@ -166,7 +166,7 @@ async fn authenticate_anchored_zone<C: Clock, S: ChainSource>(
         authenticator.authenticate_keys(&anchored.zone, dnskey, &anchored.vouchers, budget)
     }
     .await;
-    log_broken_cut(&anchored.zone, &result);
+    log_failed_cut(&anchored.zone, &result);
     cache.insert(anchored.zone.clone(), result.clone().map(CutStep::Child));
     result
 }
@@ -194,17 +194,26 @@ async fn step_cached<C: Clock, S: ChainSource>(
         )
     }
     .await;
-    log_broken_cut(next_zone, &result);
+    log_failed_cut(next_zone, &result);
     cache.insert(next_zone.clone(), result.clone());
     result
 }
 
-/// The verdict names the question asked; only this event names the zone that broke it.
-fn log_broken_cut<T>(zone: &Name, step: &Result<T, ValidationOutcome>) {
-    if let Err(outcome) = step {
-        if outcome.verdict == ValidationVerdict::Bogus {
-            tracing::debug!(%zone, reason = ?outcome.reason, "DNSSEC chain broken at zone cut");
+/// The verdict names the question asked; only these events name the zone that ended the
+/// descent.
+fn log_failed_cut<T>(zone: &Name, step: &Result<T, ValidationOutcome>) {
+    let Err(outcome) = step else {
+        return;
+    };
+    let reason = outcome.reason;
+    match outcome.verdict {
+        ValidationVerdict::Bogus => {
+            tracing::debug!(%zone, ?reason, "DNSSEC chain broken at zone cut");
         }
+        ValidationVerdict::Indeterminate => {
+            tracing::debug!(%zone, ?reason, "DNSSEC chain undecided at zone cut");
+        }
+        ValidationVerdict::Secure | ValidationVerdict::Insecure => {}
     }
 }
 
