@@ -6,11 +6,10 @@ use crate::domain::cache::bytes::HeapBytes;
 
 /// Security validation status of a cached DNS record or response.
 ///
-/// In Phase 4, validation logic is deferred to Phase 6 (DNSSEC), so every admitted
-/// entry defaults to [`SecurityStatus::Indeterminate`].
+/// An answer no validator judged is [`SecurityStatus::Indeterminate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SecurityStatus {
-    /// DNSSEC status cannot be determined or validation is not yet implemented.
+    /// DNSSEC status cannot be determined or no validator judged the answer.
     #[default]
     Indeterminate,
     /// Authoritatively proven insecure (unsigned zone with valid NSEC/NSEC3 proof of no DS).
