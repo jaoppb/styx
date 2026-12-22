@@ -59,7 +59,10 @@ in the `styx` binary.
   records and per-zone overrides are resolution and filtering concerns, not a zone file.
 - It **owns no persistence.** Adlist definitions, rules, groups, list-to-group assignment
   and the blocking mode are database-owned and arrive through ports. The storage
-  implementation is **Phase 9 — Storage**.
+  implementation is **Phase 9 — Storage**. *(Amendment, ADR 0033: a first slice lands
+  before Phase 9. Until then the `styx` binary implements `RuleStore` and `IngestJournal`
+  in memory from a `[filtering]` section of `styx.toml`, with every client in one implicit
+  group. The storage adapters replace it and never run beside it.)*
 - It implements **no** query-log pipeline. It emits a verdict rich enough to feed one;
   **Phase 10 — Query log pipeline** consumes it.
 

@@ -108,8 +108,8 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
   interval is a `[filtering]` key until Phase 9 moves it.
 - Because #133 is not yet merged, #162 must include an acceptance check proving that the
   `filter` stage runs before `cache` and clears `AD`.
-- Once accepted, `ROADMAP.md` and the Phase 8 and Phase 9 canvases must cite ADR 0033 for
-  this out-of-order exception.
+- `ROADMAP.md` and the Phase 8 and Phase 9 canvases cite this ADR for the out-of-order
+  exception.
 - Changing a list, an allow or a block needs a restart until Phase 9. If #11 chooses the
   import alone, policy then stays as imported until the UI of Phase 11 can edit it.
 - The last good copy lives in memory. It survives a failed refresh and not a restart: a

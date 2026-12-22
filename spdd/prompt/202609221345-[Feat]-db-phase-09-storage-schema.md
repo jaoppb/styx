@@ -15,7 +15,7 @@
 > **This document is self-contained.** The project's decision record and per-phase specs
 > are retired. Every decision, rationale, accepted consequence, non-goal, open question
 > and risk that bears on this phase is reproduced here in full. Nothing below refers to an
-> external file, and no decision is cited by number.
+> external file, and no decision is cited by number, except in the amendment for ADR 0033.
 
 ---
 
@@ -97,6 +97,15 @@ The accepted consequence is real and must not be quietly designed around: **chan
 upstream requires SSH and a restart, and that is the thing people most want to do from the
 UI.** Everyone who touches this schema will at some point want to add an `upstreams`
 table. The answer is no, and the price was paid deliberately.
+
+*(Amendment, ADR 0033: a slice of Phase 8 lands before this phase and reads its policy from
+a `[filtering]` section of `styx.toml`. This phase removes the policy keys from that
+section: the lists, the allow and block domains, and the refresh interval, which needs a
+key in the `settings` allowlist. The fetch bounds are infrastructure and stay in the file.
+The change that removes the keys also imports them into the database or ships another
+supported way to set the same policy, because the UI only arrives in Phase 11. An import
+runs once. A policy key still in the file fails loudly or warns, and is never silently
+ignored.)*
 
 **The hot path touches no I/O.**
 
