@@ -30,7 +30,7 @@ kind = "forwarder"
 addr = "{main}"
 
 [[upstream.conditional]]
-domains = ["lan"]
+domains = ["lan", "1.168.192.in-addr.arpa"]
 
 [[upstream.conditional.members]]
 name = "router"
@@ -117,33 +117,6 @@ async fn every_conditional_pool_gets_its_own_probe_scheduler() {
     );
 }
 
-fn reverse_zone_config(main: &CommandableUpstream, router: &CommandableUpstream) -> ServerConfig {
-    ServerConfig::from_toml_str(&format!(
-        r#"
-listen_addrs = ["127.0.0.1:0"]
-
-[upstream]
-strategy = "ordered_failover"
-
-[[upstream.members]]
-name = "main"
-kind = "forwarder"
-addr = "{main}"
-
-[[upstream.conditional]]
-domains = ["1.168.192.in-addr.arpa"]
-
-[[upstream.conditional.members]]
-name = "router"
-kind = "forwarder"
-addr = "{router}"
-"#,
-        main = main.udp_addr(),
-        router = router.udp_addr(),
-    ))
-    .expect("valid conditional configuration")
-}
-
 /// Asks for an A record: the fake upstream answers every question with one, and a
 /// locally served zone answers by name whatever the type.
 async fn ask_built_pipeline(config: &ServerConfig, qname: &str) -> Result<Message, PipelineError> {
@@ -161,7 +134,7 @@ async fn ask_built_pipeline(config: &ServerConfig, qname: &str) -> Result<Messag
 async fn a_private_reverse_lookup_is_answered_nxdomain_without_asking_anyone() {
     let main = CommandableUpstream::start().await.expect("main upstream");
     let router = CommandableUpstream::start().await.expect("router upstream");
-    let config = reverse_zone_config(&main, &router);
+    let config = config(&main, &router);
 
     let response = ask_built_pipeline(&config, "10.2.168.192.in-addr.arpa.")
         .await
@@ -180,7 +153,7 @@ async fn a_private_reverse_lookup_is_answered_nxdomain_without_asking_anyone() {
 async fn a_conditional_reverse_zone_wins_over_the_locally_served_default() {
     let main = CommandableUpstream::start().await.expect("main upstream");
     let router = CommandableUpstream::start().await.expect("router upstream");
-    let config = reverse_zone_config(&main, &router);
+    let config = config(&main, &router);
 
     ask_built_pipeline(&config, "10.1.168.192.in-addr.arpa.")
         .await
