@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use styx_core::test_util::TestClock;
 use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap};
-use styx_proto::{DsRdata, Name, RData, RecordType, ResourceRecord};
-use styx_recursion::domain::chain_material::SignedReferral;
+use styx_proto::{Name, RecordType, ResourceRecord};
 use styx_resolution::{Do53Forwarder, OrderedFailover};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
@@ -107,23 +106,6 @@ async fn a_signed_ds_rrset_makes_a_secure_delegation_with_the_child_dnskey() {
     assert_eq!(ds.records, vec![com.ds_record()]);
     assert_eq!(ds.signatures.len(), 1);
     assert_eq!(dnskey.signatures.len(), 1);
-}
-
-/// 6d.2: a DS RRset a recursor's referral carried is used as is; only the DNSKEY is asked.
-#[tokio::test]
-async fn a_pushed_ds_rrset_saves_the_ds_query() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
-    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
-    fixture.push_ds(&root, &com, &com);
-
-    let material = fixture.source.material_for(com.zone()).await.unwrap();
-
-    assert!(matches!(material.delegation, Delegation::Signed { .. }));
-    assert_eq!(
-        fixture.asked(),
-        vec![("com.".to_string(), RecordType::DNSKEY)]
-    );
 }
 
 #[tokio::test]
@@ -359,35 +341,6 @@ async fn an_oversized_apex_is_unavailable() {
     assert!(test_log::logged_at_debug().contains("chain material too large"));
 }
 
-/// A pushed DS is not authenticated. One that leaves no room for the genuine DNSKEY must not
-/// make its zone unavailable for as long as it is held.
-#[tokio::test]
-async fn a_pushed_ds_that_leaves_no_room_for_the_dnskey_gives_way_to_the_pools() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL.get().div_euclid(2));
-    let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
-    let mut ds_records = referral(&root, &com, &com).ds_records;
-    let digest = vec![0; MAX_MATERIAL.get().div_euclid(2)];
-    for record in &mut ds_records {
-        if matches!(record.rdata, RData::Ds(_)) {
-            record.rdata = RData::Ds(DsRdata::new(1, 15, 2, digest.clone()));
-        }
-    }
-    let oversized = SignedReferral {
-        ds_records,
-        ..referral(&root, &com, &com)
-    };
-    push_referral(&fixture.pushed, oversized);
-    assert!(fixture.pushed.ds_for(com.zone()).is_some());
-
-    let pulled = fixture.source.material_for(com.zone()).await.unwrap();
-
-    let Delegation::Signed { ds, .. } = pulled.delegation else {
-        panic!("expected a signed delegation, got {:?}", pulled.delegation);
-    };
-    assert_eq!(ds.records, vec![com.ds_record()]);
-}
-
 /// The fetch runs in a task of its own: without a span its events name no validation.
 #[tokio::test]
 async fn a_fetch_logs_under_a_span_naming_its_zone() {
@@ -398,106 +351,6 @@ async fn a_fetch_logs_under_a_span_naming_its_zone() {
 
     let logged = test_log::logged_at_debug();
     assert!(logged.contains("chain_fetch{zone=.}"), "{logged}");
-}
-
-/// Once a validation that used it ends Bogus, a pushed DS gives way to the pool's.
-#[tokio::test]
-async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
-    let stale = ZoneKey::generate("com.");
-    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
-    fixture.push_ds(&root, &com, &stale);
-    let ds_of = |material: Delegation| match material {
-        Delegation::Signed { ds, .. } => ds.records,
-        other => panic!("expected a signed delegation, got {other:?}"),
-    };
-    let zones = [Name::root(), com.zone().clone()];
-
-    let pushed = fixture.source.material_for(com.zone()).await.unwrap();
-    assert_eq!(ds_of(pushed.delegation), vec![stale.ds_record()]);
-    assert!(fixture.source.distrust(&zones));
-    assert!(test_log::logged_at_debug().contains("a validation that used it ended Bogus"));
-
-    let pulled = fixture.source.material_for(com.zone()).await.unwrap();
-    assert_eq!(ds_of(pulled.delegation), vec![com.ds_record()]);
-    assert!(!fixture.source.distrust(&zones));
-}
-
-/// Material the pool itself gave says nothing against a DS pushed since.
-#[tokio::test]
-async fn distrusting_pulled_material_keeps_a_ds_pushed_later() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
-    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
-    assert!(fixture.source.material_for(com.zone()).await.is_ok());
-    fixture.push_ds(&root, &com, &com);
-
-    assert!(!fixture.source.distrust(&[com.zone().clone()]));
-
-    assert!(fixture.pushed.ds_for(com.zone()).is_some());
-}
-
-/// An upstream that does not answer says nothing against the DS, and asking it for the DS as
-/// well would hold every validation waiting for the zone through a second timeout.
-#[tokio::test]
-async fn a_pushed_ds_outlives_a_dnskey_query_that_got_no_reply() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
-    let fixture = Fixture::boot(ZoneScript::new().silent(), &root).await;
-    fixture.push_ds(&root, &com, &com);
-
-    let material = fixture.source.material_for(com.zone()).await;
-
-    let unavailable = Err(ChainSourceError::Unavailable(com.zone().clone()));
-    assert_eq!(material, unavailable);
-    assert!(fixture.pushed.ds_for(com.zone()).is_some());
-    let mut asked = fixture.asked();
-    asked.dedup();
-    assert_eq!(asked, [("com.".to_string(), RecordType::DNSKEY)]);
-}
-
-/// A DS forged for an unsigned zone has no DNSKEY to go with it. It must not keep the zone
-/// unavailable for as long as it is held: the parent's signed denial decides.
-#[tokio::test]
-async fn a_pushed_ds_without_a_dnskey_gives_way_to_the_parents_denial() {
-    let root = ZoneKey::generate(".");
-    let insecure = ZoneKey::generate("insecure.");
-    let proof = root.signed(vec![nsec(
-        insecure.zone(),
-        &name("zzz."),
-        &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
-    )]);
-    let script = ZoneScript::new()
-        .origin(".", 300)
-        .denial("insecure.", RecordType::DS, proof);
-    let fixture = Fixture::boot(script, &root).await;
-    fixture.push_ds(&root, &insecure, &insecure);
-
-    let material = fixture.source.material_for(insecure.zone()).await.unwrap();
-
-    assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
-    assert_eq!(fixture.pushed.ds_for(insecure.zone()), None);
-}
-
-/// Material with a zero TTL is never held, so its origin is unknown; the pushed DS it was
-/// built on must still give way.
-#[tokio::test]
-async fn a_distrusted_pushed_ds_is_dropped_even_when_its_material_was_not_held() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
-    let mut dnskey = com.dnskey_rrset();
-    for record in &mut dnskey {
-        record.ttl = styx_proto::Ttl::from_secs(0);
-    }
-    let script = ZoneScript::new().answer("com.", RecordType::DNSKEY, dnskey);
-    let fixture = Fixture::boot(script, &root).await;
-    fixture.push_ds(&root, &com, &ZoneKey::generate("com."));
-    assert!(fixture.source.material_for(com.zone()).await.is_ok());
-
-    assert!(fixture.source.distrust(&[com.zone().clone()]));
-
-    assert_eq!(fixture.pushed.ds_for(com.zone()), None);
 }
 
 /// A stray or forged denial RRSIG listed ahead of the parent's must not misclassify an
@@ -526,3 +379,6 @@ async fn a_stray_denial_rrsig_listed_first_does_not_hide_an_unsigned_delegation(
 
     assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
 }
+
+#[path = "pull_pushed_tests.rs"]
+mod pushed_ds;
