@@ -853,8 +853,9 @@ Norm 14.
 
 > **Status (#133, 2026-11-27).** 6d.2 to 6d.7 are wired, with the failure mode still
 > `WarnOnly`; 6d.8 and 6d.9 remain. The choices this group left open are recorded in ADR
-> 0031: upstream queries always carry DO=1 and CD=1 rather than the client's bits (no
-> request flags on `Upstream`); CD=1 lifts enforcement but validation always runs; 6d.6
+> 0031: upstream queries always carry DO=1, and CD=1 in the main pool only, rather than the
+> client's bits (no request flags on `Upstream`); CD=1 lifts enforcement but validation
+> always runs; 6d.6
 > bounds the cache entry by its earliest RRSIG expiration and by the original TTL instead
 > of re-validating on a hit, and an answer that ends Bogus or Indeterminate under
 > `WarnOnly` by 5 s; answers from a conditional route are not validated. Both adapters

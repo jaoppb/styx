@@ -10,15 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - DNSSEC validation on every answer from the main pool, forwarded or recursed, against the
-  pinned IANA root anchors. A Secure answer carries AD for a client that set DO or AD; AD
-  from an upstream is never passed on. The failure mode is `WarnOnly` for now: a Bogus or
-  Indeterminate verdict raises a throttled `warn` (with per-answer detail at `debug`) and
-  the answer is served without AD and cached for 5 s at most, until the differential run
-  against unbound has been read. Under `HardFail` a Bogus verdict is SERVFAIL, and so is
-  an Indeterminate one unless no trust anchor covers the name (`NoPathToAnchor`). A client
-  that set CD gets the answer without AD instead. A Secure answer is cached no longer than
-  its signatures are valid, nor than the original TTL they sign. Answers from a
-  conditional route are not validated. See ADR 0031.
+  pinned IANA root anchors. A Secure answer carries AD for a client that set DO or AD,
+  except an NXDOMAIN or NODATA served from the cache, which loses it for now (#175); AD
+  from an upstream is never passed on. The failure mode is `WarnOnly` for now and is not
+  configurable: a Bogus or Indeterminate verdict raises a throttled `warn` (with per-answer
+  detail at `debug`) and the answer is served without AD and cached for 5 s at most, until
+  the differential run against unbound has been read. Once it is `HardFail`, a Bogus
+  verdict is SERVFAIL, and so is an Indeterminate one unless no trust anchor covers the
+  name (`NoPathToAnchor`); a client that set CD gets the answer without AD instead. A
+  Secure answer is never cached past its signatures' expiration, and its TTL is cut to the
+  original TTL they sign (`ttl_floor_secs` still applies). Answers from a conditional
+  route are not validated. See ADR 0031.
 - DNS over TLS and DNS over HTTPS (HTTP/2, `GET` and `POST`) listeners, configured in a new
   `[tls]` section and off by default. They answer through the same pipeline as UDP and TCP.
   An operator certificate is named with `cert_path` and `key_path`; without them styx
@@ -58,8 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A reply carries AD only when the query set DO or AD (RFC 6840 §5.8), cache hits
   included.
-- Forwarders now ask every upstream query with DO=1 and CD=1, whatever the client sent, so
-  answers from a signed zone carry their RRSIG, NSEC and NSEC3 records. A client that
+- Forwarders now ask every upstream query with DO=1, whatever the client sent, so
+  answers from a signed zone carry their RRSIG, NSEC and NSEC3 records. Those of the main
+  pool also set CD=1: an upstream that validates no longer answers SERVFAIL for data it
+  judges bogus, and until styx's own failure mode is `HardFail` that data reaches clients,
+  without AD. Those of a conditional route send CD=0 and keep the refusal. A client that
   sent DO=0 gets them stripped from the reply, live or cached, except the type it asked
   for, and every reply's OPT carries the client's own DO bit.
 - **Breaking:** styx no longer answers public source addresses by default. That includes

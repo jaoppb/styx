@@ -21,10 +21,13 @@ without widening the `Upstream` port (ADR 0012)?
 
 ## Decision
 
-**Upstream queries always ask for DNSSEC records, whatever the client set.** The forwarder
-sends DO=1 (RFC 4035 §3.2.1 makes it a MUST of the resolver side) and CD=1 (RFC 6840
-§5.9), so an upstream that validates hands over the data it judges bogus instead of a
-SERVFAIL: the verdict is styx's to reach. The `Upstream` port carries no request flags for
+**Upstream queries always ask for DNSSEC records, whatever the client set.** Every
+forwarder sends DO=1 (RFC 4035 §3.2.1 makes it a MUST of the resolver side). One in the
+main pool also sends CD=1 (RFC 6840 §5.9), so an upstream that validates hands over the
+data it judges bogus instead of a SERVFAIL: the verdict is styx's to reach. One on a
+conditional route sends CD=0, because styx reaches no verdict there: the refusal of an
+upstream that validates is the only one the client gets. Which of the two a forwarder does
+is fixed when it is built, not per query. The `Upstream` port carries no request flags for
 this, so issue #86's proposal to add them is not taken. The pipeline exit then shapes the
 reply for the client. A DO=0 client loses the RRSIG, NSEC and NSEC3 records it did not ask
 for, live or cached. The reply's DO bit is the query's (RFC 6840 §5.6). AD survives only
@@ -53,8 +56,11 @@ TTLs are capped at the least of its RRSIGs' TTLs, their original TTLs and the ti
 earliest expiration (RFC 4035 §5.3.3). No signature covers the TTL on the wire, so without
 the original TTL whoever is on the path could keep a genuine record in the cache for a
 day. An answer signed for less time than the cache's TTL floor is served but not cached,
-since the floor would otherwise stretch the entry past its signatures. So an expired
-signature is never served with AD, without a second validation on the hit path.
+since the floor would otherwise stretch the entry past its signatures. The floor may still
+stretch an entry past the two TTL bounds (to 5 s by default): that is the operator's
+choice, and the signature is still valid. So an expired signature is never served with AD,
+without a second validation on the hit path. Only the RRSIGs of the answer itself count: an
+entry may outlive a DS or DNSKEY signature of the chain above it, until its own TTL ends.
 
 **An answer validation did not settle is kept for 5 s at most.** Under `WarnOnly` a
 Bogus or Indeterminate answer reaches the client, whatever the reason for its verdict.
@@ -68,7 +74,8 @@ public upstreams (ADR 0029). Building its chain would ask those upstreams for th
 DNSKEY of that very domain, and a private zone under a signed parent could only end Bogus
 or Indeterminate. Its answers are served unvalidated: no AD, never refused. To the client
 that looks like the `domain-insecure` list a validating resolver keeps beside its forward
-zones, but the status recorded is Indeterminate, not Insecure: nothing was proven.
+zones, but the status recorded is Indeterminate, not Insecure: nothing was proven. A CD=1
+client gets the same reply as a CD=0 one there, a SERVFAIL of the route's server included.
 
 **Chain material: pushed when the recursor has it, pulled otherwise.** Recursors send the
 DS RRsets their DO=1 referrals carried to a store in the binary, which keeps one only for
@@ -131,6 +138,19 @@ child verifies under the parent's keys until its signature expires. An NSEC or N
 the delegation itself is still rejected (RFC 6840 §4.1), and a replayed Opt-Out NSEC3 ends
 Insecure and falls through to the full descent.
 
+A response can opt out of the shortcut: an RRSIG that names a signer and does not verify
+sends the validator down the full descent. The cap on probes counts one descent, not one
+message, so each authority RRset with a deep owner of its own may cost up to 127 more. The
+request's deadline and the signature budget bound them all. Whoever sends such a response
+can hold the request that long, and gets nothing accepted by it.
+
+**A denial over NSEC3 with more than 100 iterations is Bogus.** RFC 9276 §3.2 lets a
+validator treat such a denial as Insecure or refuse it. Styx refuses: it does not compute
+the hashes, so nothing shows that the name is absent or the delegation unsigned. The price
+falls on zones that ignore RFC 9276. A name that does not exist in one, and an unsigned
+delegation below one, are Bogus, and SERVFAIL under `HardFail`, where resolvers that chose
+Insecure answer without AD. The corpus holds a live case.
+
 **Validation names no client question at the default log level.** Each validation's span
 and outcome, and every detail that names a zone, are at `debug`. A Bogus or Indeterminate
 verdict also raises a `warn` that gives the reason, and whether the validation ran out of
@@ -144,11 +164,19 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
 
 ## Consequences
 
+- CD=1 gives up the refusal of an upstream that validates. Under `WarnOnly`, data such an
+  upstream would have answered with SERVFAIL now reaches every client of the main pool,
+  without AD, until the flip to `HardFail` (6d.9). Conditional routes keep that refusal.
 - Upstream answers are larger: they carry RRSIGs and denial records, and the cache stores
   the RRSIG RRsets of positive answers.
 - A recursor's answer has to carry what the validator reads. It keeps the RRSIGs of every
   alias it followed, and the NSEC and NSEC3 records that show no closer name exists when
-  an address or an alias was expanded from a wildcard.
+  an address or an alias was expanded from a wildcard. It keeps one version of each RRset
+  with its signatures, told apart by owner and type. The NSEC a parent holds at a
+  delegation and the one its child holds at the apex share both, so an alias chain that
+  needs the two keeps only the first, and a correctly signed answer ends Bogus. That fails
+  closed and takes an unusual zone: a wildcard alias in the parent whose target does not
+  exist in the child.
 - A validated cache miss costs extra round trips to the pool for the DS and DNSKEY RRsets
   not already held, one zone cut at a time. A zone with no DS costs a DNSKEY query whose
   reply is not used.
@@ -161,14 +189,18 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
 - A zone that stays Bogus has its zone cuts, from the root down, fetched again about once
   a minute while it is being asked for, and any non-cut labels its descent crosses every 5
   s.
-- Reading a verdict per name needs `RUST_LOG=styx_dnssec=debug`. The binary logs a
-  validation that ran out of time under that target too. What the chain source did is
-  under `styx::dnssec=debug`.
+- Reading a verdict per name needs `RUST_LOG=info,styx_dnssec=debug`. The binary logs a
+  validation that ran out of time under that target too. What the chain source did needs
+  `styx::dnssec=debug` as well. The leading `info` matters: the default level applies only
+  when `RUST_LOG` is unset, so without it every other target goes silent, the throttled
+  Bogus and Indeterminate warnings included.
 - Public surface: `PipelineError` gains `ValidationFailed` and becomes
   `#[non_exhaustive]`, so a match on it outside `styx-resolution` needs a catch-all arm.
   `ResponseValidator`, `Validation` and `Disposition` are new. `styx-core` exports
   `SingleFlight` for shared detached tasks. `infrastructure::warn_gate` and
-  `WARN_INTERVAL` become public, and `Arc<C>` is a `Clock` when `C` is.
+  `WARN_INTERVAL` become public, and `Arc<C>` is a `Clock` when `C` is. Two additions
+  break a caller that matches or builds the type: `RejectReason` gains `UnstoredProof`,
+  and `styx_recursion::domain::classify::AliasLink` gains the public field `proof`.
 - A negative cache entry keeps the SOA and not the NSEC or NSEC3 proof, so a cached denial
   carries no proof and no AD for a DO=1 client, while the live one does. A cached answer
   expanded from a wildcard keeps its RRSIGs and AD but not its NSEC or NSEC3 proof either.
