@@ -32,6 +32,16 @@ pub struct ScriptedDenial {
     pub records: Vec<ResourceRecord>,
 }
 
+/// Authority records attached to a positive answer or a referral: the NSEC or NSEC3
+/// proof of a wildcard expansion, or the DS RRset of a delegation, with their RRSIGs.
+#[derive(Debug, Clone)]
+pub struct ScriptedAuthority {
+    /// The question name of the answer, or the delegated zone of the referral.
+    pub name: String,
+    /// Records added to the authority section.
+    pub records: Vec<ResourceRecord>,
+}
+
 /// A delegation: an NS record for `zone`, with optional glue.
 #[derive(Debug, Clone)]
 pub struct ScriptedReferral {
@@ -95,6 +105,8 @@ pub struct ZoneScript {
     pub answers: Vec<ScriptedAnswer>,
     /// Authority records attached to negative answers to particular questions.
     pub denials: Vec<ScriptedDenial>,
+    /// Authority records attached to particular positive answers and referrals.
+    pub authorities: Vec<ScriptedAuthority>,
     /// Delegations to child zones.
     pub referrals: Vec<ScriptedReferral>,
     /// Address records attached to every response regardless of bailiwick.
@@ -113,6 +125,8 @@ pub struct ZoneScript {
     pub lame: bool,
     /// Record every query and answer none: a server that times out.
     pub silent: bool,
+    /// Set AD on every reply, as a validating upstream does.
+    pub authentic_data: bool,
 }
 
 impl ZoneScript {
@@ -141,6 +155,17 @@ impl ZoneScript {
         self.denials.push(ScriptedDenial {
             name: name.to_string(),
             rtype,
+            records,
+        });
+        self
+    }
+
+    /// Adds `records` to the authority section of every positive answer for `name` and of
+    /// every referral to the zone `name`.
+    #[must_use]
+    pub fn authority(mut self, name: &str, records: Vec<ResourceRecord>) -> Self {
+        self.authorities.push(ScriptedAuthority {
+            name: name.to_string(),
             records,
         });
         self
@@ -229,6 +254,13 @@ impl ZoneScript {
     #[must_use]
     pub fn silent(mut self) -> Self {
         self.silent = true;
+        self
+    }
+
+    /// Sets AD on every reply.
+    #[must_use]
+    pub fn authentic_data(mut self) -> Self {
+        self.authentic_data = true;
         self
     }
 
