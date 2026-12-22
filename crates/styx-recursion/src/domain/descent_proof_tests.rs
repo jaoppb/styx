@@ -180,65 +180,69 @@ fn an_alias_chain_keeps_each_links_signature_and_proof_once() {
     assert_eq!(response.authorities, authorities);
 }
 
+/// The authority section of the answer when an alias's reply carries `first` there, and the
+/// denial of its target, from the same zone, carries `second`.
+fn authorities_after(first: &[ResourceRecord], second: &[ResourceRecord]) -> Vec<ResourceRecord> {
+    let mut harness = Harness::new("a.example.com.", RecordType::A, cut("example.com.", &[3]));
+    let sent = harness.send(addr(3));
+    let mut alias = reply(&sent, ResponseCode::NOERROR, true);
+    let target = RData::Cname(name("b.example.com."));
+    alias.answers.push(record("a.example.com.", target));
+    alias.authorities.extend(first.iter().cloned());
+    harness.observe(Observation::Reply(alias));
+    harness.descent.restart_at(cut("example.com.", &[3]));
+    let sent = harness.send(addr(3));
+    let mut denial = reply(&sent, ResponseCode::NXDOMAIN, true);
+    denial.authorities.extend(second.iter().cloned());
+
+    let DescentAction::Answer(response) = harness.observe(Observation::Reply(denial)) else {
+        panic!("expected an answer");
+    };
+    response.authorities
+}
+
 /// Two servers of one zone may be a serial apart. Their versions of one RRset, put together,
 /// are a set that neither signature covers.
 #[test]
 fn two_replies_versions_of_one_proof_are_not_mixed() {
-    let mut harness = Harness::new("a.example.com.", RecordType::A, cut("example.com.", &[3]));
     let version = |next: &str, signature: u8| {
         let mut rrsig = rrsig("example.com.", RecordType::NSEC, "example.com.");
         rrsig.ttl = Ttl::from_secs(u32::from(signature));
         [nsec("example.com.", next), rrsig]
     };
     let first = version("www.example.com.", 1);
-    let sent = harness.send(addr(3));
-    let mut alias = reply(&sent, ResponseCode::NOERROR, true);
-    let target = RData::Cname(name("b.example.com."));
-    alias.answers.push(record("a.example.com.", target));
-    alias.authorities.extend(first.clone());
-    harness.observe(Observation::Reply(alias));
-    harness.descent.restart_at(cut("example.com.", &[3]));
-    let sent = harness.send(addr(3));
-    let mut denial = reply(&sent, ResponseCode::NXDOMAIN, true);
+    let second = version("mail.example.com.", 2);
     let signed_soa = [
         soa("example.com."),
         rrsig("example.com.", RecordType::SOA, "example.com."),
     ];
-    denial.authorities.extend(signed_soa.clone());
-    denial.authorities.extend(version("mail.example.com.", 2));
 
-    let DescentAction::Answer(response) = harness.observe(Observation::Reply(denial)) else {
-        panic!("expected an answer");
-    };
+    let authorities = authorities_after(&first, &[signed_soa.clone(), second].concat());
 
-    assert_eq!(response.authorities, [first, signed_soa].concat());
+    assert_eq!(authorities, [first, signed_soa].concat());
 }
 
-/// One reply holds the NSEC without its signature, the next the signature with another NSEC:
-/// appending the second signature to the first NSEC would forge a pair neither server sent.
+/// A server that drops RRSIGs must not make a proof another server signed end Bogus. The
+/// signed set is taken whole: its signature beside the first reply's NSEC would forge a pair
+/// neither server sent.
 #[test]
-fn a_signature_is_not_added_to_another_replys_records() {
-    let mut harness = Harness::new("a.example.com.", RecordType::A, cut("example.com.", &[3]));
-    let unsigned = nsec("example.com.", "www.example.com.");
-    let sent = harness.send(addr(3));
-    let mut alias = reply(&sent, ResponseCode::NOERROR, true);
-    let target = RData::Cname(name("b.example.com."));
-    alias.answers.push(record("a.example.com.", target));
-    alias.authorities.push(unsigned.clone());
-    harness.observe(Observation::Reply(alias));
-    harness.descent.restart_at(cut("example.com.", &[3]));
-    let sent = harness.send(addr(3));
-    let mut denial = reply(&sent, ResponseCode::NXDOMAIN, true);
-    denial.authorities.extend([
+fn a_signed_proof_replaces_another_replys_unsigned_one() {
+    let unsigned = [nsec("example.com.", "www.example.com.")];
+    let signed = [
         nsec("example.com.", "mail.example.com."),
         rrsig("example.com.", RecordType::NSEC, "example.com."),
-    ]);
+    ];
 
-    let DescentAction::Answer(response) = harness.observe(Observation::Reply(denial)) else {
-        panic!("expected an answer");
-    };
+    assert_eq!(authorities_after(&unsigned, &signed), signed);
+    assert_eq!(authorities_after(&signed, &unsigned), signed);
+}
 
-    assert_eq!(response.authorities, [unsigned]);
+#[test]
+fn a_signature_without_its_records_replaces_nothing() {
+    let unsigned = [nsec("example.com.", "www.example.com.")];
+    let signature = [rrsig("example.com.", RecordType::NSEC, "example.com.")];
+
+    assert_eq!(authorities_after(&unsigned, &signature), unsigned);
 }
 
 #[test]

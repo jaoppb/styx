@@ -18,17 +18,34 @@ pub(crate) fn negative_proof(zone: &Name, message: &Message) -> Vec<ResourceReco
     authorities_of(zone, message, &types)
 }
 
-/// Appends the RRsets of `records`, all from one reply, that `kept` does not hold yet.
+/// Appends the RRsets of `records`, all from one reply, that `kept` does not hold yet. One
+/// that comes with its signature also replaces a held one that lacks its own, which the
+/// validator could only call Bogus.
 ///
 /// Links of one alias chain served by the same zone repeat its denial records, and may share
 /// a DNAME. A set is taken from one reply or the other, never from both: two servers of a
 /// zone may be a serial apart, and no signature covers the two versions put together.
 pub(crate) fn extend_rrsets(kept: &mut Vec<ResourceRecord>, records: Vec<ResourceRecord>) {
-    let new: Vec<ResourceRecord> = records
-        .into_iter()
-        .filter(|record| !kept.iter().any(|held| same_rrset(held, record)))
+    let taken: Vec<ResourceRecord> = records
+        .iter()
+        .filter(|record| {
+            let held = kept.iter().any(|held| same_rrset(held, record));
+            !held || (has_signed_rrset(&records, record) && !has_signed_rrset(kept, record))
+        })
+        .cloned()
         .collect();
-    kept.extend(new);
+    kept.retain(|held| !taken.iter().any(|record| same_rrset(held, record)));
+    kept.extend(taken);
+}
+
+/// Whether `records` hold both the RRset `member` belongs to and a signature over it.
+fn has_signed_rrset(records: &[ResourceRecord], member: &ResourceRecord) -> bool {
+    let holds = |signature: bool| {
+        records.iter().any(|record| {
+            same_rrset(record, member) && matches!(record.rdata, RData::Rrsig(_)) == signature
+        })
+    };
+    holds(true) && holds(false)
 }
 
 /// An RRset and the signatures over it count as one set, so that neither is kept from one
