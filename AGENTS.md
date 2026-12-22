@@ -58,7 +58,8 @@ this document revises.
   caller hands it to a detached task that records its own results and removes its own
   bookkeeping, and every caller waits under its own deadline. A caller that is cancelled
   or times out then strands no one, leaks no entry and cannot make a shared result count
-  once per waiter. See `styx-recursion`'s `application::single_flight`.
+  once per waiter. See `styx-core`'s `SingleFlight` (used by `styx-recursion`'s
+  `application::single_flight`).
 - **No indexing, no unchecked arithmetic.** `indexing_slicing` and `arithmetic_side_effects`
   are denied workspace-wide. Route every raw offset computation through one audited,
   bounds-checked primitive per crate — `styx-proto`'s `application::cursor::Cursor` is the
@@ -108,7 +109,7 @@ styx/
 │   │   └── src/
 │   │       ├── domain/         # Clock, Sleeper, Upstream, UpstreamId, UpstreamResponse, errors,
 │   │       │                   # toml_key (format_toml_key for config error messages)
-│   │       ├── infrastructure/ # SystemClock, SystemSleeper
+│   │       ├── infrastructure/ # SystemClock, SystemSleeper, SingleFlight
 │   │       └── test_util/      # TestClock, TestSleeper (test-support feature)
 │   ├── styx-net/               # Shared foundation: the one outbound Do53 client
 │   │   └── src/
