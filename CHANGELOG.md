@@ -11,16 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - DNSSEC validation on every answer from the main pool, forwarded or recursed, against the
   pinned IANA root anchors. A Secure answer carries AD for a client that set DO or AD,
-  except an NXDOMAIN or NODATA served from the cache, which loses it for now (#175); AD
-  from an upstream is never passed on. The failure mode is `WarnOnly` for now and is not
-  configurable: a Bogus or Indeterminate verdict raises a throttled `warn` (with per-answer
-  detail at `debug`) and the answer is served without AD and cached for 5 s at most, until
-  the differential run against unbound has been read. Once it is `HardFail`, a Bogus
-  verdict is SERVFAIL, and so is an Indeterminate one unless no trust anchor covers the
-  name (`NoPathToAnchor`); a client that set CD gets the answer without AD instead. A
-  Secure answer is never cached past its signatures' expiration, and its TTL is cut to the
-  original TTL they sign (`ttl_floor_secs` still applies). Answers from a conditional
-  route are not validated. See ADR 0031.
+  except an NXDOMAIN or NODATA for the name asked itself (not one reached through an alias)
+  served from the cache, which loses it for now (#175); AD from an upstream is never passed
+  on. The failure mode is `WarnOnly` for now and is not configurable: a Bogus or
+  Indeterminate verdict raises a throttled `warn` (with per-answer detail at `debug`) and
+  the answer is served without AD and cached for 5 s at most, until the differential run
+  against unbound has been read. Once it is `HardFail`, a Bogus verdict is SERVFAIL, and so
+  is an Indeterminate one unless no trust anchor covers the name (`NoPathToAnchor`); a
+  client that set CD gets the answer without AD instead. A Secure answer is never cached
+  past its signatures' expiration, and its TTL is cut to the original TTL they sign
+  (`ttl_floor_secs` still applies). Answers from a conditional route are not validated. See
+  ADR 0031.
 - DNS over TLS and DNS over HTTPS (HTTP/2, `GET` and `POST`) listeners, configured in a new
   `[tls]` section and off by default. They answer through the same pipeline as UDP and TCP.
   An operator certificate is named with `cert_path` and `key_path`; without them styx

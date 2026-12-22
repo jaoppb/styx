@@ -59,8 +59,10 @@ day. An answer signed for less time than the cache's TTL floor is served but not
 since the floor would otherwise stretch the entry past its signatures. The floor may still
 stretch an entry past the two TTL bounds (to 5 s by default): that is the operator's
 choice, and the signature is still valid. So an expired signature is never served with AD,
-without a second validation on the hit path. Only the RRSIGs of the answer itself count: an
-entry may outlive a DS or DNSKEY signature of the chain above it, until its own TTL ends.
+without a second validation on the hit path. A Secure answer that carries no RRSIG has no
+expiration to be bound by, so it is served without AD and not cached. Only the RRSIGs of
+the answer itself count: an entry may outlive a DS or DNSKEY signature of the chain above
+it, until its own TTL ends.
 
 **An answer validation did not settle is kept for 5 s at most.** Under `WarnOnly` a
 Bogus or Indeterminate answer reaches the client, whatever the reason for its verdict.
@@ -102,7 +104,9 @@ entries shortened to 5 s so a poisoned non-cut recovers quickly without per-quer
 refetches); and if one of its DS RRsets had been pushed, that DS is dropped and the answer
 is validated once more, with the DS of the pool. A failed fetch is remembered for 5 s (RFC
 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. A pushed DS with no DNSKEY
-RRset to match it is dropped at once, and the pool is asked for the DS.
+RRset to match it is dropped at once, and the pool is asked for the DS. When the DNSKEY
+query gets no reply at all, the pushed DS is kept and the zone counts as a failed fetch:
+silence says nothing against the DS.
 
 **The stores are bounded in octets as well as in zones.** They evict the zone used least
 recently. Whoever runs a signed zone chooses how large its DS and DNSKEY RRsets are, and a
@@ -155,8 +159,8 @@ Insecure answer without AD. The corpus holds a live case.
 and outcome, and every detail that names a zone, are at `debug`. A Bogus or Indeterminate
 verdict also raises a `warn` that gives the reason, and whether the validation ran out of
 time. There is one per second at most for each of the two verdicts, with a count of the
-rest, through the gate that throttles malformed queries. A fetch refused because too many
-are in flight raises a `warn` of the same kind.
+rest and the reason of the first of them, through the gate that throttles malformed
+queries. A fetch refused because too many are in flight raises a `warn` of the same kind.
 
 **The failure mode stays `WarnOnly`.** The flip to `HardFail` (6d.9) waits for the
 differential run against unbound (6d.8) to be run and read. Its corpus, with the expected
@@ -173,10 +177,13 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
   alias it followed, and the NSEC and NSEC3 records that show no closer name exists when
   an address or an alias was expanded from a wildcard. It keeps one version of each RRset
   with its signatures, told apart by owner and type: the first, unless only a later reply
-  signs it. The NSEC a parent holds at a delegation and the one its child holds at the apex
-  share both, so an alias chain that needs the two keeps only the first signed one, and a
-  correctly signed answer ends Bogus. That fails closed and takes an unusual zone: a
-  wildcard alias in the parent whose target does not exist in the child.
+  signs it. The NSEC a parent holds at a delegation and the one its child holds at the
+  apex share both, so an alias chain that needs the two keeps only the first signed one,
+  and a correctly signed answer ends Bogus. That fails closed and takes an unusual zone: a
+  wildcard alias in the parent whose target does not exist in the child. It keeps at most
+  32 denial records of one reply and 64 of a whole alias chain, because the server that
+  sends them chooses how many. A proof past either bound is dropped whole, and an answer
+  that needed it ends Bogus too.
 - A validated cache miss costs extra round trips to the pool for the DS and DNSKEY RRsets
   not already held, one zone cut at a time. A zone with no DS costs a DNSKEY query whose
   reply is not used.
@@ -202,10 +209,11 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
   break a caller that matches or builds the type: `RejectReason` gains `UnstoredProof`,
   and `styx_recursion::domain::classify::AliasLink` gains the public field `proof`.
 - A negative cache entry keeps the SOA and not the NSEC or NSEC3 proof, so a cached denial
-  carries no proof and no AD for a DO=1 client, while the live one does. A cached answer
-  expanded from a wildcard keeps its RRSIGs and AD but not its NSEC or NSEC3 proof either.
-  A DO=1 client that validates for itself can accept the live reply and reject the cached
-  one.
+  of the name asked for carries no proof and no AD for a DO=1 client, while the live one
+  does. A denial reached through an alias is cached with the alias, as a positive entry:
+  it keeps AD but not its proof. A cached answer expanded from a wildcard keeps its RRSIGs
+  and AD but not its NSEC or NSEC3 proof either. A DO=1 client that validates for itself
+  can accept the live reply and reject the cached one.
 - A wall clock set back after admission can keep an entry past its signatures by as much
   as the clock moved: the TTL cap reads the wall clock, the entry's deadline the monotonic
   one.
