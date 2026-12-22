@@ -117,6 +117,10 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
   boot with no network ends with the `block` domains of the file in force, but no list
   entry until a fetch succeeds. The first ingest after each boot skips the collapse check.
   The HTML check and the minimum count still apply.
+- The `block` and `allow` domains of the file do not wait for the network: at boot they are
+  published before the first fetch starts, and the lists join them when the ingest ends.
+  Otherwise one slow list would leave hand-written rules off for as long as the fetch
+  bounds allow.
 - A list left without a good copy at boot, because its fetch failed or its content was
   rejected, is retried with a growing delay, up to a fixed ceiling, until it has one.
   Recovery waits neither for the refresh interval nor for a restart. #162 must implement

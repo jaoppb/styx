@@ -1786,7 +1786,9 @@ immediately: it is never cached and never validated.
 5. **Boot failure posture**: if the boot reload fails, start with an **empty matcher**,
    log at `error`, and set the visible empty-matcher state. **Refusing to start would take
    DNS down for the whole house because a blocklist URL was unreachable**, which is a far
-   worse outcome than not blocking for a few minutes.
+   worse outcome than not blocking for a few minutes. *(Amendment, ADR 0033: an unreachable
+   or rejected list does not fail the reload, so it never leads here. The hand-written rules
+   are published before the first fetch starts, and stay in force whatever the lists do.)*
 
 #### 5.6 Create the wiring test suites
 
