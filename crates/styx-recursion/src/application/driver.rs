@@ -12,14 +12,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use styx_core::Clock;
+use styx_core::{Clock, FlightOutcome};
 use styx_proto::{Message, Name, Question, RData, RecordClass, RecordType};
 use tracing::Instrument;
 
 use crate::application::exchange::ExchangeJob;
 use crate::application::recursor::Recursor;
 use crate::application::selection::select_server;
-use crate::application::single_flight::{FlightResult, OutboundKey};
+use crate::application::single_flight::OutboundKey;
 use crate::domain::budget::{DescentBudget, DescentLimits};
 use crate::domain::chain_material::ChainMaterial;
 use crate::domain::descent::{Descent, DescentAction, DescentEvent, Observation, QueryTarget};
@@ -226,7 +226,10 @@ where
             zone,
             edns: metrics.edns(sent_at),
         };
-        let FlightResult { outcome, role } = self
+        let FlightOutcome {
+            value: outcome,
+            role,
+        } = self
             .in_flight
             .exchange(key, context.deadline, move || job.run())
             .instrument(span.clone())
