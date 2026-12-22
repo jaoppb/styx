@@ -1,22 +1,19 @@
 //! DNSSEC validator walking chains of trust from anchors to responses.
 
 use styx_core::Clock;
-use styx_proto::{Message, Name, Question, RData, RecordType, ResourceRecord, ResponseCode};
+use styx_proto::{Message, Name, Question, RData, ResourceRecord, ResponseCode};
 use tracing::Instrument;
 
 use crate::application::authenticator::{
     group_into_rrsets, Authenticator, VerificationBudget, WildcardClaim,
 };
-use crate::application::claimed_signer::claimed_signer;
 use crate::application::denial_verifier::{
     authenticated_denial_proof, denial_outcome, verify_denial_proofs,
 };
-use crate::application::descent::{
-    signer_search_name, walk_chain_descent, DescentCache, SecureZone,
-};
+use crate::application::descent::{walk_chain_descent, DescentCache, SecureZone};
+use crate::application::subject::{SectionRrset, Subject};
 use crate::domain::answer_chain::{AnswerChain, ChainEnd, ChainLink};
 use crate::domain::denial::DenialStrength;
-use crate::domain::node_types::OwnerTypes;
 use crate::domain::policy::ValidationPolicy;
 use crate::domain::ports::ChainSource;
 use crate::domain::trust_anchor::TrustAnchors;
@@ -106,13 +103,15 @@ impl<C: Clock> Validator<C> {
             }
         }
         if let ChainEnd::Dangling(target) = chain.end() {
-            let outcome = self
-                .verify_absence(target, question.qtype, message, &mut state)
-                .await;
+            let absence = Subject::Absence {
+                target,
+                qtype: question.qtype,
+            };
+            let outcome = self.verify(&absence, message, &mut state).await;
             combined = weakest(combined, outcome);
         }
         if combined.verdict == ValidationVerdict::Secure {
-            if let Err(outcome) = self.validate_authorities(message, &mut state).await {
+            if let Some(outcome) = self.verify_authorities(message, &mut state).await {
                 combined = weakest(combined, outcome);
             }
         }
@@ -130,9 +129,8 @@ impl<C: Clock> Validator<C> {
     ) -> ValidationOutcome {
         let mut combined = ValidationOutcome::secure(VerdictReason::AnchorMatched);
         for rrset in group_into_rrsets(link.records().iter().copied()) {
-            let outcome = self
-                .verify_rrset(link.owner(), &rrset, message, state)
-                .await;
+            let rrset = SectionRrset::answer(link.owner(), rrset, message);
+            let outcome = self.verify(&Subject::Rrset(rrset), message, state).await;
             combined = weakest(combined, outcome);
             if combined.verdict == ValidationVerdict::Bogus {
                 break;
@@ -141,202 +139,132 @@ impl<C: Clock> Validator<C> {
         combined
     }
 
-    /// Verifies one answer RRset against the keys of the zone that signs it: the one its
-    /// RRSIG names when that yields `Secure`, else the one found by the full descent.
-    async fn verify_rrset<S: ChainSource>(
-        &self,
-        owner: &Name,
-        rrset: &[&ResourceRecord],
-        message: &Message,
-        state: &mut ValidationState<'_, S>,
-    ) -> ValidationOutcome {
-        let rtype = rrset.first().map_or(RecordType::ANY, |record| record.rtype);
-        let search = signer_search_name(owner, rtype);
-        let claimed = claimed_signer(
-            &message.answers,
-            &search,
-            &self.anchors,
-            |signed, covered| signed == owner && covered == rtype,
-        );
-        if let Some(zone) = claimed {
-            let outcome = self.verify_rrset_within(&zone, rrset, message, state).await;
-            if outcome.verdict == ValidationVerdict::Secure {
-                return outcome;
-            }
-        }
-        self.verify_rrset_within(&search, rrset, message, state)
-            .await
-    }
-
-    /// Verifies one answer RRset against the keys of the zone enclosing `search`.
-    async fn verify_rrset_within<S: ChainSource>(
-        &self,
-        search: &Name,
-        rrset: &[&ResourceRecord],
-        message: &Message,
-        state: &mut ValidationState<'_, S>,
-    ) -> ValidationOutcome {
-        let secure = match self.descend(search, state).await {
-            Ok(secure) => secure,
-            Err(outcome) => return outcome,
-        };
-        let signatures = message
-            .answers
-            .iter()
-            .filter(|record| matches!(record.rdata, RData::Rrsig(_)));
-        let claims = match self.authenticator.authenticate_rrsets(
-            rrset.iter().copied(),
-            signatures,
-            &secure.keys,
-            &mut state.budget,
-        ) {
-            Ok(claims) => claims,
-            Err(reason) => return ValidationOutcome::bogus(reason),
-        };
-        match self.verify_wildcard_claims(
-            &secure.zone,
-            &claims,
-            message,
-            &secure.keys,
-            &mut state.budget,
-        ) {
-            Ok(DenialStrength::Proven) => ValidationOutcome::secure(VerdictReason::AnchorMatched),
-            Ok(DenialStrength::OptOut) => denial_outcome(DenialStrength::OptOut),
-            Err(outcome) => outcome,
-        }
-    }
-
-    /// Verifies that `target` holds no `qtype` data: the denial the response carries,
-    /// checked in the zone its RRSIGs name when that proves it `Secure`, else in the zone
-    /// the full descent finds.
-    async fn verify_absence<S: ChainSource>(
-        &self,
-        target: &Name,
-        qtype: RecordType,
-        message: &Message,
-        state: &mut ValidationState<'_, S>,
-    ) -> ValidationOutcome {
-        let search = signer_search_name(target, qtype);
-        let claimed = claimed_signer(
-            &message.authorities,
-            &search,
-            &self.anchors,
-            |_, covered| matches!(covered, RecordType::NSEC | RecordType::NSEC3),
-        );
-        if let Some(zone) = claimed {
-            let outcome = self
-                .verify_absence_within(&zone, target, qtype, message, state)
-                .await;
-            if outcome.verdict == ValidationVerdict::Secure {
-                return outcome;
-            }
-        }
-        self.verify_absence_within(&search, target, qtype, message, state)
-            .await
-    }
-
-    async fn verify_absence_within<S: ChainSource>(
-        &self,
-        search: &Name,
-        target: &Name,
-        qtype: RecordType,
-        message: &Message,
-        state: &mut ValidationState<'_, S>,
-    ) -> ValidationOutcome {
-        match self.descend(search, state).await {
-            Ok(secure) => verify_denial_proofs(
-                &self.authenticator,
-                &secure.zone,
-                target,
-                qtype,
-                message,
-                &secure.keys,
-                &mut state.budget,
-            ),
-            Err(outcome) => outcome,
-        }
-    }
-
-    /// Authenticates every non-RRSIG RRset in `message.authorities` before returning
-    /// `Secure` (RFC 4035 §3.2.3).
-    async fn validate_authorities<S: ChainSource>(
+    /// Verifies every non-RRSIG RRset of the authority section, which a `Secure` response
+    /// needs (RFC 4035 §3.2.3), up to the first that is not itself `Secure`.
+    async fn verify_authorities<S: ChainSource>(
         &self,
         message: &Message,
         state: &mut ValidationState<'_, S>,
-    ) -> Result<(), ValidationOutcome> {
+    ) -> Option<ValidationOutcome> {
         let data = message
             .authorities
             .iter()
             .filter(|record| !matches!(record.rdata, RData::Rrsig(_)));
-        let rrsets = group_into_rrsets(data);
-        if rrsets.is_empty() {
-            return Ok(());
-        }
-        let signatures: Vec<&ResourceRecord> = message
-            .authorities
-            .iter()
-            .filter(|record| matches!(record.rdata, RData::Rrsig(_)))
-            .collect();
-        for rrset in rrsets {
-            let Some(search) = authority_signer_search_name(&rrset) else {
+        for records in group_into_rrsets(data) {
+            let Some(rrset) = SectionRrset::authority(records, message) else {
                 continue;
             };
-            self.verify_authority(&rrset, search, &signatures, state)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Verifies one authority RRset, in the zone its RRSIG names when that authenticates
-    /// it, else in the one enclosing `search`, as [`Self::verify_rrset`] does for an answer.
-    async fn verify_authority<S: ChainSource>(
-        &self,
-        rrset: &[&ResourceRecord],
-        search: Name,
-        signatures: &[&ResourceRecord],
-        state: &mut ValidationState<'_, S>,
-    ) -> Result<(), ValidationOutcome> {
-        let claimed = claimed_signer(
-            signatures.iter().copied(),
-            &search,
-            &self.anchors,
-            |signed, covered| {
-                rrset
-                    .first()
-                    .is_some_and(|first| *signed == first.owner && covered == first.rtype)
-            },
-        );
-        if let Some(zone) = claimed {
-            if self
-                .verify_authority_within(&zone, rrset, signatures, state)
-                .await
-                .is_ok()
-            {
-                return Ok(());
+            let outcome = self.verify(&Subject::Rrset(rrset), message, state).await;
+            if outcome.verdict != ValidationVerdict::Secure {
+                return Some(outcome);
             }
         }
-        self.verify_authority_within(&search, rrset, signatures, state)
-            .await
+        None
     }
 
-    async fn verify_authority_within<S: ChainSource>(
+    /// Verifies `subject` in the zone the response names as its signer when that yields
+    /// `Secure`, else in the one the full descent finds.
+    ///
+    /// The response chose that name, so no other verdict may rest on it: an Insecure or an
+    /// Indeterminate accepted here would let a parent's signature hide a signed child.
+    async fn verify<S: ChainSource>(
         &self,
-        search: &Name,
-        rrset: &[&ResourceRecord],
-        signatures: &[&ResourceRecord],
+        subject: &Subject<'_>,
+        message: &Message,
         state: &mut ValidationState<'_, S>,
-    ) -> Result<(), ValidationOutcome> {
-        match self.descend(search, state).await {
-            Ok(secure) => self
-                .authenticator
-                .authenticate_unexpanded(
-                    rrset.iter().copied(),
-                    signatures.iter().copied(),
-                    &secure.keys,
-                    &mut state.budget,
-                )
-                .map_err(ValidationOutcome::bogus),
-            Err(outcome) => Err(outcome),
+    ) -> ValidationOutcome {
+        let search = subject.search_name();
+        let mut refused = None;
+        if let Some(claimed) = subject.claimed_zone(message, &self.anchors) {
+            let attempt = self
+                .verify_enclosing(&claimed, subject, message, state)
+                .await;
+            if attempt.outcome.verdict == ValidationVerdict::Secure {
+                return attempt.outcome;
+            }
+            tracing::debug!(
+                %claimed,
+                %search,
+                verdict = ?attempt.outcome.verdict,
+                reason = ?attempt.outcome.reason,
+                "claimed signer discarded, trying the full DNSSEC chain descent"
+            );
+            refused = Some(attempt);
+        }
+        let zone = match self.descend(&search, state).await {
+            Ok(zone) => zone,
+            Err(outcome) => return outcome,
+        };
+        match refused {
+            Some(attempt) if attempt.zone.as_ref() == Some(&zone.zone) => attempt.outcome,
+            _ => self.verify_in(&zone, subject, message, &mut state.budget),
+        }
+    }
+
+    /// Verifies `subject` against the keys of the zone enclosing `name`.
+    async fn verify_enclosing<S: ChainSource>(
+        &self,
+        name: &Name,
+        subject: &Subject<'_>,
+        message: &Message,
+        state: &mut ValidationState<'_, S>,
+    ) -> Attempt {
+        match self.descend(name, state).await {
+            Ok(zone) => Attempt {
+                outcome: self.verify_in(&zone, subject, message, &mut state.budget),
+                zone: Some(zone.zone),
+            },
+            Err(outcome) => Attempt {
+                outcome,
+                zone: None,
+            },
+        }
+    }
+
+    fn verify_in(
+        &self,
+        secure: &SecureZone,
+        subject: &Subject<'_>,
+        message: &Message,
+        budget: &mut VerificationBudget,
+    ) -> ValidationOutcome {
+        match subject {
+            Subject::Rrset(rrset) => self.verify_rrset_in(secure, rrset, message, budget),
+            Subject::Absence { target, qtype } => verify_denial_proofs(
+                &self.authenticator,
+                &secure.zone,
+                target,
+                *qtype,
+                message,
+                &secure.keys,
+                budget,
+            ),
+        }
+    }
+
+    fn verify_rrset_in(
+        &self,
+        secure: &SecureZone,
+        rrset: &SectionRrset<'_>,
+        message: &Message,
+        budget: &mut VerificationBudget,
+    ) -> ValidationOutcome {
+        let claims = match self.authenticator.authenticate_rrsets(
+            rrset.records.iter().copied(),
+            rrset.signatures(),
+            &secure.keys,
+            budget,
+        ) {
+            Ok(claims) => claims,
+            Err(reason) => return ValidationOutcome::bogus(reason),
+        };
+        if !claims.is_empty() && !rrset.may_be_expanded {
+            return ValidationOutcome::bogus(VerdictReason::NoValidRrsig);
+        }
+        match self.verify_wildcard_claims(&secure.zone, &claims, message, &secure.keys, budget) {
+            Ok(DenialStrength::Proven) => ValidationOutcome::secure(VerdictReason::AnchorMatched),
+            Ok(DenialStrength::OptOut) => denial_outcome(DenialStrength::OptOut),
+            Err(outcome) => outcome,
         }
     }
 
@@ -391,6 +319,12 @@ struct ValidationState<'a, S> {
     zone_cache: DescentCache,
 }
 
+/// What one zone made of a subject; `zone` is `None` when the descent did not reach it.
+struct Attempt {
+    outcome: ValidationOutcome,
+    zone: Option<Name>,
+}
+
 /// Whether the unsigned parts of `message` agree with its answer chain: every authority
 /// record in the question's class, and data at the end of the chain only under NOERROR,
 /// since an attacker can rewrite the RCODE freely.
@@ -402,28 +336,6 @@ fn is_consistent(message: &Message, question: &Question, chain: &AnswerChain<'_>
     let rcode_matches =
         *chain.end() != ChainEnd::Terminal || message.header.rcode == ResponseCode::NOERROR;
     same_class && rcode_matches
-}
-
-/// Returns the name whose zone signs an authority RRset: NSEC3 records belong to their
-/// parent zone (RFC 5155 §3), and NSEC records at a delegation point (NS without SOA)
-/// are parent-side (RFC 4035 §2.3).
-fn authority_signer_search_name(rrset: &[&ResourceRecord]) -> Option<Name> {
-    let first = rrset.first()?;
-    if first.rtype == RecordType::NSEC3 {
-        return Some(first.owner.parent().unwrap_or_else(|| first.owner.clone()));
-    }
-    if first.rtype == RecordType::NSEC {
-        let is_delegation = rrset.iter().any(|record| {
-            matches!(
-                record.rdata,
-                RData::Nsec(ref nsec) if OwnerTypes::new(&record.owner, nsec.types()).is_delegation()
-            )
-        });
-        if is_delegation {
-            return Some(first.owner.parent().unwrap_or_else(|| first.owner.clone()));
-        }
-    }
-    Some(signer_search_name(&first.owner, first.rtype))
 }
 
 /// The weaker of two outcomes: Bogus, then Indeterminate, then Insecure, then Secure.

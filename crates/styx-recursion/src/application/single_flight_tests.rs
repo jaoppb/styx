@@ -55,7 +55,7 @@ async fn concurrent_callers_share_one_send() {
     assert_eq!(first.role, FlightRole::Leader);
     assert_eq!(second.role, FlightRole::Follower);
     assert_eq!(third.role, FlightRole::Follower);
-    assert!(first.outcome.is_ok() && second.outcome.is_ok() && third.outcome.is_ok());
+    assert!(first.value.is_ok() && second.value.is_ok() && third.value.is_ok());
 }
 
 #[tokio::test]
@@ -74,15 +74,12 @@ async fn a_follower_is_not_cut_short_by_the_leaders_deadline() {
     let (leader, follower) = tokio::join!(leader, follower);
 
     assert_eq!(
-        leader.outcome.map_err(|failed| failed.error),
+        leader.value.map_err(|failed| failed.error),
         Err(TransportError::Timeout),
         "the leader's own deadline passed"
     );
     assert_eq!(follower.role, FlightRole::Follower);
-    assert!(
-        follower.outcome.is_ok(),
-        "the follower waited for the reply"
-    );
+    assert!(follower.value.is_ok(), "the follower waited for the reply");
     assert_eq!(sent.load(Ordering::SeqCst), 1);
 }
 
@@ -105,7 +102,7 @@ async fn a_cancelled_leader_neither_strands_followers_nor_leaks_its_entry() {
         .await;
 
     assert_eq!(follower.role, FlightRole::Follower);
-    assert!(follower.outcome.is_ok());
+    assert!(follower.value.is_ok());
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(flights.is_empty());
 }
@@ -117,6 +114,6 @@ async fn the_entry_is_gone_once_the_exchange_completes() {
     let result = flights
         .exchange(key(), after(2000), || slow_reply(sent, 5))
         .await;
-    assert!(result.outcome.is_ok());
+    assert!(result.value.is_ok());
     assert!(flights.is_empty());
 }

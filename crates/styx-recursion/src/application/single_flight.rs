@@ -29,15 +29,6 @@ pub struct OutboundKey {
 /// How one exchange ended.
 pub type Outcome = Result<TransportReply, TransportFailure>;
 
-/// What a caller gets back from [`InFlight::exchange`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlightResult {
-    /// The shared outcome, or a timeout if the caller's own deadline came first.
-    pub outcome: Outcome,
-    /// Whether this caller led or followed.
-    pub role: FlightRole,
-}
-
 /// The map of outbound exchanges in flight.
 #[derive(Debug, Default)]
 pub struct InFlight {
@@ -52,7 +43,7 @@ impl InFlight {
     }
 
     /// Runs `send` for `key`, or awaits the identical exchange already in flight,
-    /// for at most until `deadline`.
+    /// for at most until `deadline`; past it the outcome is this caller's own timeout.
     ///
     /// `send` runs only for the leader, and its future must not borrow from the
     /// caller: it outlives the caller if the caller is cancelled.
@@ -61,29 +52,26 @@ impl InFlight {
         key: OutboundKey,
         deadline: Instant,
         send: F,
-    ) -> FlightResult
+    ) -> FlightOutcome<Outcome>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Outcome> + Send + 'static,
     {
-        match self.flights.join_or_lead_until(key, deadline, send).await {
-            Ok(FlightOutcome { value, role }) => FlightResult {
-                outcome: value,
-                role,
-            },
-            Err(FlightError::TimedOut { role }) => FlightResult {
-                outcome: Err(failure(TransportError::Timeout)),
-                role,
-            },
-            Err(FlightError::Interrupted { role }) => FlightResult {
-                outcome: Err(failure(TransportError::Unreachable(ErrorKind::Interrupted))),
-                role,
-            },
+        let (error, role) = match self.flights.join_or_lead_until(key, deadline, send).await {
+            Ok(shared) => return shared,
+            Err(FlightError::TimedOut { role }) => (TransportError::Timeout, role),
+            Err(FlightError::Interrupted { role }) => {
+                (TransportError::Unreachable(ErrorKind::Interrupted), role)
+            }
             // Unreachable: `flights` is built without a capacity.
-            Err(FlightError::Saturated) => FlightResult {
-                outcome: Err(failure(TransportError::Unreachable(ErrorKind::Interrupted))),
-                role: FlightRole::Leader,
-            },
+            Err(FlightError::Saturated) => (
+                TransportError::Unreachable(ErrorKind::Interrupted),
+                FlightRole::Leader,
+            ),
+        };
+        FlightOutcome {
+            value: Err(failure(error)),
+            role,
         }
     }
 

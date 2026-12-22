@@ -55,17 +55,36 @@ impl Signed {
     }
 
     async fn validate(&self, message: &Message) -> ValidationOutcome {
-        Validator::new(
-            clock(),
-            ValidationPolicy::default(),
-            TrustAnchors::new(self.root.anchor()),
-        )
-        .validate(message, &self.source)
-        .await
+        self.validate_under(ValidationPolicy::default(), message)
+            .await
+    }
+
+    async fn validate_under(
+        &self,
+        policy: ValidationPolicy,
+        message: &Message,
+    ) -> ValidationOutcome {
+        Validator::new(clock(), policy, TrustAnchors::new(self.root.anchor()))
+            .validate(message, &self.source)
+            .await
     }
 
     fn asked(&self) -> Vec<Name> {
         self.source.asked.lock().expect("asked lock").clone()
+    }
+}
+
+/// The Opt-Out NSEC3 chain `zone` had when nothing but its apex existed.
+fn push_opt_out_chain(message: &mut Message, zone: &ZoneKey) {
+    let nodes = nsec3_chain::opt_out(vec![nsec3_chain::node(
+        &zone.zone.to_string(),
+        nsec3_chain::APEX_TYPES,
+    )]);
+    for denial in nsec3_chain::chain(&zone.zone, &nodes) {
+        message
+            .authorities
+            .push(zone.sign(std::slice::from_ref(&denial)));
+        message.authorities.push(denial);
     }
 }
 
@@ -367,19 +386,66 @@ async fn a_pre_delegation_opt_out_nsec3_does_not_make_a_signed_child_insecure() 
         .insert_cut(sub.signed_cut(&zones.example));
     let target = name("www.sub.example.");
     zones.source.inner.record_not_a_cut(target.clone());
-    let before_delegation =
-        nsec3_chain::opt_out(vec![nsec3_chain::node("example.", nsec3_chain::APEX_TYPES)]);
     let mut message = query(&target, RecordType::A);
     message.header.rcode = ResponseCode::NXDOMAIN;
-    for denial in nsec3_chain::chain(&zones.example.zone, &before_delegation) {
-        message
-            .authorities
-            .push(zones.example.sign(std::slice::from_ref(&denial)));
-        message.authorities.push(denial);
-    }
+    push_opt_out_chain(&mut message, &zones.example);
 
     let outcome = zones.validate(&message).await;
 
     assert_eq!(outcome.verdict, ValidationVerdict::Bogus);
     assert!(zones.asked().contains(&sub.zone));
+}
+
+/// The answer counterpart: a wildcard the parent signed before it delegated the child, with
+/// the Opt-Out chain of that time, is Insecure in the parent. Were that accepted, a signed
+/// child's name would be served under `HardFail` with data the child never signed.
+#[tokio::test]
+async fn a_pre_delegation_opt_out_wildcard_does_not_make_a_signed_childs_answer_insecure() {
+    let zones = Signed::new();
+    let sub = ZoneKey::generate(&name("sub.example."));
+    zones
+        .source
+        .inner
+        .insert_cut(sub.signed_cut(&zones.example));
+    let host = name("www.sub.example.");
+    zones.source.inner.record_not_a_cut(host.clone());
+    let answer = a_record(&host, 7);
+    let mut message = query(&host, RecordType::A);
+    message.answers.push(
+        zones
+            .example
+            .sign_wildcard(std::slice::from_ref(&answer), 1),
+    );
+    message.answers.push(answer);
+    push_opt_out_chain(&mut message, &zones.example);
+
+    let outcome = zones.validate(&message).await;
+
+    assert_eq!(outcome.verdict, ValidationVerdict::Bogus);
+    assert!(zones.asked().contains(&sub.zone));
+}
+
+/// The full descent often ends in the very zone the claim named. The bad signature is not
+/// verified there a second time: that would spend two failures of the budget on one record.
+#[tokio::test]
+async fn a_claim_refused_in_the_zone_the_full_descent_finds_is_not_verified_twice() {
+    let zones = Signed::new();
+    let host = name("www.example.");
+    mark_non_cuts(&zones.source.inner, &host, &name("example."));
+    let signature_over_other_data = zones.example.sign(&[a_record(&host, 1)]);
+    let mut message = query(&host, RecordType::A);
+    message.answers.push(signature_over_other_data);
+    message.answers.push(a_record(&host, 2));
+    let one_failure = ValidationPolicy {
+        max_signature_failures: 1,
+        ..ValidationPolicy::default()
+    };
+
+    let outcome = zones.validate_under(one_failure, &message).await;
+
+    assert_eq!(
+        outcome,
+        ValidationOutcome::bogus(VerdictReason::NoValidRrsig)
+    );
+    assert!(zones.asked().contains(&host));
 }

@@ -30,7 +30,8 @@ pub enum VerdictReason {
     /// The denial rests on an NSEC3 Opt-Out span, which may hide an unsigned delegation,
     /// so it cannot be Secure (RFC 5155 §9.2).
     Nsec3OptOut,
-    /// No trust anchor path or missing intermediate zone cut material.
+    /// No configured trust anchor encloses the name. Chain records that should exist but
+    /// could not be had are [`Self::ChainMaterialUnavailable`].
     NoPathToAnchor,
     /// Chain descent exceeded the configured maximum number of zone cuts.
     MaxZoneCutsExceeded,
