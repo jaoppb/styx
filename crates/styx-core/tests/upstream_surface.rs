@@ -94,7 +94,7 @@ fn the_response_has_exactly_its_six_fields() {
 fn no_identifier_in_the_port_names_chain_material() {
     let offending: Vec<String> = code_words(PORT_SOURCE)
         .into_iter()
-        .filter(|word| CHAIN_MATERIAL_WORDS.contains(&word.as_str()))
+        .filter(|word| names_chain_material(word))
         .collect();
 
     assert!(
@@ -106,12 +106,43 @@ fn no_identifier_in_the_port_names_chain_material() {
 
 #[test]
 fn the_scan_finds_a_chain_material_member() {
-    let widened = "pub trait Upstream { fn chain_material(&self) -> Vec<DsRecord>; }";
+    for member in [
+        "fn chain_material(&self) -> Vec<Record>;",
+        "fn records(&self) -> Vec<DsRecord>;",
+        "fn records(&self) -> Vec<DSRecord>;",
+        "fn records(&self) -> Vec<DNSKEYRecord>;",
+        "fn signatures(&self) -> Vec<Record> { Vec::new() }",
+        "fn proofs(&self) -> Vec<Record> { Vec::new() }",
+        "fn rrsigs(&self) -> Vec<Record> { Vec::new() }",
+        "fn records(&self) -> Vec<RRSIG> { Vec::new() }",
+        "const DS: u16 = 43;",
+        "fn nsec3s(&self) -> Vec<Record>;",
+    ] {
+        let words = code_words(member);
 
-    let words = code_words(widened);
+        assert!(
+            words.iter().any(|word| names_chain_material(word)),
+            "{member}: {words:?}"
+        );
+    }
+}
 
-    assert!(words.iter().any(|word| word == "chain"));
-    assert!(words.iter().any(|word| word == "ds"));
+#[test]
+fn the_scan_accepts_names_that_only_contain_such_a_word() {
+    for member in ["fn seconds(&self) -> u64;", "fn odds(&self) -> UDPSocket;"] {
+        let words = code_words(member);
+
+        assert!(
+            !words.iter().any(|word| names_chain_material(word)),
+            "{member}: {words:?}"
+        );
+    }
+}
+
+/// Whether `word` is one of [`CHAIN_MATERIAL_WORDS`], in the singular or the plural.
+fn names_chain_material(word: &str) -> bool {
+    let singular = word.strip_suffix('s').unwrap_or(word);
+    CHAIN_MATERIAL_WORDS.contains(&word) || CHAIN_MATERIAL_WORDS.contains(&singular)
 }
 
 /// The lower-case words of every identifier outside comments, split at underscores and
@@ -129,14 +160,21 @@ fn code_words(source: &str) -> Vec<String> {
     words
 }
 
+/// Splits where a capital follows a lower-case letter or digit, and before the last capital
+/// of an acronym that a word follows: `DSRecord` is `ds` and `record`, `RRSIG` is one word.
 fn camel_parts(part: &str) -> Vec<String> {
+    let letters: Vec<char> = part.chars().collect();
     let mut parts = Vec::new();
     let mut current = String::new();
-    for c in part.chars() {
-        if c.is_ascii_uppercase() && !current.is_empty() {
+    for (index, letter) in letters.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|before| letters.get(before));
+        let next = index.checked_add(1).and_then(|after| letters.get(after));
+        let after_word = previous.is_some_and(|before| !before.is_ascii_uppercase());
+        let before_word = next.is_some_and(char::is_ascii_lowercase);
+        if letter.is_ascii_uppercase() && previous.is_some() && (after_word || before_word) {
             parts.push(std::mem::take(&mut current));
         }
-        current.push(c.to_ascii_lowercase());
+        current.push(letter.to_ascii_lowercase());
     }
     if !current.is_empty() {
         parts.push(current);
