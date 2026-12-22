@@ -9,10 +9,10 @@ use crate::application::cache_config::CacheConfig;
 use crate::application::pool::UpstreamPool;
 use crate::application::terminal::TerminalHandler;
 use crate::application::validation::NoValidation;
+use crate::application::verdict::{apply_verdict, Caching, Terms};
 use crate::domain::answer::{ResolutionOutcome, ResolutionResponse, ResolvedSource};
 use crate::domain::cache::admission::Admission;
 use crate::domain::cache::admission_request::AdmissionRequest;
-use crate::domain::cache::dnssec::SecurityStatus;
 use crate::domain::cache::entry::CacheEntry;
 use crate::domain::cache::error::CacheError;
 use crate::domain::cache::key::CacheKey;
@@ -21,10 +21,9 @@ use crate::domain::cache::ttl::TtlPolicy;
 use crate::domain::client_reply::RequestedDnssec;
 use crate::domain::conditional::ConditionalRoutes;
 use crate::domain::error::PipelineError;
-use crate::domain::ports::validation::{Disposition, ResponseValidator, Validation};
+use crate::domain::ports::validation::{ResponseValidator, Validation};
 use crate::domain::request::RequestContext;
 use crate::domain::selection::SelectionStrategy;
-use crate::domain::signature_lifetime::{cap_ttls, signature_bound};
 
 /// Resolution terminal stage integrating the answer cache with the upstream pool.
 ///
@@ -206,18 +205,14 @@ where
         Ok(validated.into_response())
     }
 
-    /// Resolves `question` upstream and judges the answer: AD reflects only styx's own
-    /// verdict (RFC 4035 §4.6 has a resolver disregard the upstream's), the validator's
-    /// [`Disposition`] decides whether the answer is SERVFAIL and how long it may live, and
-    /// a Secure answer's TTLs are capped by its signatures (see [`signature_lifetime`]).
+    /// Resolves `question` upstream and applies the validator's verdict to the answer (see
+    /// [`apply_verdict`]).
     ///
     /// An answer from a conditional route is not validated: such domains are local ones an
     /// operator sends to a LAN server, and building their chain would ask the main pool —
     /// the public upstreams — about the very names the route keeps off them. They are
     /// served as unvalidated, without AD and never refused, the way a validating resolver's
     /// `domain-insecure` list treats them.
-    ///
-    /// [`signature_lifetime`]: crate::domain::signature_lifetime
     async fn resolve_validated(
         &self,
         ctx: &RequestContext,
@@ -236,31 +231,16 @@ where
             Some(_) => Validation::UNVALIDATED,
             None => self.validator.validate(&message, deadline).await,
         };
-        let mut cacheable = match validation.disposition {
-            Disposition::Refuse if !ctx.query.header.checking_disabled => {
-                return Err(PipelineError::ValidationFailed(validation.status));
-            }
-            Disposition::Refuse => false,
-            Disposition::Admit { ttl_limit: None } => true,
-            Disposition::Admit {
-                ttl_limit: Some(limit),
-            } => {
-                cap_ttls(&mut message, limit);
-                self.admission.ttl().keeps_within(limit)
-            }
+        let terms = Terms {
+            checking_disabled: ctx.query.header.checking_disabled,
+            now: self.clock.now_utc(),
+            ttl: *self.admission.ttl(),
         };
-        let secure = validation.status == SecurityStatus::Secure;
-        message.header.authentic_data = secure;
-        if secure {
-            if let Some(bound) = signature_bound(&message, self.clock.now_utc()) {
-                cap_ttls(&mut message, bound.ttl_limit());
-                cacheable &= self.admission.ttl().keeps_within(bound.remaining);
-            }
-        }
+        let caching = apply_verdict(&mut message, validation, terms)?;
         Ok(Validated {
             message,
             source,
-            cacheable,
+            cacheable: caching == Caching::Allowed,
         })
     }
 }
@@ -269,9 +249,8 @@ where
 struct Validated {
     message: styx_proto::Message,
     source: ResolvedSource,
-    /// Whether the answer may enter the cache: not the answer to an uncacheable question,
-    /// not a refused verdict served to a CD=1 client, and not one the cache's TTL floor
-    /// would keep past the validator's TTL limit or past its signatures.
+    /// Whether the answer may enter the cache: not the answer to an uncacheable question, nor
+    /// one whose verdict is [`Caching::Forbidden`].
     cacheable: bool,
 }
 
