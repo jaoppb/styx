@@ -14,45 +14,50 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use harness::{DnsClient, TestClock, TestServer};
-use styx_core::{Clock, UpstreamId};
+use harness::{single_forwarder_pool, DnsClient, TestClock, TestServer};
+use styx_core::Clock;
 use styx_proto::{
-    Header, Message, Name, Opcode, Opt, Question, RData, RecordClass, RecordType, ResourceRecord,
-    ResponseCode, RrsigRdata, Ttl,
+    Header, Message, Name, NsecRdata, Opcode, Opt, Question, RData, RecordClass, RecordType,
+    ResourceRecord, ResponseCode, RrsigRdata, SoaRdata, Ttl, TypeBitmap,
 };
 use styx_resolution::{
-    Admission, AllowAllFilter, AnswerCache, CacheStage, CanaryConfig, CircuitConfig,
-    ConditionalRoute, ConditionalRoutes, DiscardObserver, Disposition, Do53Forwarder,
-    EdnsBufferSize, NoLocalRecords, OrderedFailover, PoolMember, ProbeConfig, ProbePolicy,
-    ResponseValidator, SecurityStatus, ShardedAnswerCache, TtlPolicy, UpstreamPool, Validation,
-    Weight,
+    Admission, AllowAllFilter, AnswerCache, CacheStage, ClientId, ConditionalRoute,
+    ConditionalRoutes, DiscardObserver, Disposition, Do53Forwarder, MaxResponseSize,
+    NoLocalRecords, OrderedFailover, RequestContext, ResponseValidator, SecurityStatus,
+    ShardedAnswerCache, TerminalHandler, Transport, TtlPolicy, Validation,
 };
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 const QNAME: &str = "www.example.com.";
 const NOW: u64 = 1_700_000_000;
 const RECORD_TTL: u32 = 300;
+const WIRE_TTL: u32 = 86_400;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn name(text: &str) -> Name {
     Name::from_ascii(text).unwrap_or_else(|_| Name::root())
 }
 
-/// An A record and an RRSIG over it that expires `signed_for` seconds after [`NOW`].
-fn signed_answer(signed_for: u32) -> Vec<ResourceRecord> {
-    let owner = name(QNAME);
+/// An RRSIG over `covered` that expires `signed_for` seconds after [`NOW`].
+fn rrsig(covered: RecordType, original_ttl: u32, signed_for: u32) -> RrsigRdata {
     let now = u32::try_from(NOW).expect("fits");
-    let rrsig = RrsigRdata::new(
-        RecordType::A,
+    RrsigRdata::new(
+        covered,
         15,
         3,
-        RECORD_TTL,
+        original_ttl,
         now.checked_add(signed_for).expect("fits"),
         now.checked_sub(100).expect("fits"),
         4242,
         name("example.com."),
         vec![7; 64],
-    );
+    )
+}
+
+/// An A record and an RRSIG over it that expires `signed_for` seconds after [`NOW`].
+fn signed_answer(signed_for: u32) -> Vec<ResourceRecord> {
+    let owner = name(QNAME);
+    let rrsig = rrsig(RecordType::A, RECORD_TTL, signed_for);
     let record = |rtype, rdata| {
         ResourceRecord::new(
             owner.clone(),
@@ -165,39 +170,8 @@ struct Fixture {
     upstream: FakeNameServer,
     clock: Arc<TestClock>,
     cache: Arc<ShardedAnswerCache<TestClock>>,
+    stage: Arc<Stage>,
     server: TestServer<NoLocalRecords, AllowAllFilter, DiscardObserver, TestClock, Stage>,
-}
-
-fn pool_of(
-    upstream: &FakeNameServer,
-    clock: &Arc<TestClock>,
-) -> Arc<UpstreamPool<OrderedFailover, Do53Forwarder<TestClock>, TestClock>> {
-    let id = UpstreamId::new("validated");
-    let forwarder = Do53Forwarder::new(
-        id.clone(),
-        upstream.udp_addr(),
-        EdnsBufferSize::default(),
-        Duration::from_millis(500),
-        Duration::from_millis(500),
-        Arc::clone(clock),
-    );
-    let member = PoolMember::new(
-        id,
-        forwarder,
-        Weight::new(1),
-        CanaryConfig {
-            qname: name("canary.check."),
-            qtype: RecordType::A,
-            timeout: Duration::from_millis(500),
-        },
-    );
-    Arc::new(UpstreamPool::new(
-        vec![member],
-        OrderedFailover::new(),
-        Arc::clone(clock),
-        CircuitConfig::default(),
-        ProbePolicy::new(ProbeConfig::default()),
-    ))
 }
 
 impl Fixture {
@@ -220,7 +194,7 @@ impl Fixture {
                 .checked_add(Duration::from_secs(NOW))
                 .expect("fits"),
         );
-        let pool = pool_of(&upstream, &clock);
+        let pool = single_forwarder_pool(upstream.udp_addr(), &clock);
         let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock)));
         let stage = Arc::new(
             CacheStage::with_admission(
@@ -236,7 +210,7 @@ impl Fixture {
             Arc::new(NoLocalRecords::new()),
             Arc::new(AllowAllFilter::new()),
             Arc::new(DiscardObserver::new()),
-            stage,
+            Arc::clone(&stage),
             Arc::clone(&clock),
         )
         .await
@@ -245,6 +219,7 @@ impl Fixture {
             upstream,
             clock,
             cache,
+            stage,
             server,
         }
     }
@@ -475,6 +450,65 @@ async fn an_answer_signed_for_less_than_the_ttl_floor_is_not_cached() {
     fixture.shutdown().await;
 }
 
+/// A NODATA whose SOA, NSEC and signatures all expire `signed_for` seconds after [`NOW`],
+/// received with TTLs far above both that and the validator's short limit.
+fn signed_denial(signed_for: u32) -> ZoneScript {
+    let zone = name("example.com.");
+    let soa = SoaRdata::new(zone.clone(), zone.clone(), 1, 2, 3, 4, WIRE_TTL);
+    let nsec = NsecRdata::new(zone.clone(), TypeBitmap::new(vec![0, 1, 0x20]));
+    let records = [(zone, RData::Soa(soa)), (name(QNAME), RData::Nsec(nsec))]
+        .into_iter()
+        .flat_map(|(owner, rdata)| {
+            let signature = rrsig(rdata.rtype(), WIRE_TTL, signed_for);
+            [rdata, RData::Rrsig(signature)].map(|rdata| {
+                ResourceRecord::new(
+                    owner.clone(),
+                    rdata.rtype(),
+                    RecordClass::In,
+                    Ttl::from_secs(WIRE_TTL),
+                    rdata,
+                )
+            })
+        });
+    ZoneScript::new().denial(QNAME, RecordType::A, records.collect())
+}
+
+fn authority_ttls(message: &Message) -> Vec<u32> {
+    message
+        .authorities
+        .iter()
+        .map(|record| record.ttl.seconds())
+        .collect()
+}
+
+/// A denial has no answer record to cap: its life is that of the SOA and NSEC in authority,
+/// bounded by their signatures or, under a verdict that vouches for nothing, by the
+/// validator's limit.
+#[tokio::test]
+async fn a_signed_denial_lives_no_longer_than_its_signatures_or_the_validators_limit() {
+    for (verdict, signed_for, life) in [(SECURE, 120, 120), (BOGUS_WARNED, 3600, SHORT)] {
+        let validator = ScriptedValidator::new(verdict);
+        let script = signed_denial(signed_for);
+        let fixture = Fixture::boot_with(validator, script, TtlPolicy::default()).await;
+
+        let live = fixture.ask(false).await;
+        fixture
+            .clock
+            .advance(Duration::from_secs(u64::from(life - 1)));
+        let cached = fixture.ask(false).await;
+        assert_eq!(fixture.upstream_queries(), 1, "{verdict:?}");
+        fixture.clock.advance(Duration::from_secs(1));
+        fixture.ask(false).await;
+
+        assert_eq!(live.header.rcode, ResponseCode::NOERROR);
+        assert!(live.answers.is_empty());
+        assert_eq!(authority_ttls(&live), vec![life; 4], "{verdict:?}");
+        assert!(authority_ttls(&cached).iter().all(|&ttl| ttl <= 1));
+        assert_eq!(fixture.upstream_queries(), 2, "{verdict:?}");
+        fixture.shutdown().await;
+    }
+}
+
 /// Issue #122: a cache hit shows the stored verdict's AD only to a client that set DO or AD
 /// (RFC 6840 §5.8); a client with neither gets AD=0 from the same entry.
 #[tokio::test]
@@ -551,15 +585,28 @@ async fn a_secure_answer_to_an_uncacheable_question_carries_ad_and_is_not_admitt
     fixture.shutdown().await;
 }
 
-/// Validation shares the request's deadline: it gets what the upstream exchange left, not a
-/// fresh timeout of its own.
+/// Validation shares the request's deadline: it gets what is left since the request arrived,
+/// not a fresh timeout of its own.
 #[tokio::test]
 async fn the_validator_is_given_the_requests_own_deadline() {
     let validator = ScriptedValidator::new(SECURE);
     let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
     let received_at = fixture.clock.now_monotonic();
+    let request = RequestContext::new(
+        query(VALIDATING),
+        ClientId::from_socket_addr(fixture.server.udp_addr()),
+        Transport::Udp,
+        MaxResponseSize::classic(),
+        MaxResponseSize::classic(),
+        received_at,
+    );
+    fixture.clock.advance(Duration::from_millis(700));
 
-    fixture.ask(false).await;
+    fixture
+        .stage
+        .handle_terminal(&request)
+        .await
+        .expect("answer");
 
     let deadline = *validator.deadline.lock().expect("deadline lock");
     assert_eq!(deadline, received_at.checked_add(QUERY_TIMEOUT));
@@ -598,14 +645,14 @@ async fn an_answer_from_a_conditional_route_is_not_validated() {
     let stage = Arc::new(
         CacheStage::new(
             Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock))),
-            pool_of(&main, &clock),
+            single_forwarder_pool(main.udp_addr(), &clock),
             Arc::clone(&clock),
             Duration::from_secs(2),
         )
         .with_validator(Arc::clone(&validator))
         .with_conditional(ConditionalRoutes::new(vec![ConditionalRoute {
             domains: vec![name("lan.")],
-            target: pool_of(&router, &clock),
+            target: single_forwarder_pool(router.udp_addr(), &clock),
         }])),
     );
     let mut server = TestServer::boot_with_terminal_and_clock(

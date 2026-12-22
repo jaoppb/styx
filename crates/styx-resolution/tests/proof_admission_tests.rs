@@ -8,8 +8,8 @@ use std::net::Ipv4Addr;
 use std::time::Instant;
 
 use styx_proto::{
-    Header, Message, MessageKind, Name, NsecRdata, Opcode, Question, RData, RecordClass,
-    RecordType, ResourceRecord, RrsigRdata, Ttl, TypeBitmap, UnknownRdata,
+    Header, Message, MessageKind, Name, Nsec3Rdata, NsecRdata, Opcode, Question, RData,
+    RecordClass, RecordType, ResourceRecord, RrsigRdata, Ttl, TypeBitmap, UnknownRdata,
 };
 use styx_resolution::domain::cache::admission_outcome::AdmissionOutcome;
 use styx_resolution::{Admission, AdmissionRequest, AnswerSource, RejectReason, TtlPolicy};
@@ -47,12 +47,20 @@ fn rrsig(owner: &str, covered: RecordType, signer: &str) -> ResourceRecord {
     record(owner, RData::Rrsig(signature))
 }
 
-/// An NSEC at `owner` with its signature by `signer`.
-fn denial(owner: &str, signer: &str) -> [ResourceRecord; 2] {
-    let nsec = NsecRdata::new(name(signer), TypeBitmap::new(vec![0, 1, 0x40]));
+/// The denial record of each type, with the same types listed.
+fn denials() -> [RData; 2] {
+    let types = TypeBitmap::new(vec![0, 1, 0x40]);
     [
-        record(owner, RData::Nsec(nsec)),
-        rrsig(owner, RecordType::NSEC, signer),
+        RData::Nsec(NsecRdata::new(Name::root(), types.clone())),
+        RData::Nsec3(Nsec3Rdata::new(1, 0, 0, Vec::new(), vec![0xEF; 20], types)),
+    ]
+}
+
+/// `denial` at `owner` with its signature by `signer`.
+fn signed(denial: &RData, owner: &str, signer: &str) -> [ResourceRecord; 2] {
+    [
+        record(owner, denial.clone()),
+        rrsig(owner, denial.rtype(), signer),
     ]
 }
 
@@ -91,60 +99,66 @@ fn rejections(outcome: &AdmissionOutcome) -> Vec<(String, RejectReason)> {
 /// which zone the NSEC of a sibling name belongs to.
 #[test]
 fn the_denial_records_of_a_wildcard_answer_are_not_reported_as_forgeries() {
-    let alias = record("a.example.com.", RData::Cname(name("b.cdn.net.")));
-    let answers = vec![alias, address("b.cdn.net.")];
-    let proof = [
-        denial("0.example.com.", "example.com."),
-        denial("a.cdn.net.", "cdn.net."),
-    ];
+    for denial in denials() {
+        let alias = record("a.example.com.", RData::Cname(name("b.cdn.net.")));
+        let answers = vec![alias, address("b.cdn.net.")];
+        let proof = [
+            signed(&denial, "0.example.com.", "example.com."),
+            signed(&denial, "a.cdn.net.", "cdn.net."),
+        ];
 
-    let outcome = evaluate(&response("a.example.com.", answers, proof.concat()));
-
-    assert_eq!(outcome.admitted().len(), 1);
-    let unstored = |owner: &str| (owner.to_owned(), RejectReason::UnstoredProof);
-    assert_eq!(
-        rejections(&outcome),
-        [
-            unstored("0.example.com."),
-            unstored("0.example.com."),
-            unstored("a.cdn.net."),
-            unstored("a.cdn.net."),
-        ]
-    );
-}
-
-#[test]
-fn denial_records_without_standing_are_still_reported_as_forgeries() {
-    let foreign_zone = denial("www.bank.com.", "bank.com.");
-    let signer_not_enclosing_the_owner = denial("www.bank.com.", "example.com.");
-    let [unsigned, _] = denial("0.example.com.", "example.com.");
-    for authorities in [
-        foreign_zone.to_vec(),
-        signer_not_enclosing_the_owner.to_vec(),
-        vec![unsigned],
-    ] {
-        let message = response(
-            "a.example.com.",
-            vec![address("a.example.com.")],
-            authorities,
-        );
-
-        let outcome = evaluate(&message);
+        let outcome = evaluate(&response("a.example.com.", answers, proof.concat()));
 
         assert_eq!(outcome.admitted().len(), 1);
-        assert_eq!(outcome.rejected().len(), message.authorities.len());
-        assert!(outcome
-            .rejected()
-            .iter()
-            .all(|rejected| rejected.reason == RejectReason::OutOfBailiwick));
+        let unstored = |owner: &str| (owner.to_owned(), RejectReason::UnstoredProof);
+        assert_eq!(
+            rejections(&outcome),
+            [
+                unstored("0.example.com."),
+                unstored("0.example.com."),
+                unstored("a.cdn.net."),
+                unstored("a.cdn.net."),
+            ]
+        );
     }
 }
 
 #[test]
+fn denial_records_without_standing_are_still_reported_as_forgeries() {
+    for denial in denials() {
+        let foreign_zone = signed(&denial, "www.bank.com.", "bank.com.");
+        let signer_not_enclosing_the_owner = signed(&denial, "www.bank.com.", "example.com.");
+        let unsigned = record("0.example.com.", denial);
+        for authorities in [
+            foreign_zone.to_vec(),
+            signer_not_enclosing_the_owner.to_vec(),
+            vec![unsigned],
+        ] {
+            assert_reported_as_forgeries(authorities);
+        }
+    }
+}
+
+fn assert_reported_as_forgeries(authorities: Vec<ResourceRecord>) {
+    let sent = authorities.len();
+    let answers = vec![address("a.example.com.")];
+
+    let outcome = evaluate(&response("a.example.com.", answers, authorities));
+
+    assert_eq!(outcome.admitted().len(), 1);
+    assert_eq!(outcome.rejected().len(), sent);
+    assert!(outcome
+        .rejected()
+        .iter()
+        .all(|rejected| rejected.reason == RejectReason::OutOfBailiwick));
+}
+
+#[test]
 fn a_refused_chain_labels_its_own_denial_records_as_part_of_it() {
+    let [denial, _] = denials();
     let alias = record("a.example.com.", RData::Cname(name("b.cdn.net.")));
-    let mut authorities = denial("0.example.com.", "example.com.").to_vec();
-    authorities.extend(denial("www.bank.com.", "bank.com."));
+    let mut authorities = signed(&denial, "0.example.com.", "example.com.").to_vec();
+    authorities.extend(signed(&denial, "www.bank.com.", "bank.com."));
 
     let outcome = evaluate(&response("a.example.com.", vec![alias], authorities));
 

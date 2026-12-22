@@ -1,4 +1,4 @@
-//! The DNSSEC validation port the cache stage calls on every upstream answer.
+//! The DNSSEC validation port the cache stage calls on main-pool answers.
 //!
 //! Validation is a feature of its own (`styx-dnssec`), which this crate may not name: the
 //! binary implements this port over it. Forged answers — local records, blocked names, the

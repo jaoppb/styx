@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use styx_proto::{RData, ResourceRecord, Ttl};
-use styx_resolution::domain::signature_lifetime::time_to_expiration;
+use styx_resolution::domain::signature_lifetime::SignatureBound;
 
 /// The longest any material is kept, whatever its TTLs say.
 pub const MAX_LIFETIME: Duration = Duration::from_secs(3600);
@@ -29,8 +29,9 @@ impl SignedLifetime {
         for record in records {
             let mut ttl = record.ttl;
             if let RData::Rrsig(signature) = &record.rdata {
-                ttl = ttl.min(Ttl::from_secs(signature.original_ttl()));
-                signatures = signatures.min(duration(time_to_expiration(signature, now)));
+                let bound = SignatureBound::of(signature, record.ttl, now);
+                ttl = bound.signed_ttl;
+                signatures = signatures.min(duration(bound.remaining));
             }
             shortest_ttl = Some(shortest_ttl.map_or(ttl, |shortest| shortest.min(ttl)));
         }

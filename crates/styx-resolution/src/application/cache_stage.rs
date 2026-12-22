@@ -28,8 +28,9 @@ use crate::domain::signature_lifetime::{cap_ttls, signature_bound};
 
 /// Resolution terminal stage integrating the answer cache with the upstream pool.
 ///
-/// Every upstream answer passes the validator `V` before it is admitted or served. Forged
-/// answers never get here: the pipeline answers them before this stage (ADR 0010).
+/// Every answer of the main pool passes the validator `V` before it is admitted or served; a
+/// conditional route's answer does not. Forged answers never get here: the pipeline answers
+/// them before this stage (ADR 0010).
 pub struct CacheStage<A, S, U, C, V = NoValidation> {
     cache: Arc<A>,
     pool: Arc<UpstreamPool<S, U, C>>,
@@ -105,7 +106,7 @@ where
         }
     }
 
-    /// Validates every upstream answer with `validator` instead of leaving it unvalidated.
+    /// Validates every main-pool answer with `validator` instead of leaving it unvalidated.
     #[must_use]
     pub fn with_validator<V2: ResponseValidator>(
         self,
