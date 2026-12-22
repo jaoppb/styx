@@ -18,7 +18,8 @@
 //!
 //! Every upstream query asks for DNSSEC records (RFC 4035 §3.2.1), so a reply carries
 //! RRSIG, NSEC and NSEC3 records whatever the client asked. A client that did not set DO gets
-//! them stripped here, except the type its question names.
+//! them stripped here, except the type its question names. A cache hit leaves them out by the
+//! same [`RequestedDnssec`] rule before it copies them.
 
 use styx_proto::{Header, Message, MessageKind, RecordType, ResourceRecord, ResponseCode};
 
@@ -34,9 +35,7 @@ pub fn conform_to_query(response: &mut Message, query: &Message) {
     }
     // RFC 6840 §5.8: AD only for a client that showed it understands it, with DO or AD.
     response.header.authentic_data &= query.header.authentic_data || asks_for_dnssec(query);
-    if !asks_for_dnssec(query) {
-        strip_unrequested_dnssec(response);
-    }
+    strip_unrequested_dnssec(response, RequestedDnssec::of(query));
 }
 
 /// Whether the query set the DO bit, asking for DNSSEC records in the reply.
@@ -45,21 +44,41 @@ pub fn asks_for_dnssec(query: &Message) -> bool {
     query.opt.as_ref().is_some_and(styx_proto::Opt::dnssec_ok)
 }
 
-/// Removes the RRSIG, NSEC and NSEC3 records a DO=0 client did not ask for (RFC 4035
-/// §3.2.1): every one of them, except those of the type the response's question names.
-fn strip_unrequested_dnssec(response: &mut Message) {
-    let asked = response.questions.first().map(|question| question.qtype);
-    let keep = |record: &ResourceRecord| !is_authenticating(record) || Some(record.rtype) == asked;
+/// Which RRSIG, NSEC and NSEC3 records a client asked for (RFC 4035 §3.2.1): all of them
+/// with DO=1, only those of the type its question names with DO=0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestedDnssec {
+    dnssec_ok: bool,
+    qtype: Option<RecordType>,
+}
+
+impl RequestedDnssec {
+    /// What `query` asks for.
+    #[must_use]
+    pub fn of(query: &Message) -> Self {
+        Self {
+            dnssec_ok: asks_for_dnssec(query),
+            qtype: query.questions.first().map(|question| question.qtype),
+        }
+    }
+
+    /// Whether a reply to the query may carry records of type `rtype`.
+    #[must_use]
+    pub fn admits(self, rtype: RecordType) -> bool {
+        let authenticating = matches!(
+            rtype,
+            RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
+        );
+        self.dnssec_ok || !authenticating || self.qtype == Some(rtype)
+    }
+}
+
+/// Removes the DNSSEC records the client did not ask for.
+fn strip_unrequested_dnssec(response: &mut Message, requested: RequestedDnssec) {
+    let keep = |record: &ResourceRecord| requested.admits(record.rtype);
     response.answers.retain(keep);
     response.authorities.retain(keep);
     response.additionals.retain(keep);
-}
-
-fn is_authenticating(record: &ResourceRecord) -> bool {
-    matches!(
-        record.rtype,
-        RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
-    )
 }
 
 /// Builds the reply to a query the pipeline could not answer, carrying `rcode`.

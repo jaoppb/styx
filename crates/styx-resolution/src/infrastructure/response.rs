@@ -152,7 +152,7 @@ mod tests {
     use std::time::Instant;
 
     use styx_proto::application::Decoder;
-    use styx_proto::{Header, Opcode};
+    use styx_proto::{EdnsOption, Header, Opcode};
 
     use super::*;
     use crate::domain::request::ClientId;
@@ -224,12 +224,15 @@ mod tests {
                 Instant::now(),
             );
             let mut response = Message::new(Header::new_query(1, Opcode::Query, false));
-            response.opt = Some(Opt::new(4096, 0, !client_do, Vec::new()));
+            let options = vec![EdnsOption::new(15, vec![0, 6])];
+            response.opt = Some(Opt::new(4096, 1, !client_do, options.clone()));
 
-            let bytes = ResponseWriter::new().write(response, &ctx).expect("write");
-            let decoded = Decoder::new(&bytes).decode_message().expect("decode");
+            let shaped = ResponseWriter::normalize_opt(response, &ctx);
 
-            assert_eq!(decoded.opt.expect("opt present").dnssec_ok(), client_do);
+            let opt = shaped.opt.expect("opt present");
+            assert_eq!(opt.dnssec_ok(), client_do);
+            assert_eq!(opt.version(), 1);
+            assert_eq!(opt.options(), options);
         }
     }
 

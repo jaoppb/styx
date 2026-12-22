@@ -18,6 +18,7 @@ use crate::domain::cache::error::CacheError;
 use crate::domain::cache::key::CacheKey;
 use crate::domain::cache::port::{AnswerCache, Lookup};
 use crate::domain::cache::ttl::TtlPolicy;
+use crate::domain::client_reply::RequestedDnssec;
 use crate::domain::conditional::ConditionalRoutes;
 use crate::domain::error::PipelineError;
 use crate::domain::ports::validation::{Disposition, ResponseValidator, Validation};
@@ -153,10 +154,14 @@ where
         &self.pool
     }
 
-    fn handle_cache_hit(&self, entry: &CacheEntry) -> Result<ResolutionResponse, PipelineError> {
+    fn handle_cache_hit(
+        &self,
+        ctx: &RequestContext,
+        entry: &CacheEntry,
+    ) -> Result<ResolutionResponse, PipelineError> {
         let now = self.clock.now_monotonic();
         let message = entry
-            .to_response(now)
+            .to_response(now, RequestedDnssec::of(&ctx.query))
             .map_err(|e| PipelineError::Internal(e.to_string()))?;
 
         let outcome = ResolutionOutcome::Resolved {
@@ -313,7 +318,7 @@ where
         };
 
         match self.cache.lookup(&key) {
-            Lookup::Hit(entry) => self.handle_cache_hit(&entry),
+            Lookup::Hit(entry) => self.handle_cache_hit(ctx, &entry),
             Lookup::Miss | Lookup::Expired => self.resolve_and_admit(ctx, question, deadline).await,
         }
     }
