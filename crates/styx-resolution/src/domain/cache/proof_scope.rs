@@ -4,7 +4,7 @@
 //! records that prove it. Validation has used them by the time the answer is admitted and
 //! the cache keeps none, but they are not forgeries and must not be reported as such.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use styx_proto::{RData, RecordType, ResourceRecord};
 
@@ -26,13 +26,20 @@ pub(crate) struct ProofScope {
 impl ProofScope {
     pub(crate) fn of(scope: &AnswerScope, authorities: &[ResourceRecord]) -> Self {
         let mut signed = HashSet::new();
+        let mut standing = HashMap::new();
         for record in authorities {
             let RData::Rrsig(signature) = &record.rdata else {
                 continue;
             };
             let owner = CanonicalName::canonicalize(&record.owner);
             let signer = CanonicalName::canonicalize(signature.signer_name());
-            if !owner.is_subdomain_of(&signer) || !scope.passes_through(&signer) {
+            if !owner.is_subdomain_of(&signer) {
+                continue;
+            }
+            let has_standing = *standing
+                .entry(signer)
+                .or_insert_with_key(|signer| scope.passes_through(signer));
+            if !has_standing {
                 continue;
             }
             for rtype in [signature.type_covered(), RecordType::RRSIG] {
@@ -50,7 +57,10 @@ impl ProofScope {
             rtype,
             RecordType::NSEC | RecordType::NSEC3 | RecordType::RRSIG
         );
+        if !is_proof {
+            return false;
+        }
         let owner = owner.clone();
-        is_proof && self.signed.contains(&SignedRRset { owner, rtype })
+        self.signed.contains(&SignedRRset { owner, rtype })
     }
 }
