@@ -113,14 +113,20 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
 - Changing a list, an allow or a block needs a restart until Phase 9. If #11 chooses the
   import alone, policy then stays as imported until the UI of Phase 11 can edit it.
 - The last good copy lives in memory. It survives a failed refresh and not a restart: a
-  boot with no network starts with an empty matcher and blocks nothing until a fetch
-  succeeds, and the first ingest after each boot skips the collapse check. The HTML check
-  and the minimum count still apply.
+  boot with no network ends with the `block` domains of the file in force, but no list
+  entry until a fetch succeeds. The first ingest after each boot skips the collapse check.
+  The HTML check and the minimum count still apply.
+- A list left without a good copy at boot, because its fetch failed or its content was
+  rejected, is retried with a growing delay, up to a fixed ceiling, until it has one.
+  Recovery waits neither for the refresh interval nor for a restart. #162 must implement
+  this and set the delays.
 - The accept-the-shrink override needs the UI. Until then, a restart is the override.
 - A list that cannot be resolved or fetched is stale, never fatal: resolution does not
   wait for the fetcher.
-- Failing open must stay visible without the UI: styx must emit a `warn`-level (or higher)
-  `tracing` event while the matcher is empty or any list is stale.
+- Failing open must stay visible without the UI. When filtering is configured, once the
+  boot ingest has ended, styx logs at `error` while the matcher is empty, naming the lists
+  that failed, and at `warn` while any list is stale. With no `[filtering]` section, styx
+  behaves and logs as before.
 - The pools answer the fetcher without DNSSEC validation. An `https` list is authenticated
   by its certificate. An `http` list is not authenticated at all.
 - Trust roots age with the binary, so a release refreshes `webpki-roots`. A list served
