@@ -115,6 +115,10 @@ impl ValidationOutcome {
 
     /// Applies the validation outcome to the response's AD bit and, when
     /// [`Self::refuses_under`] `mode`, turns the response into SERVFAIL.
+    ///
+    /// For a caller that holds the whole response and serves one client. It does not read the
+    /// client's CD bit, so a caller that honours CD (RFC 4035 section 3.2.2) uses
+    /// [`Self::refuses_under`] and decides per query, as styx's cache stage does.
     pub fn apply_to_message(&self, message: &mut Message, mode: FailureMode) {
         message.header.authentic_data = self.verdict == ValidationVerdict::Secure;
         if self.refuses_under(mode) {

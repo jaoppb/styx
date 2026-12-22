@@ -31,13 +31,17 @@ pub(crate) fn extend_rrsets(kept: &mut Vec<ResourceRecord>, records: Vec<Resourc
     kept.extend(new);
 }
 
-/// Signatures over different types are sets of their own (RFC 4035 section 2.2).
+/// An RRset and the signatures over it count as one set, so that neither is kept from one
+/// reply and the other appended from the next.
 fn same_rrset(left: &ResourceRecord, right: &ResourceRecord) -> bool {
-    let covered = |record: &ResourceRecord| match &record.rdata {
-        RData::Rrsig(signature) => Some(signature.type_covered()),
-        _ => None,
-    };
-    left.owner == right.owner && left.rtype == right.rtype && covered(left) == covered(right)
+    left.owner == right.owner && covered_type(left) == covered_type(right)
+}
+
+fn covered_type(record: &ResourceRecord) -> RecordType {
+    match &record.rdata {
+        RData::Rrsig(signature) => signature.type_covered(),
+        _ => record.rtype,
+    }
 }
 
 /// Whether `record` is a signature over an RRset of type `covered`.
