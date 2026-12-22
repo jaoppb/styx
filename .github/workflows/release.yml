@@ -103,11 +103,13 @@ jobs:
 
       # Lower-cases the repository for the image name, and tags the image
       # with the release version. A pre-release gets its exact version alone,
-      # never the `major.minor` tag.
+      # never the `major.minor` tag. `latest` is off because metadata-action moves it on
+      # every stable tag, so a patch to an older line would point it backwards.
       - id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
