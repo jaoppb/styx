@@ -66,7 +66,9 @@ never yield: `localhost` and `invalid` are never delegated (RFC 6761), and an en
 same.** RFC 6303 §3 asks only that the two match and lets the rest be chosen; its example
 uses 10800 seconds. 60 seconds matches `LOCAL_RECORD_TTL` (`application/pipeline.rs`),
 the TTL of the only other forged answer that carries records, and lets a client see a
-conditional entry added later within a minute rather than three hours.
+conditional entry added later within a minute rather than three hours. It covers only
+the empty zones: negative replies for `localhost`, `invalid` and the canary carry no SOA,
+so they give a client no negative TTL.
 
 ## Consequences
 
@@ -77,6 +79,9 @@ conditional entry added later within a minute rather than three hours.
   `[[upstream.conditional]]`; there is no switch that turns them all off, and a
   recursor-only file has no way to send a zone to the main pool. A switch can be added when
   someone needs it.
+- RFC 6303 §3 says implementations SHOULD provide a mechanism to set the NS name and the
+  SOA MNAME and RNAME. styx fixes all three at the RFC's defaults: the zone for the NS
+  and the MNAME, `nobody.invalid.` for the RNAME.
 - RFC 6303 §3 asks for AA=1 on these answers. `conform_to_query` clears AA on every reply,
   since styx is a recursive resolver, and this stage does not change that.
 - RFC 6761 §6.3 item 6 and §6.4 item 6 say the effective RDATA for `localhost` and
