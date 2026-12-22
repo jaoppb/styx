@@ -106,12 +106,9 @@ impl ResponseWriter {
         // RFC 6840 §5.6: the response's DO bit is the query's, never the upstream's.
         let dnssec_ok = asks_for_dnssec(&ctx.query);
         message.opt = Some(match message.opt.take() {
-            Some(opt) => Opt::new(
-                server_size,
-                opt.version(),
-                dnssec_ok,
-                opt.options().to_vec(),
-            ),
+            Some(opt) => opt
+                .with_udp_payload_size(server_size)
+                .with_dnssec_ok(dnssec_ok),
             None => Opt::new(server_size, 0, dnssec_ok, Vec::new()),
         });
         message
