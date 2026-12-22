@@ -147,7 +147,8 @@ styx/
 │       └── src/
 │           ├── domain/         # Wire canonicalization, crypto signatures, NSEC/NSEC3,
 │           │                   # chain material (Delegation), policy, verdicts
-│           ├── application/    # Validator, authenticator, descent walker, denial verifier
+│           ├── application/    # Validator, authenticator, claimed_signer, descent walker,
+│           │                   # denial verifier
 │           └── infrastructure/ # Pinned/file trust anchors, in-memory chain source
 ├── config/                     # named.root (IANA) and an example styx.toml
 └── xtask/                      # Gate tasks (deps, hickory, module-size) and the
