@@ -85,7 +85,7 @@ pub fn pool_to(upstream: &FakeNameServer, clock: &Arc<TestClock>) -> Arc<Forward
     pool_with_timeout(upstream, clock, FORWARDER_TIMEOUT)
 }
 
-/// [`pool_to`] with a forwarder that waits `timeout` for each reply.
+/// [`pool_to`], as the main pool asks, with a forwarder that waits `timeout` for each reply.
 pub fn pool_with_timeout(
     upstream: &FakeNameServer,
     clock: &Arc<TestClock>,
@@ -98,7 +98,8 @@ pub fn pool_with_timeout(
         timeout,
         timeout,
         Arc::clone(clock),
-    );
+    )
+    .with_checking_disabled();
     pool_of(forwarder, clock)
 }
 

@@ -2,7 +2,7 @@
 //! cache stage, and every conditional pool is probed. The resolution crate's tests build
 //! their own stage, so only these notice if `main.rs` stops wiring either.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,11 +12,11 @@ use styx_recursion::application::config::RecursionSection;
 use styx_resolution::{
     CacheConfig, ClientId, MaxResponseSize, RequestContext, ServerConfig, Transport,
 };
-use styx_testkit::CommandableUpstream;
+use styx_testkit::{CommandableUpstream, FakeNameServer, FakeRole, ZoneScript};
 
 use super::{build_cache, build_pipeline, Pools, RecursionWiring};
 
-fn config(main: &CommandableUpstream, router: &CommandableUpstream) -> ServerConfig {
+fn config(main: SocketAddr, router: SocketAddr) -> ServerConfig {
     ServerConfig::from_toml_str(&format!(
         r#"
 listen_addrs = ["127.0.0.1:0"]
@@ -44,9 +44,7 @@ domains = ["iot.lan"]
 name = "hub"
 kind = "forwarder"
 addr = "{router}"
-"#,
-        main = main.udp_addr(),
-        router = router.udp_addr(),
+"#
     ))
     .expect("valid conditional configuration")
 }
@@ -85,7 +83,7 @@ fn query(qname: &str, clock: &SystemClock) -> RequestContext {
 async fn the_built_pipeline_sends_a_conditional_name_to_its_forwarder_only() {
     let main = CommandableUpstream::start().await.expect("main upstream");
     let router = CommandableUpstream::start().await.expect("router upstream");
-    let config = config(&main, &router);
+    let config = config(main.udp_addr(), router.udp_addr());
     let pool_config = config.upstream.as_ref().expect("an [upstream] section");
     let clock = Arc::new(SystemClock::new());
     let cache_config = CacheConfig::from_toml_str("").expect("default [cache]");
@@ -120,11 +118,46 @@ async fn the_built_pipeline_sends_a_conditional_name_to_its_forwarder_only() {
     );
 }
 
+/// CD=1 takes away the SERVFAIL of an upstream that validates. Styx may only ask for that
+/// where it judges the answer itself, which it does not on a conditional route.
+#[tokio::test]
+async fn only_the_main_pool_is_asked_with_checking_disabled() {
+    let start = || FakeNameServer::start(FakeRole::Authoritative, ZoneScript::new());
+    let main = start().await.expect("main upstream");
+    let router = start().await.expect("router upstream");
+    let config = config(main.udp_addr(), router.udp_addr());
+    let pool_config = config.upstream.as_ref().expect("an [upstream] section");
+    let clock = Arc::new(SystemClock::new());
+    let recursion = no_recursors(&config).await;
+    let pools = Pools::build(pool_config, &recursion, &clock).expect("pools");
+    let local = Name::from_ascii("nas.lan.").expect("valid name");
+    let route = pools.conditional.route(&local).expect("the lan route");
+    let question = Question::new(local, RecordType::A, RecordClass::In);
+    let deadline = clock
+        .now_monotonic()
+        .checked_add(Duration::from_secs(2))
+        .expect("deadline");
+
+    for pool in [&pools.main, route] {
+        pool.resolve(&question, deadline).await.expect("a reply");
+    }
+
+    let checking_disabled = |server: &FakeNameServer| -> Vec<bool> {
+        let received = server.received();
+        received
+            .iter()
+            .map(|query| query.checking_disabled)
+            .collect()
+    };
+    assert_eq!(checking_disabled(&main), [true]);
+    assert_eq!(checking_disabled(&router), [false]);
+}
+
 #[tokio::test]
 async fn every_conditional_pool_gets_its_own_probe_scheduler() {
     let main = CommandableUpstream::start().await.expect("main upstream");
     let router = CommandableUpstream::start().await.expect("router upstream");
-    let config = config(&main, &router);
+    let config = config(main.udp_addr(), router.udp_addr());
     let pool_config = config.upstream.as_ref().expect("an [upstream] section");
     let clock = Arc::new(SystemClock::new());
     let recursion = no_recursors(&config).await;
