@@ -62,17 +62,25 @@ pub fn nsec(owner: &Name, next: &Name, types: &[RecordType]) -> ResourceRecord {
     record(owner, RData::Nsec(rdata))
 }
 
-/// The NSEC3 record of a `zone` that opts out and holds nothing signed but its apex: it
-/// matches the apex, and its span covers every other name.
+/// The NSEC3 record of a `zone` that holds nothing but its apex: it matches the apex, and its
+/// span covers every other name.
+pub fn lone_nsec3(zone: &Name) -> ResourceRecord {
+    apex_nsec3(zone, 0)
+}
+
+/// [`lone_nsec3`] of a `zone` that opts out, so that its span may hide unsigned delegations.
 pub fn lone_opt_out_nsec3(zone: &Name) -> ResourceRecord {
+    apex_nsec3(zone, 1)
+}
+
+fn apex_nsec3(zone: &Name, flags: u8) -> ResourceRecord {
     let sha1 = Nsec3HashAlgorithm::SHA1;
     let params = Nsec3Params::new(sha1, 0, Vec::new());
     let apex =
         hash_nsec3_name(zone, &params, Nsec3IterationsCap::DEFAULT).expect("supported parameters");
     let owner = name(&format!("{}.{zone}", base32hex(&apex)));
     let types = type_bitmap(&[RecordType::NS, RecordType::SOA, RecordType::RRSIG]);
-    let opt_out = 1;
-    let rdata = Nsec3Rdata::new(sha1.value(), opt_out, 0, Vec::new(), apex, types);
+    let rdata = Nsec3Rdata::new(sha1.value(), flags, 0, Vec::new(), apex, types);
     record(&owner, RData::Nsec3(rdata))
 }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use styx_core::test_util::TestClock;
 use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap};
-use styx_proto::{DsRdata, Name, RData, RecordType};
+use styx_proto::{DsRdata, Name, RData, RecordType, ResourceRecord};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 use styx_resolution::{Do53Forwarder, OrderedFailover};
@@ -201,27 +201,48 @@ async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
     assert_eq!(material.delegation, Delegation::NotACut);
 }
 
+fn without_signatures(records: Vec<ResourceRecord>) -> Vec<ResourceRecord> {
+    let unsigned = records.into_iter();
+    unsigned
+        .filter(|record| record.rtype != RecordType::RRSIG)
+        .collect()
+}
+
 /// 6d.3: a forwarder that strips DNSSEC records gives no chain material, which the validator
-/// turns into Indeterminate — never an unsigned (Insecure) zone.
+/// turns into Indeterminate — never an unsigned (Insecure) zone, nor a Bogus one. Each case
+/// strips one reply and leaves the others whole, so that nothing else can fail the fetch.
 #[tokio::test]
 async fn a_reply_stripped_of_dnssec_records_is_an_error_not_an_unsigned_zone() {
     let root = ZoneKey::generate(".");
     let com = ZoneKey::generate("com.");
-    let unsigned_ds = vec![com.ds_record()];
-    let script = ZoneScript::new()
-        .answer("com.", RecordType::DS, unsigned_ds)
-        .origin(".", 300);
-    let fixture = Fixture::boot(script, &root).await;
+    let ds = root.signed(vec![com.ds_record()]);
+    let unsigned_ds = ZoneScript::new()
+        .answer("com.", RecordType::DS, without_signatures(ds.clone()))
+        .answer("com.", RecordType::DNSKEY, com.dnskey_rrset());
+    let unsigned_dnskey = ZoneScript::new().answer("com.", RecordType::DS, ds).answer(
+        "com.",
+        RecordType::DNSKEY,
+        without_signatures(com.dnskey_rrset()),
+    );
+    let unsigned_apex_dnskey = ZoneScript::new().answer(
+        ".",
+        RecordType::DNSKEY,
+        without_signatures(root.dnskey_rrset()),
+    );
+    let nodata_without_nsec = ZoneScript::new().origin(".", 300);
 
-    let ds_without_rrsig = fixture.source.material_for(com.zone()).await;
-    let nodata_without_nsec = fixture.source.material_for(&name("org.")).await;
-    let dnskey_without_rrsig = fixture.source.material_for(&Name::root()).await;
+    for (case, script, zone) in [
+        ("unsigned DS", unsigned_ds, com.zone()),
+        ("unsigned DNSKEY", unsigned_dnskey, com.zone()),
+        ("unsigned apex DNSKEY", unsigned_apex_dnskey, root.zone()),
+        ("NODATA without NSEC", nodata_without_nsec, com.zone()),
+    ] {
+        let fixture = Fixture::boot(script, &root).await;
 
-    for result in [ds_without_rrsig, nodata_without_nsec, dnskey_without_rrsig] {
-        assert!(
-            matches!(result, Err(ChainSourceError::Unavailable(_))),
-            "{result:?}"
-        );
+        let material = fixture.source.material_for(zone).await;
+
+        let unavailable = Err(ChainSourceError::Unavailable(zone.clone()));
+        assert_eq!(material, unavailable, "{case}");
     }
 }
 
@@ -238,7 +259,7 @@ async fn fetched_material_is_kept_for_the_next_validation() {
     assert_eq!(fixture.upstream.received().len(), 2);
 }
 
-/// AGENTS.md: work shared between callers belongs to a task. Ten clients asking under one
+/// AGENTS.md: work shared between callers belongs to a task. Three validations that need one
 /// cold zone cost one DS and one DNSKEY query.
 #[tokio::test]
 async fn concurrent_misses_for_one_zone_share_one_fetch() {

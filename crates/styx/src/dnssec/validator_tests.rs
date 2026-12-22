@@ -110,6 +110,14 @@ impl Fixture {
     }
 }
 
+/// `script` with `com.`'s DS replaced by the one of `com`, whose keys it does not publish.
+fn script_with_ds_of(mut script: ZoneScript, root: &ZoneKey, com: &ZoneKey) -> ZoneScript {
+    script
+        .answers
+        .retain(|answer| answer.rtype != RecordType::DS);
+    script.answer("com.", RecordType::DS, root.signed(vec![com.ds_record()]))
+}
+
 fn response_to(qname: &Name) -> Message {
     let mut response = Message::new(Header::new_query(1, Opcode::Query, true));
     response
@@ -131,11 +139,20 @@ async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
     assert_eq!(fixture.pushed.ds_for(fixture.com.zone()), None);
 }
 
-/// A genuinely bogus answer costs its chain once, then nothing while that is remembered.
+/// A genuinely bogus answer costs its chain once, then nothing while that is remembered:
+/// a minute, not the 300 s of its records, so a zone that mends its keys recovers soon.
 #[tokio::test]
 async fn a_bogus_answer_does_not_fetch_the_chain_again_for_every_query() {
     let fixture = Fixture::boot(FailureMode::HardFail).await;
     let forger = ZoneKey::generate("com.");
+    let key_queries = || {
+        let received = fixture.upstream.received();
+        let for_com = received.iter().filter(|query| {
+            query.question.qtype == RecordType::DNSKEY
+                && query.question.qname == *fixture.com.zone()
+        });
+        for_com.count()
+    };
 
     let first = fixture.judge(&forger, QUERY_TIMEOUT).await;
     let queries = fixture.upstream.received().len();
@@ -144,6 +161,11 @@ async fn a_bogus_answer_does_not_fetch_the_chain_again_for_every_query() {
     assert_eq!(first.status, SecurityStatus::Bogus);
     assert_eq!(second.status, SecurityStatus::Bogus);
     assert_eq!(fixture.upstream.received().len(), queries);
+    assert_eq!(key_queries(), 1);
+
+    fixture.clock.advance(Duration::from_secs(60));
+    fixture.judge(&forger, QUERY_TIMEOUT).await;
+    assert_eq!(key_queries(), 2);
 }
 
 /// An upstream that swallows the chain queries costs the request what it had left, not the
@@ -186,6 +208,20 @@ async fn an_answer_that_is_served_anyway_waits_for_half_of_what_is_left() {
     assert_eq!(validation.status, SecurityStatus::Indeterminate);
     assert!(waited >= Duration::from_millis(990), "{waited:?}");
     assert!(waited < Duration::from_millis(1900), "{waited:?}");
+}
+
+/// Under `HardFail` a cut-off validation is a SERVFAIL, so a slow chain gets all the time
+/// there is.
+#[tokio::test]
+async fn an_answer_that_may_be_refused_waits_for_all_that_is_left() {
+    let fixture = Fixture::boot_silent(FailureMode::HardFail).await;
+    let started = Instant::now();
+
+    let validation = fixture.judge(&fixture.com, Duration::from_secs(1)).await;
+
+    let waited = started.elapsed();
+    assert_eq!(validation.disposition, Disposition::Refuse);
+    assert!(waited >= Duration::from_millis(990), "{waited:?}");
 }
 
 /// A name that does not exist under a parent whose NSEC3 records opt out, as `com.`: the
@@ -263,6 +299,53 @@ async fn the_default_level_names_no_client_question_and_warns_once_per_interval(
     );
     assert!(logged.contains("verdict=Bogus"), "{logged}");
     assert!(!logged.contains("www.com"), "{logged}");
+}
+
+/// When no later verdict arrives, the count of what was held back must still be logged.
+#[tokio::test]
+async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
+    let fixture = Fixture::boot(FailureMode::HardFail).await;
+    let bogus = ValidationOutcome::bogus(VerdictReason::MalformedResponse);
+    let held_back = || {
+        let logged = test_log::logged();
+        let mut lines = logged.lines();
+        let line = lines.find(|line| line.contains("more DNSSEC validations failed"));
+        line.map(str::to_owned)
+    };
+
+    fixture.validator.warning.record(&bogus, false);
+    fixture.validator.warning.record(&bogus, false);
+    assert_eq!(held_back(), None);
+    for _ in 0..100 {
+        if held_back().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let line = held_back().expect("a line for the warnings held back");
+    assert!(line.contains("verdict=Bogus"), "{line}");
+    assert!(line.contains("suppressed=1"), "{line}");
+}
+
+/// The verdict names only the question; the zone whose keys failed is what an operator needs.
+#[tokio::test]
+async fn a_broken_zone_cut_is_named_at_debug() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let script = signed_world(&root, &ZoneKey::generate("com."), false);
+    let script = script_with_ds_of(script, &root, &com);
+    let fixture = Fixture::over(root, com, script, FailureMode::HardFail).await;
+
+    let validation = fixture.judge(&fixture.com, QUERY_TIMEOUT).await;
+
+    assert_eq!(validation.status, SecurityStatus::Bogus);
+    let logged = test_log::logged_at_debug();
+    let event = logged
+        .lines()
+        .find(|line| line.contains("DNSSEC chain broken at zone cut"))
+        .unwrap_or_else(|| panic!("no broken cut in {logged}"));
+    assert!(event.contains("zone=com."), "{event}");
 }
 
 /// Behind an upstream that strips DNSSEC every answer is Indeterminate. That must not hide

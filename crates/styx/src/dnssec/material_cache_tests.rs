@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use styx_core::test_util::TestClock;
 use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset, ZoneCutMaterial};
-use styx_proto::{Name, RecordType, ResourceRecord, Ttl};
+use styx_proto::{Name, RData, RecordType, ResourceRecord, RrsigRdata, Ttl};
 
 use super::{DsOrigin, MaterialCache, SourcedMaterial, DEAD_ENDS, SIGNED_CUTS, UNSIGNED_CUTS};
 use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
-use crate::dnssec::test_zone::{clock, name, nsec, ZoneKey};
+use crate::dnssec::test_zone::{clock, name, nsec, record, ZoneKey, EXPIRATION, INCEPTION};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -158,6 +158,43 @@ fn large_material_is_evicted_long_before_the_zones_run_out() {
 
     assert!(cache.get(&name("n0.com.")).is_none());
     assert!(cache.get(&name(&format!("n{fitting}.com."))).is_some());
+}
+
+/// The proofs of unsigned delegations have an octet budget of their own.
+#[test]
+fn large_unsigned_proofs_are_evicted_long_before_the_zones_run_out() {
+    let (_, cache) = cache();
+    let padding = MAX_MATERIAL_OCTETS.div_euclid(2);
+    let mut delegation = unsigned_delegation(300).material.delegation;
+    if let Delegation::Unsigned { signatures, .. } = &mut delegation {
+        signatures.push(padded_signature(padding));
+    }
+    let fitting = UNSIGNED_CUTS.octets.div_euclid(padding);
+    assert!(fitting < UNSIGNED_CUTS.zones);
+
+    for index in 0..=fitting {
+        let zone = name(&format!("n{index}.com."));
+        cache.keep(pulled(&zone, delegation.clone()));
+    }
+
+    assert!(cache.get(&name("n0.com.")).is_none());
+    assert!(cache.get(&name(&format!("n{fitting}.com."))).is_some());
+}
+
+/// An RRSIG with `octets` of signature, valid as long as the fixture's.
+fn padded_signature(octets: usize) -> ResourceRecord {
+    let signature = RrsigRdata::new(
+        RecordType::NSEC,
+        15,
+        1,
+        300,
+        EXPIRATION,
+        INCEPTION,
+        1,
+        Name::root(),
+        vec![0; octets],
+    );
+    record(&name("insecure."), RData::Rrsig(signature))
 }
 
 /// A refuted proof of an unsigned delegation is asked for again as soon as a refuted key.

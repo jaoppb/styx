@@ -12,7 +12,7 @@ use styx_core::test_util::TestClock;
 use styx_core::UpstreamId;
 use styx_dnssec::FailureMode;
 use styx_net::Do53Client;
-use styx_proto::{Message, Name, RData, RecordType, ResponseCode};
+use styx_proto::{Message, Name, RData, RecordType, ResourceRecord, ResponseCode, SoaRdata};
 use styx_recursion::application::recursor::{Recursor, RecursorPorts, RecursorSettings};
 use styx_recursion::domain::budget::DescentLimits;
 use styx_recursion::domain::root_hints::RootHints;
@@ -22,7 +22,7 @@ use styx_recursion::infrastructure::sinks::DiagnosticsStore;
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::test_support::{ask, pool_of, serve, TestServer};
-use super::test_zone::{a_record, clock, name, nsec, record, ZoneKey};
+use super::test_zone::{a_record, clock, lone_nsec3, name, nsec, record, ZoneKey};
 use super::{PushedReferrals, ReferralSink};
 
 const ROOT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
@@ -152,14 +152,10 @@ async fn a_signed_alias_into_another_zone_is_secure() {
     assert!(!ds_asked, "the referrals carried every DS RRset");
 }
 
-fn wildcard_script(com: &ZoneKey) -> ZoneScript {
+/// `any.wild.com.` expanded from a wildcard, beside `nothing_closer` as the proof.
+fn wildcard_script(com: &ZoneKey, nothing_closer: ResourceRecord) -> ZoneScript {
     let expanded = a_record(&name("any.wild.com."));
     let rrsig = com.sign_expanded(std::slice::from_ref(&expanded), &name("wild.com."));
-    let nothing_closer = nsec(
-        &name("*.wild.com."),
-        &name("zzz.com."),
-        &[RecordType::A, RecordType::RRSIG, RecordType::NSEC],
-    );
     ZoneScript::new()
         .answer("any.wild.com.", RecordType::A, vec![expanded, rrsig])
         .authority("any.wild.com.", com.signed(vec![nothing_closer]))
@@ -170,11 +166,49 @@ fn wildcard_script(com: &ZoneKey) -> ZoneScript {
 #[tokio::test]
 async fn a_wildcard_expanded_answer_is_secure() {
     let com = ZoneKey::generate("com.");
-    let internet = Internet::boot(&com, wildcard_script(&com)).await;
+    let nothing_closer = nsec(
+        &name("*.wild.com."),
+        &name("zzz.com."),
+        &[RecordType::A, RecordType::RRSIG, RecordType::NSEC],
+    );
+    let internet = Internet::boot(&com, wildcard_script(&com, nothing_closer)).await;
 
     let reply = internet.ask("any.wild.com.").await;
 
     assert_secure(&reply);
+}
+
+/// Most large zones prove it with NSEC3 instead.
+#[tokio::test]
+async fn a_wildcard_expanded_answer_proved_by_nsec3_is_secure() {
+    let com = ZoneKey::generate("com.");
+    let script = wildcard_script(&com, lone_nsec3(com.zone()));
+    let internet = Internet::boot(&com, script).await;
+
+    let reply = internet.ask("any.wild.com.").await;
+
+    assert_secure(&reply);
+}
+
+#[tokio::test]
+async fn an_nxdomain_proved_by_nsec3_carries_ad_and_its_proof() {
+    let com = ZoneKey::generate("com.");
+    let apex = com.zone();
+    let soa = SoaRdata::new(name("ns.com."), name("hostmaster.com."), 1, 2, 3, 4, 300);
+    let mut denial = com.signed(vec![record(apex, RData::Soa(soa))]);
+    denial.extend(com.signed(vec![lone_nsec3(apex)]));
+    let script = ZoneScript::new()
+        .rcode("nx.com.", None, ResponseCode::NXDOMAIN)
+        .denial("nx.com.", RecordType::A, denial);
+    let internet = Internet::boot(&com, script).await;
+
+    let reply = internet.ask("nx.com.").await;
+
+    let logged = super::test_log::logged_at_debug();
+    assert_eq!(reply.header.rcode, ResponseCode::NXDOMAIN, "{logged}");
+    assert!(reply.header.authentic_data, "{logged}");
+    let mut authorities = reply.authorities.iter();
+    assert!(authorities.any(|record| record.rtype == RecordType::NSEC3));
 }
 
 /// The alias's own proof belongs to a link the recursor has left behind when it builds the
