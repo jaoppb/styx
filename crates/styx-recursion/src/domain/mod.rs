@@ -14,5 +14,6 @@ pub mod metrics;
 pub mod minimisation;
 pub mod names;
 pub mod ports;
+pub(crate) mod proof;
 pub mod root_hints;
 pub mod topology;

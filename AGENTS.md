@@ -135,7 +135,8 @@ styx/
 │   │   └── fuzz/               # cargo-fuzz targets: stream framing, DoH request extraction
 │   ├── styx-recursion/         # Iterative recursor behind the Upstream port
 │   │   ├── src/
-│   │   │   ├── domain/         # Descent, minimisation, classification, topology, ports
+│   │   │   ├── domain/         # Descent, minimisation, classification, proof (the DNSSEC
+│   │   │   │                   # records an answer keeps), topology, ports
 │   │   │   ├── application/    # Recursor, descent driver, exchange task, selection,
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks

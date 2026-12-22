@@ -268,3 +268,49 @@ fn an_any_question_is_answered_by_records_of_any_type() {
     );
     assert!(has_records_for(&message, &asked));
 }
+
+fn rrsig(owner: &str, covered: RecordType) -> ResourceRecord {
+    let signature = styx_proto::RrsigRdata::new(
+        covered,
+        13,
+        2,
+        300,
+        1000,
+        0,
+        7,
+        name("example."),
+        vec![0xCD; 64],
+    );
+    record(owner, RData::Rrsig(signature))
+}
+
+#[test]
+fn a_dname_link_carries_the_dname_signature_and_no_other() {
+    let sent = question("www.old.example.", RecordType::A);
+    let mut message = response(&sent, ResponseCode::NOERROR, true);
+    let wire = [
+        3, b'n', b'e', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+    ]
+    .to_vec();
+    let dname = ResourceRecord::new(
+        name("old.example."),
+        DNAME,
+        RecordClass::In,
+        Ttl::from_secs(300),
+        RData::Unknown(UnknownRdata::new(DNAME, wire)),
+    );
+    let synthesized = record("www.old.example.", RData::Cname(name("www.new.example.")));
+    let signature = rrsig("old.example.", DNAME);
+    message.answers = vec![
+        dname.clone(),
+        signature.clone(),
+        rrsig("old.example.", RecordType::A),
+        synthesized.clone(),
+    ];
+
+    let ResponseKind::Alias(link) = kind("example.", &sent, false, &message) else {
+        panic!("expected an alias");
+    };
+
+    assert_eq!(link.records, vec![dname, signature, synthesized]);
+}
