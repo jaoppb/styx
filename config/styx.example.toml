@@ -40,7 +40,8 @@ query_timeout_secs = 5
 # It toggles nothing else: styx always answers the RFC 6303 reverse zones
 # (10.in-addr.arpa, 168.192.in-addr.arpa, d.f.ip6.arpa, ...) NXDOMAIN, localhost with
 # 127.0.0.1 and ::1, and *.invalid NXDOMAIN, without asking an upstream. A reverse zone
-# listed under [[upstream.conditional]] goes to its forwarders instead.
+# listed under [[upstream.conditional]] goes to its forwarders instead. localhost,
+# *.invalid and, while doh_canary is on, use-application-dns.net never do.
 # doh_canary = true
 
 # Client networks the listeners answer, in CIDR notation. Any other source gets no UDP

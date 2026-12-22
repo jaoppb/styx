@@ -66,9 +66,9 @@ never yield: `localhost` and `invalid` are never delegated (RFC 6761), and an en
 same.** RFC 6303 §3 asks only that the two match and lets the rest be chosen; its example
 uses 10800 seconds. 60 seconds matches `LOCAL_RECORD_TTL` (`application/pipeline.rs`),
 the TTL of the only other forged answer that carries records, and lets a client see a
-conditional entry added later within a minute rather than three hours. It covers only
-the empty zones: negative replies for `localhost`, `invalid` and the canary carry no SOA,
-so they give a client no negative TTL.
+conditional entry added later within a minute rather than three hours. The negative TTL
+covers only the empty zones: negative replies for `localhost`, `invalid` and the canary
+carry no SOA, so they give a client no negative TTL.
 
 ## Consequences
 
