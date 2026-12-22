@@ -20,7 +20,6 @@ use styx_recursion::infrastructure::do53_transport::Do53Transport;
 use styx_recursion::infrastructure::infra_cache::MemoryInfraCache;
 use styx_recursion::infrastructure::sinks::DiagnosticsStore;
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
-use tokio::net::UdpSocket;
 
 use super::test_support::{ask, pool_of, serve, TestServer};
 use super::test_zone::{a_record, clock, name, nsec, record, ZoneKey};
@@ -59,16 +58,17 @@ impl Internet {
                 RecordType::A,
                 org.signed(vec![a_record(&host)]),
             );
-        let port = shared_port().await;
-        let start = |address: Ipv4Addr, script| {
+        let start = |address: Ipv4Addr, port: u16, script| {
             let address = SocketAddr::from((address, port));
             FakeNameServer::start_on(address, FakeRole::Authoritative, script)
         };
-        let root_server = start(ROOT, root_script(&root, com, &org)).await.unwrap();
+        let root_server = start(ROOT, 0, root_script(&root, com, &org)).await.unwrap();
+        // A referral carries only an address, so every server listens on one port.
+        let port = root_server.udp_addr().port();
         let com_script = com_script.answer("com.", RecordType::DNSKEY, com.dnskey_rrset());
         let zones = [
-            start(COM, com_script).await.unwrap(),
-            start(ORG, org_script).await.unwrap(),
+            start(COM, port, com_script).await.unwrap(),
+            start(ORG, port, org_script).await.unwrap(),
         ];
         let clock = Arc::new(clock());
         let pushed = Arc::new(PushedReferrals::new(Arc::clone(&clock)));
@@ -83,13 +83,6 @@ impl Internet {
     async fn ask(&self, qname: &str) -> Message {
         ask(&self.server, qname).await
     }
-}
-
-/// A port free on 127.0.0.1. Nothing else uses the other loopback addresses, and every fake
-/// must share one port, because a referral carries only an address.
-async fn shared_port() -> u16 {
-    let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    probe.local_addr().unwrap().port()
 }
 
 fn root_script(root: &ZoneKey, com: &ZoneKey, org: &ZoneKey) -> ZoneScript {
