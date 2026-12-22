@@ -46,6 +46,8 @@ pub struct ReceivedQuery {
     pub via_tcp: bool,
     /// Whether it carried an OPT record with the DO bit set.
     pub dnssec_ok: bool,
+    /// Whether it had the CD bit set.
+    pub checking_disabled: bool,
 }
 
 /// A decoded query and the encoded reply to it; no reply from a silent server.
@@ -63,6 +65,7 @@ pub(crate) fn respond(bytes: &[u8], script: &ZoneScript, via_tcp: bool) -> Optio
         question: question.clone(),
         via_tcp,
         dnssec_ok,
+        checking_disabled: query.header.checking_disabled,
     };
     if script.silent {
         return Some(Exchange {
