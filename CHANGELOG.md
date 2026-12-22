@@ -52,8 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by default, and non-zero otherwise. It does not depend on the upstreams: the query is
   answered by styx itself. The image uses it as its healthcheck. A config file named
   `health` is now passed as `./health`.
-- The release tarballs also hold `packaging/styx.toml`, `config/named.root` and
-  `packaging/systemd/styx.service`, so the systemd install needs no clone.
+- The release tarballs also hold `packaging/styx.toml`, `config/named.root`,
+  `config/styx.example.toml` and `packaging/systemd/styx.service`, so the systemd install
+  needs no clone.
 
 ### Changed
 
