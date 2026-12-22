@@ -1,24 +1,9 @@
-//! DNSSEC validation metadata and security status.
+//! DNSSEC validation metadata of a cached record.
 
 use styx_proto::RrsigRdata;
 
 use crate::domain::cache::bytes::HeapBytes;
-
-/// Security validation status of a cached DNS record or response.
-///
-/// An answer no validator judged is [`SecurityStatus::Indeterminate`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SecurityStatus {
-    /// DNSSEC status cannot be determined or no validator judged the answer.
-    #[default]
-    Indeterminate,
-    /// Authoritatively proven insecure (unsigned zone with valid NSEC/NSEC3 proof of no DS).
-    Insecure,
-    /// Cryptographically verified with a complete, valid chain of trust to a root anchor.
-    Secure,
-    /// DNSSEC validation failed (signature mismatch, expired signature, or missing proof).
-    Bogus,
-}
+pub use crate::domain::security_status::SecurityStatus;
 
 /// DNSSEC metadata capturing validation status and associated cryptographic signatures.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -94,13 +79,14 @@ impl DnssecMetadata {
     /// Returns the estimated heap size consumed by this DNSSEC metadata.
     #[must_use]
     pub fn heap_size(&self) -> HeapBytes {
-        let base = std::mem::size_of::<Self>();
-        let sig_count = match self {
-            Self::Secure { signatures } | Self::Bogus { signatures } => signatures.len(),
-            Self::Indeterminate | Self::Insecure => 0,
-        };
-        let sig_bytes = sig_count.saturating_mul(128);
-        HeapBytes::new(base.saturating_add(sig_bytes))
+        let signatures = self.signatures().unwrap_or_default();
+        let octets = signatures
+            .iter()
+            .map(|signature| {
+                std::mem::size_of_val(signature).saturating_add(signature.heap_octets())
+            })
+            .fold(std::mem::size_of::<Self>(), usize::saturating_add);
+        HeapBytes::new(octets)
     }
 }
 

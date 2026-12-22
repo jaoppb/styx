@@ -2,7 +2,7 @@
 
 use styx_proto::{Opcode, RecordClass, ResponseCode};
 
-use crate::domain::cache::dnssec::SecurityStatus;
+use crate::domain::security_status::SecurityStatus;
 
 use thiserror::Error;
 

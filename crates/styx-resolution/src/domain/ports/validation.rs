@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use styx_proto::{Message, Ttl};
 
-use crate::domain::cache::dnssec::SecurityStatus;
+use crate::domain::security_status::SecurityStatus;
 
 /// What validating one upstream answer concluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
