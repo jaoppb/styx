@@ -144,6 +144,7 @@ styx/
 │   ├── styx-filtering/         # Filtering & blocklist policy engine (skeleton)
 │   │   └── src/{domain, application, infrastructure}/
 │   └── styx-dnssec/            # DNSSEC validation engine and denial-of-existence verifier
+│       ├── differential/       # corpus of names with expected verdicts (6d.7)
 │       └── src/
 │           ├── domain/         # Wire canonicalization, crypto signatures, NSEC/NSEC3,
 │           │                   # chain material (Delegation), policy, verdicts
