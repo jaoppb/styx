@@ -13,13 +13,12 @@ use anyhow::Context;
 use styx_core::{Clock, SystemClock};
 use styx_net::Do53Client;
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType};
-use styx_recursion::infrastructure::do53_transport::DNS_PORT;
 
 use crate::command::{Invocation, HEALTH};
 
 /// Where the check is sent when no address is given: the resolver's default port, on the
 /// loopback a container's own healthcheck reaches it through.
-const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DNS_PORT);
+const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 53);
 
 /// The whole check's budget. The resolver answers it without an upstream, so a healthy
 /// one replies in well under a millisecond on loopback.
