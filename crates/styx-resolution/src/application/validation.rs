@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use styx_proto::{Message, Question};
+use styx_proto::Message;
 
 use crate::domain::ports::validation::{ResponseValidator, Validation};
 
@@ -17,12 +17,7 @@ use crate::domain::ports::validation::{ResponseValidator, Validation};
 pub struct NoValidation;
 
 impl ResponseValidator for NoValidation {
-    async fn validate(
-        &self,
-        _question: &Question,
-        _response: &Message,
-        _deadline: Instant,
-    ) -> Validation {
+    async fn validate(&self, _response: &Message, _deadline: Instant) -> Validation {
         Validation::UNVALIDATED
     }
 }

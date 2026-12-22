@@ -8,11 +8,19 @@ use styx_dnssec::{
     ChainSource, ChainSourceError, FailureMode, TrustAnchors, ValidationOutcome, ValidationPolicy,
     ValidationVerdict, Validator, VerdictReason, ZoneCutMaterial,
 };
-use styx_proto::{Message, Name, Question};
-use styx_resolution::{ResponseValidator, SecurityStatus, SelectionStrategy, Validation};
+use styx_proto::{Message, Name, Ttl};
+use styx_resolution::{
+    Disposition, ResponseValidator, SecurityStatus, SelectionStrategy, Validation,
+};
 
 use crate::dnssec::pull::PoolChainSource;
 use crate::dnssec::verdict_warning::VerdictWarning;
+
+/// The longest TTL of an answer served although validation did not settle it: as long as a
+/// failed chain fetch is remembered. Caching it for its whole TTL would keep AD off a name
+/// that is Secure again; not caching it would send every query upstream when the upstream
+/// strips DNSSEC and no answer can be settled.
+const UNSETTLED_TTL: Ttl = Ttl::from_secs(5);
 
 /// Validates every upstream answer with `styx-dnssec`'s [`Validator`], fed by the pool.
 pub struct DnssecValidator<S, U, C: Clock> {
@@ -82,12 +90,7 @@ where
     U: Upstream + Clone + 'static,
     C: Clock,
 {
-    async fn validate(
-        &self,
-        _question: &Question,
-        response: &Message,
-        deadline: Instant,
-    ) -> Validation {
+    async fn validate(&self, response: &Message, deadline: Instant) -> Validation {
         let remaining = deadline.saturating_duration_since(self.clock.now_monotonic());
         let outcome = match tokio::time::timeout(remaining, self.judge(response)).await {
             Ok(outcome) => outcome,
@@ -99,17 +102,21 @@ where
             ValidationVerdict::Bogus => SecurityStatus::Bogus,
             ValidationVerdict::Indeterminate => SecurityStatus::Indeterminate,
         };
-        if matches!(
-            status,
-            SecurityStatus::Bogus | SecurityStatus::Indeterminate
-        ) {
-            self.warning.record(&outcome);
-        }
-        let rejected = outcome.refuses_under(self.mode);
+        let ttl_limit = match status {
+            SecurityStatus::Secure | SecurityStatus::Insecure => None,
+            SecurityStatus::Bogus | SecurityStatus::Indeterminate => {
+                self.warning.record(&outcome);
+                Some(UNSETTLED_TTL)
+            }
+        };
+        let disposition = if outcome.refuses_under(self.mode) {
+            Disposition::Refuse
+        } else {
+            Disposition::Admit { ttl_limit }
+        };
         Validation {
             status,
-            rejected,
-            cacheable: !rejected && status != SecurityStatus::Indeterminate,
+            disposition,
         }
     }
 }

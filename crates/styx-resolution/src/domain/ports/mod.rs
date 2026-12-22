@@ -8,4 +8,4 @@ pub mod validation;
 pub use filter::{FilterPolicy, FilterVerdict};
 pub use local::LocalRecords;
 pub use observer::{QueryDetail, QueryObserver};
-pub use validation::{ResponseValidator, Validation};
+pub use validation::{Disposition, ResponseValidator, Validation};

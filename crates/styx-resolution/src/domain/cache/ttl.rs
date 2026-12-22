@@ -120,6 +120,13 @@ impl TtlPolicy {
         self.negative_ceiling
     }
 
+    /// Whether an answer that may live for `limit` at most can be stored: [`Self::clamp`]
+    /// raises a TTL below the floor to it.
+    #[must_use]
+    pub fn keeps_within(&self, limit: Ttl) -> bool {
+        self.floor <= limit
+    }
+
     /// Clamps a TTL between the configured floor and ceiling.
     #[must_use]
     pub fn clamp(&self, ttl: Ttl) -> Ttl {

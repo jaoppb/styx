@@ -20,10 +20,10 @@ use crate::domain::cache::port::{AnswerCache, Lookup};
 use crate::domain::cache::ttl::TtlPolicy;
 use crate::domain::conditional::ConditionalRoutes;
 use crate::domain::error::PipelineError;
-use crate::domain::ports::validation::{ResponseValidator, Validation};
+use crate::domain::ports::validation::{Disposition, ResponseValidator, Validation};
 use crate::domain::request::RequestContext;
 use crate::domain::selection::SelectionStrategy;
-use crate::domain::signature_lifetime::{cap_ttls, remaining_signature_life};
+use crate::domain::signature_lifetime::{cap_ttls, signature_bound};
 
 /// Resolution terminal stage integrating the answer cache with the upstream pool.
 ///
@@ -201,9 +201,9 @@ where
     }
 
     /// Resolves `question` upstream and judges the answer: AD reflects only styx's own
-    /// verdict (RFC 4035 §4.6 has a resolver disregard the upstream's), a verdict the
-    /// failure mode refuses is SERVFAIL unless the client set CD (RFC 4035 §3.2.2), and a
-    /// Secure answer's TTLs are capped by its signatures (see [`signature_lifetime`]).
+    /// verdict (RFC 4035 §4.6 has a resolver disregard the upstream's), the validator's
+    /// [`Disposition`] decides whether the answer is SERVFAIL and how long it may live, and
+    /// a Secure answer's TTLs are capped by its signatures (see [`signature_lifetime`]).
     ///
     /// An answer from a conditional route is not validated: such domains are local ones an
     /// operator sends to a LAN server, and building their chain would ask the main pool —
@@ -228,18 +228,27 @@ where
         let mut message = upstream_resp.message;
         let validation = match route {
             Some(_) => Validation::UNVALIDATED,
-            None => self.validator.validate(question, &message, deadline).await,
+            None => self.validator.validate(&message, deadline).await,
         };
-        if validation.rejected && !ctx.query.header.checking_disabled {
-            return Err(PipelineError::ValidationFailed(validation.status));
-        }
+        let mut cacheable = match validation.disposition {
+            Disposition::Refuse if !ctx.query.header.checking_disabled => {
+                return Err(PipelineError::ValidationFailed(validation.status));
+            }
+            Disposition::Refuse => false,
+            Disposition::Admit { ttl_limit: None } => true,
+            Disposition::Admit {
+                ttl_limit: Some(limit),
+            } => {
+                cap_ttls(&mut message, limit);
+                self.admission.ttl().keeps_within(limit)
+            }
+        };
         let secure = validation.status == SecurityStatus::Secure;
         message.header.authentic_data = secure;
-        let mut cacheable = !validation.rejected && validation.cacheable;
         if secure {
-            if let Some(life) = remaining_signature_life(&message, self.clock.now_utc()) {
-                cap_ttls(&mut message, life);
-                cacheable &= life >= self.admission.ttl().floor();
+            if let Some(bound) = signature_bound(&message, self.clock.now_utc()) {
+                cap_ttls(&mut message, bound.ttl_limit());
+                cacheable &= self.admission.ttl().keeps_within(bound.remaining);
             }
         }
         Ok(Validated {
@@ -255,8 +264,8 @@ struct Validated {
     message: styx_proto::Message,
     source: ResolvedSource,
     /// Whether the answer may enter the cache: not the answer to an uncacheable question,
-    /// not a refused verdict served to a CD=1 client, and not signed for less time than the
-    /// cache's TTL floor would keep it.
+    /// not a refused verdict served to a CD=1 client, and not one the cache's TTL floor
+    /// would keep past the validator's TTL limit or past its signatures.
     cacheable: bool,
 }
 

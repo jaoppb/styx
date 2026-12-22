@@ -21,10 +21,11 @@ use styx_proto::{
     ResponseCode, RrsigRdata, Ttl,
 };
 use styx_resolution::{
-    AllowAllFilter, AnswerCache, CacheStage, CanaryConfig, CircuitConfig, ConditionalRoute,
-    ConditionalRoutes, DiscardObserver, Do53Forwarder, EdnsBufferSize, NoLocalRecords,
-    OrderedFailover, PoolMember, ProbeConfig, ProbePolicy, ResponseValidator, SecurityStatus,
-    ShardedAnswerCache, UpstreamPool, Validation, Weight,
+    Admission, AllowAllFilter, AnswerCache, CacheStage, CanaryConfig, CircuitConfig,
+    ConditionalRoute, ConditionalRoutes, DiscardObserver, Disposition, Do53Forwarder,
+    EdnsBufferSize, NoLocalRecords, OrderedFailover, PoolMember, ProbeConfig, ProbePolicy,
+    ResponseValidator, SecurityStatus, ShardedAnswerCache, TtlPolicy, UpstreamPool, Validation,
+    Weight,
 };
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
@@ -65,6 +66,12 @@ fn signed_answer(signed_for: u32) -> Vec<ResourceRecord> {
         record(RecordType::A, RData::A(Ipv4Addr::new(192, 0, 2, 1))),
         record(RecordType::RRSIG, RData::Rrsig(rrsig)),
     ]
+}
+
+fn script_of(answer: Vec<ResourceRecord>) -> ZoneScript {
+    ZoneScript::new()
+        .answer(QNAME, RecordType::A, answer.clone())
+        .answer(QNAME, RecordType::ANY, answer)
 }
 
 /// The bits a client sets on its query.
@@ -115,37 +122,35 @@ impl ScriptedValidator {
 }
 
 impl ResponseValidator for ScriptedValidator {
-    async fn validate(
-        &self,
-        _question: &Question,
-        _response: &Message,
-        deadline: Instant,
-    ) -> Validation {
+    async fn validate(&self, _response: &Message, deadline: Instant) -> Validation {
         self.calls.fetch_add(1, Ordering::SeqCst);
         *self.deadline.lock().expect("deadline lock") = Some(deadline);
         *self.verdict.lock().expect("verdict lock")
     }
 }
 
+/// The TTL limit the binary's validator sets on a verdict it cannot vouch for.
+const SHORT: u32 = 5;
+
 const SECURE: Validation = Validation {
     status: SecurityStatus::Secure,
-    rejected: false,
-    cacheable: true,
+    disposition: Disposition::Admit { ttl_limit: None },
 };
-const BOGUS_REJECTED: Validation = Validation {
+const BOGUS_REFUSED: Validation = Validation {
     status: SecurityStatus::Bogus,
-    rejected: true,
-    cacheable: false,
+    disposition: Disposition::Refuse,
 };
 const BOGUS_WARNED: Validation = Validation {
     status: SecurityStatus::Bogus,
-    rejected: false,
-    cacheable: true,
+    disposition: Disposition::Admit {
+        ttl_limit: Some(Ttl::from_secs(SHORT)),
+    },
 };
-const INDETERMINATE_UNCACHEABLE: Validation = Validation {
+const INDETERMINATE_WARNED: Validation = Validation {
     status: SecurityStatus::Indeterminate,
-    rejected: false,
-    cacheable: false,
+    disposition: Disposition::Admit {
+        ttl_limit: Some(Ttl::from_secs(SHORT)),
+    },
 };
 
 type Stage = CacheStage<
@@ -197,9 +202,15 @@ fn pool_of(
 
 impl Fixture {
     async fn boot(validator: Arc<ScriptedValidator>, signed_for: u32) -> Self {
-        let script = ZoneScript::new()
-            .answer(QNAME, RecordType::A, signed_answer(signed_for))
-            .answer(QNAME, RecordType::ANY, signed_answer(signed_for));
+        let script = script_of(signed_answer(signed_for));
+        Self::boot_with(validator, script, TtlPolicy::default()).await
+    }
+
+    async fn boot_with(
+        validator: Arc<ScriptedValidator>,
+        script: ZoneScript,
+        ttl: TtlPolicy,
+    ) -> Self {
         let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
             .await
             .expect("fake upstream");
@@ -212,8 +223,14 @@ impl Fixture {
         let pool = pool_of(&upstream, &clock);
         let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock)));
         let stage = Arc::new(
-            CacheStage::new(Arc::clone(&cache), pool, Arc::clone(&clock), QUERY_TIMEOUT)
-                .with_validator(validator),
+            CacheStage::with_admission(
+                Arc::clone(&cache),
+                pool,
+                Admission::new(ttl),
+                Arc::clone(&clock),
+                QUERY_TIMEOUT,
+            )
+            .with_validator(validator),
         );
         let server = TestServer::boot_with_terminal_and_clock(
             Arc::new(NoLocalRecords::new()),
@@ -293,19 +310,26 @@ async fn a_secure_answer_carries_ad_live_and_from_the_cache() {
 
 /// RFC 4035 §4.6: the upstream's AD means nothing to styx; only its own verdict sets AD.
 #[tokio::test]
-async fn an_unvalidated_answer_never_carries_ad() {
-    let fixture = Fixture::boot(ScriptedValidator::new(Validation::UNVALIDATED), 3600).await;
+async fn an_upstreams_ad_never_reaches_a_client() {
+    for verdict in [Validation::UNVALIDATED, BOGUS_WARNED] {
+        let script = script_of(signed_answer(3600)).authentic_data();
+        let validator = ScriptedValidator::new(verdict);
+        let fixture = Fixture::boot_with(validator, script, TtlPolicy::default()).await;
 
-    let reply = fixture.ask(false).await;
+        let live = fixture.ask(false).await;
+        let cached = fixture.ask(false).await;
 
-    assert_eq!(reply.header.rcode, ResponseCode::NOERROR);
-    assert!(!reply.header.authentic_data);
-    fixture.shutdown().await;
+        assert_eq!(live.header.rcode, ResponseCode::NOERROR);
+        assert!(!live.header.authentic_data, "{verdict:?}");
+        assert_eq!(fixture.cache.stats().hits, 1);
+        assert!(!cached.header.authentic_data, "{verdict:?}");
+        fixture.shutdown().await;
+    }
 }
 
 #[tokio::test]
 async fn a_refused_verdict_is_servfail_and_is_not_cached() {
-    let validator = ScriptedValidator::new(BOGUS_REJECTED);
+    let validator = ScriptedValidator::new(BOGUS_REFUSED);
     let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
 
     let first = fixture.ask(false).await;
@@ -323,7 +347,7 @@ async fn a_refused_verdict_is_servfail_and_is_not_cached() {
 /// AD; it is still not cached, so a CD=0 client asking next is refused again.
 #[tokio::test]
 async fn a_cd1_client_gets_a_refused_answer_without_ad_and_it_is_not_cached() {
-    let fixture = Fixture::boot(ScriptedValidator::new(BOGUS_REJECTED), 3600).await;
+    let fixture = Fixture::boot(ScriptedValidator::new(BOGUS_REFUSED), 3600).await;
 
     let checking_disabled = fixture.ask(true).await;
     let checking_enabled = fixture.ask(false).await;
@@ -337,37 +361,71 @@ async fn a_cd1_client_gets_a_refused_answer_without_ad_and_it_is_not_cached() {
     fixture.shutdown().await;
 }
 
-/// Under `WarnOnly` a Bogus verdict is logged, not enforced: served and cached, never AD.
+/// A verdict that vouches for nothing is served without AD and for a short time only, live
+/// and from the cache, so the name recovers its AD as soon as validation does.
 #[tokio::test]
-async fn a_warned_verdict_is_served_and_cached_without_ad() {
-    let fixture = Fixture::boot(ScriptedValidator::new(BOGUS_WARNED), 3600).await;
+async fn a_warned_verdict_is_served_and_cached_briefly_without_ad() {
+    for verdict in [BOGUS_WARNED, INDETERMINATE_WARNED] {
+        let validator = ScriptedValidator::new(verdict);
+        let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
+
+        let live = fixture.ask(false).await;
+        let cached = fixture.ask(false).await;
+        fixture.clock.advance(Duration::from_secs(u64::from(SHORT)));
+        validator.set(SECURE);
+        let recovered = fixture.ask(false).await;
+
+        assert_eq!(live.header.rcode, ResponseCode::NOERROR);
+        assert!(!live.header.authentic_data);
+        assert_eq!(answer_ttls(&live), vec![SHORT, SHORT]);
+        assert_eq!(fixture.cache.stats().hits, 1);
+        assert!(!cached.header.authentic_data);
+        assert_eq!(answer_ttls(&cached), vec![SHORT, SHORT]);
+        assert!(recovered.header.authentic_data);
+        assert_eq!(answer_ttls(&recovered), vec![RECORD_TTL, RECORD_TTL]);
+        assert_eq!(fixture.upstream_queries(), 2);
+        fixture.shutdown().await;
+    }
+}
+
+/// Admission raises a TTL below its floor, so a floor above the validator's limit would keep
+/// the answer past it.
+#[tokio::test]
+async fn a_warned_verdict_is_not_cached_under_a_ttl_floor_above_its_limit() {
+    let seconds = Ttl::from_secs;
+    for (floor, hits) in [(SHORT, 1), (6, 0)] {
+        let ttl = TtlPolicy::new(seconds(floor), seconds(3600), seconds(3600)).expect("policy");
+        let script = script_of(signed_answer(3600));
+        let validator = ScriptedValidator::new(INDETERMINATE_WARNED);
+        let fixture = Fixture::boot_with(validator, script, ttl).await;
+
+        let first = fixture.ask(false).await;
+        fixture.ask(false).await;
+
+        assert_eq!(answer_ttls(&first), vec![SHORT, SHORT]);
+        assert_eq!(fixture.cache.stats().hits, hits, "floor {floor}");
+        fixture.shutdown().await;
+    }
+}
+
+/// RFC 4035 §5.3.3: no signature covers the TTL on the wire, so a raised one is cut back to
+/// the Original TTL the zone signed.
+#[tokio::test]
+async fn a_secure_answer_ttl_is_capped_at_its_signed_original_ttl() {
+    let mut answer = signed_answer(1_000_000);
+    for record in &mut answer {
+        record.ttl = Ttl::from_secs(86_400);
+    }
+    let validator = ScriptedValidator::new(SECURE);
+    let fixture = Fixture::boot_with(validator, script_of(answer), TtlPolicy::default()).await;
 
     let live = fixture.ask(false).await;
     let cached = fixture.ask(false).await;
 
-    assert_eq!(live.header.rcode, ResponseCode::NOERROR);
-    assert!(!live.header.authentic_data);
-    assert!(!cached.header.authentic_data);
-    assert_eq!(fixture.upstream_queries(), 1);
-    fixture.shutdown().await;
-}
-
-/// Under `WarnOnly`, a transient `Indeterminate` verdict is served without AD and is not
-/// cached, so once validation succeeds again a Secure name immediately recovers AD.
-#[tokio::test]
-async fn an_indeterminate_verdict_is_served_without_ad_and_not_cached() {
-    let validator = ScriptedValidator::new(INDETERMINATE_UNCACHEABLE);
-    let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
-
-    let transient = fixture.ask(false).await;
-    validator.set(SECURE);
-    let recovered = fixture.ask(false).await;
-
-    assert_eq!(transient.header.rcode, ResponseCode::NOERROR);
-    assert!(!transient.header.authentic_data);
-    assert!(recovered.header.authentic_data);
-    assert_eq!(fixture.cache.stats().hits, 0);
-    assert_eq!(fixture.upstream_queries(), 2);
+    assert_eq!(answer_ttls(&live), vec![RECORD_TTL, RECORD_TTL]);
+    assert_eq!(fixture.cache.stats().hits, 1);
+    assert!(cached.header.authentic_data);
+    assert_eq!(answer_ttls(&cached), vec![RECORD_TTL, RECORD_TTL]);
     fixture.shutdown().await;
 }
 
@@ -464,7 +522,7 @@ async fn a_cd1_client_gets_the_same_verdict_from_an_entry_a_cd0_query_filled() {
 /// An uncacheable question skips the cache, not the verdict.
 #[tokio::test]
 async fn a_refused_answer_to_an_uncacheable_question_is_servfail() {
-    let validator = ScriptedValidator::new(BOGUS_REJECTED);
+    let validator = ScriptedValidator::new(BOGUS_REFUSED);
     let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
 
     let reply = fixture.ask_uncacheable().await;
@@ -508,31 +566,35 @@ async fn the_validator_is_given_the_requests_own_deadline() {
     fixture.shutdown().await;
 }
 
+const LOCAL: &str = "nas.lan.";
+
+/// A LAN server that answers [`LOCAL`] with AD set.
+fn router_script() -> ZoneScript {
+    let address = ResourceRecord::new(
+        name(LOCAL),
+        RecordType::A,
+        RecordClass::In,
+        Ttl::from_secs(RECORD_TTL),
+        RData::A(Ipv4Addr::new(192, 168, 1, 10)),
+    );
+    ZoneScript::new()
+        .answer(LOCAL, RecordType::A, vec![address])
+        .authentic_data()
+}
+
 /// A conditional route sends a local domain to a LAN server; validating its answer would
-/// ask the main pool about that domain, so it is served unvalidated: no AD, never refused,
-/// and the validator is not consulted.
+/// ask the main pool about that domain, so it is served and cached unvalidated: no AD, never
+/// refused, and the validator is not consulted.
 #[tokio::test]
 async fn an_answer_from_a_conditional_route_is_not_validated() {
-    let local = "nas.lan.";
-    let router_script = ZoneScript::new().answer(
-        local,
-        RecordType::A,
-        vec![ResourceRecord::new(
-            name(local),
-            RecordType::A,
-            RecordClass::In,
-            Ttl::from_secs(RECORD_TTL),
-            RData::A(Ipv4Addr::new(192, 168, 1, 10)),
-        )],
-    );
-    let router = FakeNameServer::start(FakeRole::Authoritative, router_script)
+    let router = FakeNameServer::start(FakeRole::Authoritative, router_script())
         .await
         .expect("router");
     let main = FakeNameServer::start(FakeRole::Authoritative, ZoneScript::new())
         .await
         .expect("main upstream");
     let clock = Arc::new(TestClock::new());
-    let validator = ScriptedValidator::new(BOGUS_REJECTED);
+    let validator = ScriptedValidator::new(BOGUS_REFUSED);
     let stage = Arc::new(
         CacheStage::new(
             Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock))),
@@ -557,16 +619,20 @@ async fn an_answer_from_a_conditional_route_is_not_validated() {
     .expect("boot server");
     let mut asked = query(VALIDATING);
     if let Some(question) = asked.questions.first_mut() {
-        question.qname = name(local);
+        question.qname = name(LOCAL);
     }
 
-    let reply = DnsClient::new()
-        .query_udp(server.udp_addr(), &asked)
-        .await
-        .expect("reply");
+    for _ in ["live", "cached"] {
+        let reply = DnsClient::new()
+            .query_udp(server.udp_addr(), &asked)
+            .await
+            .expect("reply");
 
-    assert_eq!(reply.header.rcode, ResponseCode::NOERROR);
-    assert!(!reply.header.authentic_data);
+        assert_eq!(reply.header.rcode, ResponseCode::NOERROR);
+        assert!(!reply.header.authentic_data);
+    }
+
+    assert_eq!(router.received().len(), 1);
     assert_eq!(validator.calls.load(Ordering::SeqCst), 0);
     assert!(main.received().is_empty());
     server.shutdown().await.expect("shutdown");

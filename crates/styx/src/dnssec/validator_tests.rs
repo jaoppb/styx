@@ -10,10 +10,10 @@ use styx_dnssec::{FailureMode, ValidationPolicy};
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
-use styx_resolution::{ResponseValidator, SecurityStatus, Validation};
+use styx_resolution::{Disposition, ResponseValidator, SecurityStatus, Validation};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
-use super::DnssecValidator;
+use super::{DnssecValidator, UNSETTLED_TTL};
 use crate::dnssec::acceptance_tests::{pool_to, signed_world, Validator, SIGNED};
 use crate::dnssec::test_zone::{a_record, clock, name, ZoneKey};
 use crate::dnssec::{test_log, PoolChainSource, PushedReferrals};
@@ -74,14 +74,13 @@ impl Fixture {
     /// Judges `www.com. A` signed by `signer`, with `remaining` left of the request.
     async fn judge(&self, signer: &ZoneKey, remaining: Duration) -> Validation {
         let www = name(SIGNED);
-        let question = Question::new(www.clone(), RecordType::A, RecordClass::In);
         let mut response = Message::new(Header::new_query(1, Opcode::Query, true));
-        response.questions.push(question.clone());
+        response
+            .questions
+            .push(Question::new(www.clone(), RecordType::A, RecordClass::In));
         response.answers = signer.signed(vec![a_record(&www)]);
         let deadline = self.clock.now_monotonic().checked_add(remaining).unwrap();
-        self.validator
-            .validate(&question, &response, deadline)
-            .await
+        self.validator.validate(&response, deadline).await
     }
 
     fn push_ds(&self, ds: &ZoneKey) {
@@ -133,22 +132,32 @@ async fn validation_ends_indeterminate_at_the_requests_deadline() {
     let validation = fixture.judge(&fixture.com, Duration::from_millis(50)).await;
 
     assert_eq!(validation.status, SecurityStatus::Indeterminate);
-    assert!(validation.rejected);
-    assert!(!validation.cacheable);
+    assert_eq!(validation.disposition, Disposition::Refuse);
     assert!(started.elapsed() < Duration::from_millis(1500));
 }
 
-/// Under `WarnOnly`, a transient `Indeterminate` verdict is not refused, but is still
-/// marked uncacheable so a Secure name does not lose AD for its full TTL.
+/// Under `WarnOnly` an answer nothing vouches for is served, but for as long as it takes to
+/// try again, not for its whole TTL; one that is Secure has no such limit.
 #[tokio::test]
-async fn indeterminate_verdict_is_not_cacheable_under_warn_only() {
-    let fixture = Fixture::boot_with_mode(true, FailureMode::WarnOnly).await;
+async fn an_unsettled_verdict_limits_the_ttl_under_warn_only() {
+    let limited = Disposition::Admit {
+        ttl_limit: Some(UNSETTLED_TTL),
+    };
+    let unlimited = Disposition::Admit { ttl_limit: None };
+    let silent = Fixture::boot_with_mode(true, FailureMode::WarnOnly).await;
+    let answering = Fixture::boot_with_mode(false, FailureMode::WarnOnly).await;
+    let forger = ZoneKey::generate("com.");
 
-    let validation = fixture.judge(&fixture.com, Duration::from_millis(50)).await;
+    let indeterminate = silent.judge(&silent.com, Duration::from_millis(50)).await;
+    let bogus = answering.judge(&forger, QUERY_TIMEOUT).await;
+    let secure = answering.judge(&answering.com, QUERY_TIMEOUT).await;
 
-    assert_eq!(validation.status, SecurityStatus::Indeterminate);
-    assert!(!validation.rejected);
-    assert!(!validation.cacheable);
+    assert_eq!(indeterminate.status, SecurityStatus::Indeterminate);
+    assert_eq!(indeterminate.disposition, limited);
+    assert_eq!(bogus.status, SecurityStatus::Bogus);
+    assert_eq!(bogus.disposition, limited);
+    assert_eq!(secure.status, SecurityStatus::Secure);
+    assert_eq!(secure.disposition, unlimited);
 }
 
 /// The default level must not be a log of what every client asks, nor repeat a warning per
