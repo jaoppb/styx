@@ -32,25 +32,36 @@ when the query set DO or AD (RFC 6840 §5.8).
 
 **The verdict meets the reply in the cache stage, through a port.** `styx-resolution`
 declares `ResponseValidator` in its domain; the binary implements it over `styx-dnssec`.
-Every upstream answer passes it before it is admitted or served. Forged answers leave the
-pipeline earlier and never reach it (ADR 0010). AD reflects only styx's verdict: RFC 4035
-§4.6 has a resolver disregard the AD of a reply it did not get over a secure channel. A
-verdict the failure mode refuses is SERVFAIL. `ValidationOutcome::refuses_under` states
-which verdicts those are, once. The no-op `NoValidation` is the stage's default type
-parameter and sits in `application`, like `RefusedTerminal`, because that layer may not
-name `infrastructure`, where ADR 0011 keeps the other no-op adapters.
+Every answer from the main pool passes it before it is admitted or served. Forged answers
+leave the pipeline earlier and never reach it (ADR 0010). AD reflects only styx's verdict:
+RFC 4035 §4.6 has a resolver disregard the AD of a reply it did not get over a secure
+channel. A verdict the failure mode refuses is SERVFAIL.
+`ValidationOutcome::refuses_under` states which verdicts those are, once. The port returns
+a verdict and a disposition: refuse the answer, or admit it, with a TTL limit when its
+verdict is provisional. The no-op `NoValidation` is the stage's default type parameter and
+sits in `application`, like `RefusedTerminal`, because that layer may not name
+`infrastructure`, where ADR 0011 keeps the other no-op adapters.
 
 **Validation always runs; CD only lifts enforcement.** A CD=1 client gets the data a CD=0
 client would be refused, without AD (RFC 4035 §3.2.2), and that answer is not cached.
-Every answer that is cached was validated the same way, so one cache serves both kinds of
-client.
+Every cached answer from the main pool was validated the same way, so one cache serves
+both kinds of client.
 
 **A validated entry never outlives its signatures.** Of the two options 6d.6 allowed —
 recompute the verdict on every hit, or bound the entry — styx bounds it. A Secure answer's
-TTLs are capped at its earliest RRSIG expiration (RFC 4035 §5.3.3). An answer signed for
-less time than the cache's TTL floor is served but not cached, since the floor would
-otherwise stretch the entry past its signatures. So an expired signature is never served
-with AD, without a second validation on the hit path.
+TTLs are capped at the least of its RRSIGs' TTLs, their original TTLs and the time to the
+earliest expiration (RFC 4035 §5.3.3). No signature covers the TTL on the wire, so without
+the original TTL whoever is on the path could keep a genuine record in the cache for a
+day. An answer signed for less time than the cache's TTL floor is served but not cached,
+since the floor would otherwise stretch the entry past its signatures. So an expired
+signature is never served with AD, without a second validation on the hit path.
+
+**An answer validation did not settle is kept for 5 s at most.** Under `WarnOnly` a
+Bogus or Indeterminate answer reaches the client, whatever the reason for its verdict.
+Keeping it for its whole TTL would keep AD off a name that is Secure again as soon as its
+chain is fetched. Not caching it would turn the cache off behind an upstream that strips
+DNSSEC, where every answer is Indeterminate. Its TTLs are capped at 5 s instead, as long
+as a failed fetch is remembered, and a TTL floor above that keeps it out of the cache.
 
 **Conditional routes are not validated.** A conditional route keeps a local domain off the
 public upstreams (ADR 0029). Building its chain would ask those upstreams for the DS and
@@ -76,43 +87,56 @@ another root would turn the public zone of that name Bogus.
 **Material is kept before it is authenticated, and trusted less once it fails.** Only the
 validator can authenticate it, so the chain source bounds it instead. Pushed and fetched
 material lives for the least of its TTLs, its RRSIGs' original TTLs, the time to its
-earliest signature expiration (RFC 4035 §5.3.3) and one hour. When a validation ends
-Bogus, everything that validation consulted lives 60 s more at most, as unbound's
-`BOGUS_KEY_TTL` (with `NotACut` entries shortened to 5 s so a poisoned non-cut recovers
-quickly without per-query leaf refetches); and if one of its DS RRsets had been pushed,
-that DS is dropped and the answer is validated once more, with the DS of the pool. A failed
-fetch is remembered for 5 s (RFC 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60
-s. A pushed DS with no DNSKEY RRset to match it is dropped at once, and the pool is asked
-for the DS. The stores are bounded and evict the zone used least recently. Non-cuts and
-failures have a store of their own, so that names a client makes up cannot push out the
-root and the TLDs.
+earliest signature expiration (RFC 4035 §5.3.3) and one hour. Fetched material whose
+signature has already expired is kept for its TTL or 60 s, whichever is less, so a broken
+zone is not fetched for every query. When a validation ends Bogus, everything that
+validation consulted lives 60 s more at most, as unbound's `BOGUS_KEY_TTL` (with `NotACut`
+entries shortened to 5 s so a poisoned non-cut recovers quickly without per-query leaf
+refetches); and if one of its DS RRsets had been pushed, that DS is dropped and the answer
+is validated once more, with the DS of the pool. A failed fetch is remembered for 5 s (RFC
+9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. A pushed DS with no DNSKEY
+RRset to match it is dropped at once, and the pool is asked for the DS.
+
+**The stores are bounded in octets as well as in zones.** They evict the zone used least
+recently. Whoever runs a signed zone chooses how large its DS and DNSKEY RRsets are, and a
+valid chain is never distrusted, so a bound on zones alone would let one client fill
+hundreds of megabytes. The stores hold 14 MiB together, and material over 16 KiB for one
+zone is a failed fetch. Non-cuts and failures have a store of their own, so that names a
+client makes up cannot push out the root and the TLDs. So have unsigned delegations: a
+parent whose NSEC3 records opt out proves one at every name that does not exist.
 
 **Concurrent validations share one fetch per zone, and each ends at its request's
 deadline.** The fetch belongs to a detached task that keeps its own result. At most 512
 run at once, since a fetch outlives a client that gives up; past that a zone is
 unavailable. The DS and DNSKEY RRsets of a zone are asked for at the same time. A
-validation that runs out of time is `Indeterminate/ChainMaterialUnavailable`.
+validation that runs out of time is `Indeterminate/ChainMaterialUnavailable`. Under
+`WarnOnly` it gets half of what is left until the deadline, because the verdict decides
+only AD and what is logged, and the answer is already there.
 
 **The descent stops at the signer the response names.** The validator used to probe every
 label down to the owner, up to 127 DS queries for a name the client chooses. It now walks
 to the zone the covering RRSIG names as its signer, as unbound does, and accepts that
 result only when it is Secure; any non-Secure outcome (Bogus, Insecure, or Indeterminate)
-falls through to the full descent, so a forged signer above an island trust anchor cannot
-bypass validation, and within one signature budget an answer that was not Bogus before is
-not Bogus now. The price: data signed by a zone above a real cut is accepted for a name
-below the cut, where RFC 4035 §5.3.1 wants the signer to be the zone that contains the
-RRset. Only a key holder of the parent can make such a signature, and that key already
+falls through to the full descent, so within one signature budget an answer that was not
+Bogus before is not Bogus now. A signer above the closest trust anchor is ignored. The
+operator anchored that zone apart from the public tree, whose servers still sign denials
+and wildcards that cover it, and those need no forging to be replayed. The price: data
+signed by a zone above a real cut is accepted for a name below the cut, where RFC 4035
+§5.3.1 wants the signer to be the zone that contains the RRset. Only a key holder of the
+parent can make such a signature, and at or below the closest anchor that key already
 controls the child's DS. What remains is the replay of a signature the parent made before
-it delegated the name, until that signature expires. That replay window covers denials too:
-a replayed pre-delegation parent NSEC spanning the child verifies under the parent's keys
-until its signature expires, whereas an NSEC at the delegation itself is still rejected
-(RFC 6840 §4.1), and a replayed parent opt-out NSEC3 ends Insecure and falls through to
-the full descent.
+it delegated the name, until that signature expires. That replay window covers denials
+too: a replayed pre-delegation parent NSEC, or NSEC3 without Opt-Out, that covers the
+child verifies under the parent's keys until its signature expires. An NSEC or NSEC3 at
+the delegation itself is still rejected (RFC 6840 §4.1), and a replayed Opt-Out NSEC3 ends
+Insecure and falls through to the full descent.
 
-**The default log level names no client question.** Each validation's span and outcome,
-and every detail that names a zone, are at `debug`. A Bogus or Indeterminate verdict also
-raises a `warn` that gives the reason alone, one per second at most, with a count of the
-rest, through the gate that throttles malformed queries.
+**Validation names no client question at the default log level.** Each validation's span
+and outcome, and every detail that names a zone, are at `debug`. A Bogus or Indeterminate
+verdict also raises a `warn` that gives the reason, and whether the validation ran out of
+time. There is one per second at most for each of the two verdicts, with a count of the
+rest, through the gate that throttles malformed queries. A fetch refused because too many
+are in flight raises a `warn` of the same kind.
 
 **The failure mode stays `WarnOnly`.** The flip to `HardFail` (6d.9) waits for the
 differential run against unbound (6d.8) to be run and read. Its corpus, with the expected
@@ -122,22 +146,34 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
 
 - Upstream answers are larger: they carry RRSIGs and denial records, and the cache stores
   the RRSIG RRsets of positive answers.
+- A recursor's answer has to carry what the validator reads. It keeps the RRSIGs of every
+  alias it followed, and the NSEC and NSEC3 records that show no closer name exists when
+  an address or an alias was expanded from a wildcard.
 - A validated cache miss costs extra round trips to the pool for the DS and DNSKEY RRsets
   not already held, one zone cut at a time. A zone with no DS costs a DNSKEY query whose
   reply is not used.
-- A zone that stays Bogus has its chain, from the root down, fetched again once a minute
-  while it is being asked for.
-- Reading a verdict per name needs `RUST_LOG=styx_dnssec=debug`.
-- Public surface: `PipelineError` gains `ValidationFailed` and becomes `#[non_exhaustive]`,
-  so a match on it outside `styx-resolution` needs a catch-all arm. `ResponseValidator` and
-  `Validation` (with `cacheable`, keeping transient `Indeterminate` verdicts out of the
-  cache under `WarnOnly` while unvalidated paths stay cacheable) are new. `styx-core`
-  exports `SingleFlight` for shared detached tasks. `infrastructure::warn_gate` and
+- An opt-out denial proves nothing Secure, so it goes through the full descent after the
+  signer it names was tried: one more DS query, and the DNSKEY query beside it, for the
+  first name under the span. If that query fails, a denial already proven Insecure ends
+  Indeterminate.
+- The signatures of the chain are verified again for every validated answer. Only what was
+  fetched is kept, not what was verified.
+- A zone that stays Bogus has its zone cuts, from the root down, fetched again about once
+  a minute while it is being asked for, and any non-cut labels its descent crosses every 5
+  s.
+- Reading a verdict per name needs `RUST_LOG=styx_dnssec=debug`. The binary logs a
+  validation that ran out of time under that target too. What the chain source did is
+  under `styx::dnssec=debug`.
+- Public surface: `PipelineError` gains `ValidationFailed` and becomes
+  `#[non_exhaustive]`, so a match on it outside `styx-resolution` needs a catch-all arm.
+  `ResponseValidator`, `Validation` and `Disposition` are new. `styx-core` exports
+  `SingleFlight` for shared detached tasks. `infrastructure::warn_gate` and
   `WARN_INTERVAL` become public, and `Arc<C>` is a `Clock` when `C` is.
 - A negative cache entry keeps the SOA and not the NSEC or NSEC3 proof, so a cached denial
-  carries no proof and no AD for a DO=1 client, while the live one does.
+  carries no proof and no AD for a DO=1 client, while the live one does. A cached answer
+  expanded from a wildcard keeps its RRSIGs and AD but not its NSEC or NSEC3 proof either.
+  A DO=1 client that validates for itself can accept the live reply and reject the cached
+  one.
 - A wall clock set back after admission can keep an entry past its signatures by as much
   as the clock moved: the TTL cap reads the wall clock, the entry's deadline the monotonic
   one.
-- Validation of a recursor's answer is exercised over sockets only through the pull path.
-  The push store is tested on its own, and with the pull source it feeds.

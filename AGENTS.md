@@ -102,7 +102,8 @@ styx/
 │   │                           # encrypted.rs: certificate, TLS setup and `styx pin`;
 │   │                           # dnssec/: the ResponseValidator adapter over styx-dnssec,
 │   │                           # pushed DS store, pool chain source (one shared fetch per
-│   │                           # zone), material cache, throttled verdict warning
+│   │                           # zone), material cache (bounded in octets), throttled
+│   │                           # warnings
 │   ├── styx-proto/             # Shared foundation: DNS wire codec (owned domain types)
 │   │   └── src/
 │   │       ├── domain/         # Wire types: Header, Question, Name, Record, RData, EDNS
@@ -128,7 +129,7 @@ styx/
 │   │   │   │                   # (admission, CacheCapacity: per-shard split and byte floor),
 │   │   │   │                   # tls/ ([tls] values, serving identity, SPKI pin, cert ports)
 │   │   │   ├── application/    # Pipeline, selection strategies, probe scheduler,
-│   │   │   │                   # CacheStage (validates every upstream answer), NoValidation,
+│   │   │   │                   # CacheStage (validates main-pool answers), NoValidation,
 │   │   │   │                   # [cache] and [tls] config, CertificateProvisioner
 │   │   │   └── infrastructure/ # UDP/TCP listeners, client transports, port adapters,
 │   │   │                       # accept, connection_bounds, stream_query, framing
@@ -140,7 +141,8 @@ styx/
 │   │   └── fuzz/               # cargo-fuzz targets: stream framing, DoH request extraction
 │   ├── styx-recursion/         # Iterative recursor behind the Upstream port
 │   │   ├── src/
-│   │   │   ├── domain/         # Descent, minimisation, classification, topology, ports
+│   │   │   ├── domain/         # Descent, minimisation, classification, proof (the DNSSEC
+│   │   │   │                   # records an answer keeps), topology, ports
 │   │   │   ├── application/    # Recursor, descent driver, exchange task, selection,
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
