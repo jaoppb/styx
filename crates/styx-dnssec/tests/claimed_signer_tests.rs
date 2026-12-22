@@ -1,5 +1,5 @@
 //! The descent stops at the zone a response's RRSIGs name, and falls back to the full one
-//! when that ends Bogus. These tests pin what the shortcut saves and what it must not let
+//! unless that ends Secure. These tests pin what the shortcut saves and what it must not let
 //! through.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,6 +8,7 @@ mod support;
 
 use std::sync::Mutex;
 
+use styx_core::test_util::TestClock;
 use styx_dnssec::domain::denial::DenialProof;
 use styx_dnssec::{
     ChainSource, ChainSourceError, Delegation, FailureMode, InMemoryChainSource, TrustAnchors,
@@ -15,7 +16,7 @@ use styx_dnssec::{
     ZoneCutMaterial,
 };
 use styx_proto::{Message, Name, RData, RecordType, ResponseCode};
-use support::{a_record, clock, mark_non_cuts, name, nsec, query, record, ZoneKey};
+use support::{a_record, clock, mark_non_cuts, name, nsec, nsec3_chain, query, record, ZoneKey};
 
 /// Records every name the validator asked about.
 struct RecordingSource {
@@ -157,18 +158,10 @@ async fn a_parents_delegation_nsec_does_not_deny_a_name_in_the_signed_child() {
 async fn a_claim_that_fails_falls_back_to_the_unsigned_delegation_below_it() {
     let zones = Signed::new();
     let unsigned = name("unsigned.example.");
-    let no_ds = nsec(
-        &unsigned,
-        &name("example."),
-        &[RecordType::NS, RecordType::NSEC],
-    );
-    zones.source.inner.insert_cut(ZoneCutMaterial::new(
-        unsigned,
-        Delegation::Unsigned {
-            ds_denial: DenialProof::from_records(&[&no_ds]).unwrap(),
-            signatures: vec![zones.example.sign(std::slice::from_ref(&no_ds))],
-        },
-    ));
+    zones
+        .source
+        .inner
+        .insert_cut(unsigned_cut(&zones.example, &unsigned));
     let host = name("www.unsigned.example.");
     let signature_over_old_data = zones.example.sign(&[a_record(&host, 1)]);
     let mut message = query(&host, RecordType::A);
@@ -413,38 +406,184 @@ async fn a_forged_signer_above_an_island_anchor_is_bogus_under_hard_fail() {
     assert!(authority_outcome.refuses_under(FailureMode::HardFail));
 }
 
+/// The root and an island anchor at `corp.example.`, with nothing below either.
+struct Island {
+    root: ZoneKey,
+    corp: ZoneKey,
+    source: InMemoryChainSource,
+}
+
+const ISLAND_HOST: &str = "www.corp.example.";
+const ISLAND_NS_OWNER: &str = "ns.corp.example.";
+
+impl Island {
+    fn new() -> Self {
+        let root = ZoneKey::generate(&Name::root());
+        let corp = ZoneKey::generate(&name("corp.example."));
+        let source = InMemoryChainSource::new();
+        source.insert_cut(root.apex_cut());
+        source.insert_cut(corp.apex_cut());
+        source.record_not_a_cut(name(ISLAND_HOST));
+        source.record_not_a_cut(name(ISLAND_NS_OWNER));
+        Self { root, corp, source }
+    }
+
+    /// Validates the three places a response can claim a signer, each claiming `parent`: a
+    /// denial of the island's host, a wildcard answer for it, and an authority RRset beside
+    /// an answer the island did sign.
+    async fn assert_rejects_claims_of(&self, parent: &ZoneKey) {
+        let host = name(ISLAND_HOST);
+        let denial = nsec(
+            &name("example."),
+            &name("zzz.example."),
+            &[RecordType::NS, RecordType::SOA, RecordType::NSEC],
+        );
+        let mut absent = query(&host, RecordType::A);
+        absent.header.rcode = ResponseCode::NXDOMAIN;
+        absent
+            .authorities
+            .push(parent.sign(std::slice::from_ref(&denial)));
+        absent.authorities.push(denial.clone());
+
+        let answer = a_record(&host, 9);
+        let mut expanded = query(&host, RecordType::A);
+        expanded
+            .answers
+            .push(parent.sign_wildcard(std::slice::from_ref(&answer), 1));
+        expanded.answers.push(answer.clone());
+        expanded
+            .authorities
+            .push(parent.sign(std::slice::from_ref(&denial)));
+        expanded.authorities.push(denial);
+
+        let authority = record(
+            &name(ISLAND_NS_OWNER),
+            RecordType::NS,
+            RData::Ns(name("ns1.corp.example.")),
+        );
+        let mut beside = query(&host, RecordType::A);
+        beside
+            .answers
+            .push(self.corp.sign(std::slice::from_ref(&answer)));
+        beside.answers.push(answer);
+        beside
+            .authorities
+            .push(parent.sign(std::slice::from_ref(&authority)));
+        beside.authorities.push(authority);
+
+        let cases = [
+            ("denial", absent),
+            ("wildcard answer", expanded),
+            ("authority RRset", beside),
+        ];
+        let mut accepted = Vec::new();
+        for (case, message) in cases {
+            let outcome = self.validator().validate(&message, &self.source).await;
+            if outcome.verdict != ValidationVerdict::Bogus
+                || !outcome.refuses_under(FailureMode::HardFail)
+            {
+                accepted.push((case, outcome));
+            }
+        }
+        assert_eq!(accepted, Vec::new());
+    }
+
+    fn validator(&self) -> Validator<TestClock> {
+        let anchors = TrustAnchors::from_vec(vec![self.root.anchor(), self.corp.anchor()]).unwrap();
+        Validator::new(
+            clock(),
+            ValidationPolicy {
+                failure_mode: FailureMode::HardFail,
+                ..ValidationPolicy::default()
+            },
+            anchors,
+        )
+    }
+}
+
 /// With both a root anchor and an island anchor whose parent is provably unsigned,
 /// claiming the unsigned parent must not downgrade the island to `Insecure`.
 #[tokio::test]
 async fn a_forged_signer_at_an_unsigned_parent_above_an_island_anchor_is_bogus() {
-    let root = ZoneKey::generate(&Name::root());
-    let corp = ZoneKey::generate(&name("corp.example."));
-    let source = InMemoryChainSource::new();
-    source.insert_cut(root.apex_cut());
-    source.insert_cut(unsigned_cut(&root, &name("example.")));
-    source.insert_cut(corp.apex_cut());
-    let host = name("www.corp.example.");
-    source.record_not_a_cut(host.clone());
-    let anchors = TrustAnchors::from_vec(vec![root.anchor(), corp.anchor()]).unwrap();
-    let validator = Validator::new(
-        clock(),
-        ValidationPolicy {
-            failure_mode: FailureMode::HardFail,
-            ..ValidationPolicy::default()
-        },
-        anchors,
+    let island = Island::new();
+    let example = name("example.");
+    island
+        .source
+        .insert_cut(unsigned_cut(&island.root, &example));
+
+    island
+        .assert_rejects_claims_of(&ZoneKey::generate(&example))
+        .await;
+}
+
+/// A signed public parent with no delegation to the island goes on signing records that
+/// deny the island's names or cover them with a wildcard. They verify under the parent's
+/// keys, so nothing but the island's own anchor says they are no answer for it.
+#[tokio::test]
+async fn a_signed_parents_genuine_records_are_not_replayed_over_an_island_anchor() {
+    let island = Island::new();
+    let example = ZoneKey::generate(&name("example."));
+    island.source.insert_cut(example.signed_cut(&island.root));
+
+    island.assert_rejects_claims_of(&example).await;
+}
+
+/// A parent NSEC signed before the parent delegated the child, and spanning it, verifies
+/// until it expires: the replay window ADR 0031 accepts for denials.
+#[tokio::test]
+async fn a_pre_delegation_nsec_spanning_a_signed_child_denies_its_names() {
+    let zones = Signed::new();
+    let sub = ZoneKey::generate(&name("sub.example."));
+    zones
+        .source
+        .inner
+        .insert_cut(sub.signed_cut(&zones.example));
+    let spanning = nsec(
+        &name("example."),
+        &name("zzz.example."),
+        &[RecordType::NS, RecordType::SOA, RecordType::NSEC],
     );
-
-    let forged_parent = ZoneKey::generate(&name("example."));
-    let answer = a_record(&host, 5);
-    let mut message = query(&host, RecordType::A);
+    let mut message = query(&name("www.sub.example."), RecordType::A);
+    message.header.rcode = ResponseCode::NXDOMAIN;
     message
-        .answers
-        .push(forged_parent.sign(std::slice::from_ref(&answer)));
-    message.answers.push(answer);
+        .authorities
+        .push(zones.example.sign(std::slice::from_ref(&spanning)));
+    message.authorities.push(spanning);
 
-    let outcome = validator.validate(&message, &source).await;
+    let outcome = zones.validate(&message).await;
+
+    assert_eq!(
+        outcome,
+        ValidationOutcome::secure(VerdictReason::ProvenDenialOfExistence)
+    );
+    assert_eq!(zones.asked(), vec![Name::root(), name("example.")]);
+}
+
+/// The same replay with an Opt-Out NSEC3 proves only Insecure in the parent, which is not
+/// enough to stop there: the full descent finds the signed child, and nothing it signed.
+#[tokio::test]
+async fn a_pre_delegation_opt_out_nsec3_does_not_make_a_signed_child_insecure() {
+    let zones = Signed::new();
+    let sub = ZoneKey::generate(&name("sub.example."));
+    zones
+        .source
+        .inner
+        .insert_cut(sub.signed_cut(&zones.example));
+    let target = name("www.sub.example.");
+    zones.source.inner.record_not_a_cut(target.clone());
+    let before_delegation =
+        nsec3_chain::opt_out(vec![nsec3_chain::node("example.", nsec3_chain::APEX_TYPES)]);
+    let mut message = query(&target, RecordType::A);
+    message.header.rcode = ResponseCode::NXDOMAIN;
+    for denial in nsec3_chain::chain(&zones.example.zone, &before_delegation) {
+        message
+            .authorities
+            .push(zones.example.sign(std::slice::from_ref(&denial)));
+        message.authorities.push(denial);
+    }
+
+    let outcome = zones.validate(&message).await;
 
     assert_eq!(outcome.verdict, ValidationVerdict::Bogus);
-    assert!(outcome.refuses_under(FailureMode::HardFail));
+    assert!(zones.asked().contains(&sub.zone));
 }

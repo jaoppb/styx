@@ -152,9 +152,12 @@ impl<C: Clock> Validator<C> {
     ) -> ValidationOutcome {
         let rtype = rrset.first().map_or(RecordType::ANY, |record| record.rtype);
         let search = signer_search_name(owner, rtype);
-        let claimed = claimed_signer(&message.answers, &search, |signed, covered| {
-            signed == owner && covered == rtype
-        });
+        let claimed = claimed_signer(
+            &message.answers,
+            &search,
+            &self.anchors,
+            |signed, covered| signed == owner && covered == rtype,
+        );
         if let Some(zone) = claimed {
             let outcome = self.verify_rrset_within(&zone, rrset, message, state).await;
             if outcome.verdict == ValidationVerdict::Secure {
@@ -214,9 +217,12 @@ impl<C: Clock> Validator<C> {
         state: &mut ValidationState<'_, S>,
     ) -> ValidationOutcome {
         let search = signer_search_name(target, qtype);
-        let claimed = claimed_signer(&message.authorities, &search, |_, covered| {
-            matches!(covered, RecordType::NSEC | RecordType::NSEC3)
-        });
+        let claimed = claimed_signer(
+            &message.authorities,
+            &search,
+            &self.anchors,
+            |_, covered| matches!(covered, RecordType::NSEC | RecordType::NSEC3),
+        );
         if let Some(zone) = claimed {
             let outcome = self
                 .verify_absence_within(&zone, target, qtype, message, state)
@@ -290,11 +296,16 @@ impl<C: Clock> Validator<C> {
         signatures: &[&ResourceRecord],
         state: &mut ValidationState<'_, S>,
     ) -> Result<(), ValidationOutcome> {
-        let claimed = claimed_signer(signatures.iter().copied(), &search, |signed, covered| {
-            rrset
-                .first()
-                .is_some_and(|first| *signed == first.owner && covered == first.rtype)
-        });
+        let claimed = claimed_signer(
+            signatures.iter().copied(),
+            &search,
+            &self.anchors,
+            |signed, covered| {
+                rrset
+                    .first()
+                    .is_some_and(|first| *signed == first.owner && covered == first.rtype)
+            },
+        );
         if let Some(zone) = claimed {
             if self
                 .verify_authority_within(&zone, rrset, signatures, state)
