@@ -74,7 +74,8 @@ pub struct ScriptedDname {
     pub target: String,
 }
 
-/// A fixed RCODE returned, with empty sections, for one question.
+/// A fixed RCODE returned for one question, with empty sections: only an NXDOMAIN carries
+/// the denial scripted for that question.
 #[derive(Debug, Clone)]
 pub struct ScriptedRcode {
     /// The question name this applies to.
@@ -149,7 +150,8 @@ impl ZoneScript {
 
     /// Answers `name`/`rtype` negatively with `records` in the authority section, beside
     /// the SOA when an [`origin`](Self::origin) is set. The name exists, so the answer
-    /// is NODATA unless a scripted RCODE says otherwise.
+    /// is NODATA, unless [`rcode`](Self::rcode) scripts NXDOMAIN for it: that has only
+    /// `records`.
     #[must_use]
     pub fn denial(mut self, name: &str, rtype: RecordType, records: Vec<ResourceRecord>) -> Self {
         self.denials.push(ScriptedDenial {

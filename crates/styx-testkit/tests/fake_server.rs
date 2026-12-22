@@ -216,6 +216,26 @@ async fn cname_and_dname_chains_are_followed_within_the_script() {
 }
 
 #[tokio::test]
+async fn a_scripted_nxdomain_is_authoritative_and_carries_its_denial() {
+    let proof = a_record("proof.example.com.", Ipv4Addr::new(192, 0, 2, 1));
+    let script = ZoneScript::new()
+        .rcode("nx.example.com.", None, ResponseCode::NXDOMAIN)
+        .denial("nx.example.com.", RecordType::A, vec![proof.clone()]);
+    let server = FakeNameServer::start(FakeRole::Authoritative, script)
+        .await
+        .expect("start");
+
+    let reply = ask(&server, &query("nx.example.com.", RecordType::A))
+        .await
+        .expect("query");
+
+    assert_eq!(reply.header.rcode, ResponseCode::NXDOMAIN);
+    assert!(reply.header.authoritative);
+    assert_eq!(reply.authorities, [proof]);
+    server.shutdown();
+}
+
+#[tokio::test]
 async fn scripted_faults_behave_as_scripted() {
     let refusing =
         ZoneScript::new().rcode("example.com.", Some(RecordType::NS), ResponseCode::REFUSED);

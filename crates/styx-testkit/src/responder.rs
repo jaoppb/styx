@@ -124,6 +124,10 @@ fn fill(
         normalise(&scripted.name) == name && scripted.rtype.is_none_or(|t| t == question.qtype)
     }) {
         reply.metadata.response_code = hickory_rcode(scripted.rcode);
+        if scripted.rcode == ResponseCode::NXDOMAIN {
+            reply.metadata.authoritative = true;
+            attach_denial(reply, &name, question.qtype, script)?;
+        }
         return Ok(());
     }
     if script.lame {
