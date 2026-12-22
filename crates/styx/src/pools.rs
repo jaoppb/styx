@@ -156,3 +156,35 @@ fn build_conditional_routes(
     }
     Ok(ConditionalRoutes::new(routes))
 }
+
+#[cfg(test)]
+mod tests {
+    use styx_resolution::ServerConfig;
+
+    use super::*;
+
+    /// A local domain's forwarders are listed in the order to try them, whatever the main
+    /// pool does with its own.
+    #[test]
+    fn only_the_main_pool_follows_the_configured_strategy() {
+        let config = ServerConfig::from_toml_str(
+            r#"
+[upstream]
+strategy = "race"
+
+[[upstream.members]]
+name = "main"
+kind = "forwarder"
+addr = "192.0.2.1:53"
+"#,
+        )
+        .expect("the pool parses");
+        let pool_config = config.upstream.expect("the file has a pool");
+
+        assert_eq!(PoolRole::Main.strategy(&pool_config), StrategyName::Race);
+        assert_eq!(
+            PoolRole::Conditional.strategy(&pool_config),
+            StrategyName::OrderedFailover
+        );
+    }
+}

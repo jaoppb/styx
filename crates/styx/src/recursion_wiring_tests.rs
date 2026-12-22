@@ -157,7 +157,13 @@ async fn recursors_naming_distinct_root_hints_load_separate_entries() {
     assert_eq!(wiring.configs.len(), 2);
     assert_eq!(wiring.hints.len(), 2);
     assert!(!share_root_hints(&wiring));
-    assert!(matches!(*wiring.referral_sink, ReferralSink::Kept(_)));
+    let ReferralSink::Kept(store) = &*wiring.referral_sink else {
+        panic!("copies of one root are the same root");
+    };
+    assert!(
+        Arc::ptr_eq(store, &wiring.chain_material),
+        "the recursors push to the store the validator reads"
+    );
     assert_ne!(
         member(&wiring, "recursor-a").config.root_hints,
         member(&wiring, "recursor-b").config.root_hints
