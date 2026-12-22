@@ -71,6 +71,7 @@ pub(crate) fn respond(bytes: &[u8], script: &ZoneScript, via_tcp: bool) -> Optio
         });
     }
     let mut reply = empty_reply(&query, &question).ok()?;
+    reply.metadata.authentic_data = script.authentic_data;
 
     if script.edns_intolerant && query.opt.is_some() {
         reply.metadata.response_code = HResponseCode::FormErr;
@@ -174,6 +175,7 @@ fn refer(reply: &mut HMessage, name: &str, script: &ZoneScript) -> Result<bool, 
             ));
         }
     }
+    attach_authority(reply, &zone, script)?;
     Ok(true)
 }
 
@@ -192,6 +194,45 @@ fn answer(
     }
     if reply.answers.is_empty() {
         deny(reply, name, script)?;
+        attach_denial(reply, name, question.qtype, script)?;
+    } else {
+        attach_authority(reply, name, script)?;
+    }
+    Ok(())
+}
+
+/// Adds the authority records scripted for a positive answer to `name`, or for a referral
+/// to the zone `name`.
+fn attach_authority(
+    reply: &mut HMessage,
+    name: &str,
+    script: &ZoneScript,
+) -> Result<(), HarnessError> {
+    let records = script
+        .authorities
+        .iter()
+        .filter(|authority| normalise(&authority.name) == name)
+        .flat_map(|authority| &authority.records);
+    for record in records {
+        reply.add_authority(hickory_record(record)?);
+    }
+    Ok(())
+}
+
+/// Adds the scripted proof records of a negative answer to `name`/`rtype`.
+fn attach_denial(
+    reply: &mut HMessage,
+    name: &str,
+    rtype: styx_proto::RecordType,
+    script: &ZoneScript,
+) -> Result<(), HarnessError> {
+    let records = script
+        .denials
+        .iter()
+        .filter(|denial| normalise(&denial.name) == name && denial.rtype == rtype)
+        .flat_map(|denial| &denial.records);
+    for record in records {
+        reply.add_authority(hickory_record(record)?);
     }
     Ok(())
 }
@@ -254,6 +295,7 @@ fn deny(reply: &mut HMessage, name: &str, script: &ZoneScript) -> Result<(), Har
         .iter()
         .map(|answer| &answer.name)
         .chain(script.dnames.iter().map(|dname| &dname.owner))
+        .chain(script.denials.iter().map(|denial| &denial.name))
         .any(|owner| is_at_or_below(&normalise(owner), name));
     if !exists {
         reply.metadata.response_code = HResponseCode::NXDomain;
