@@ -1278,8 +1278,9 @@ immediately: it is never cached and never validated.
    needed to act (which rule, which list, which limit, what the value was).
 2. **`BuildError`** — regex compile failure, group index out of mask width, rule parse
    failure, trie insertion limit exceeded.
-3. **`ReloadError`** — store unavailable, every list rejected on first ingest with no
-   last-known-good, build failed.
+3. **`ReloadError`** — store unavailable, build failed. *(Amendment, ADR 0033: every list
+   rejected on first ingest with no last-known-good is no longer a `ReloadError`. The
+   reload still publishes the hand-written rules and returns a `ReloadReport`.)*
 4. **`MatchError`** — only the canonicalisation failure, and **the hot path converts it to
    `Decision::Allowed` with provenance rather than propagating it.** See Norms: query time
    fails open.
@@ -1729,6 +1730,11 @@ immediately: it is never cached and never validated.
    - Build a `ReloadReport`: accepted ingests, stale markers, published stats, build
      duration, and `matcher_is_empty`.
    - Log at `info` with counts and duration; log at `error` when `matcher_is_empty`.
+     *(Amendment, ADR 0033: also log at `error` when lists are configured and none has a
+     good copy, even if hand-written rules keep the matcher from being empty. The `error`
+     names the lists that failed. Otherwise log at `warn` when any list is stale, naming
+     the stale ones. Both apply only when filtering is configured, and only once the boot
+     ingest has ended.)*
 3. **`ReloadTrigger`** — `Boot` | `Manual` | `Scheduled` | `RuleEdit`.
    **The trigger surface is undefined by the phase specification** — "explicit reload" is
    settled, but whether a UI action, a scheduled ingest, a signal or a CLI subcommand

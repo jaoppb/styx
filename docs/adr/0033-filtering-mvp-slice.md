@@ -89,7 +89,8 @@ lists. Memory is bytes requested from the allocator, not resident set.
 - Keeping `u64` masks instead of one byte costs 14 MB per million domains. That is the
   price of adding groups without reshaping the matcher.
 - A reload holds the old snapshot while it builds the new one: about 43 MB for the home
-  corpus and 151 MB for a million domains, before the staging buffer.
+  corpus and 151 MB for a million domains. These figures leave out the last good copies of
+  the lists, which also stay in memory.
 
 Three clients fetched the same 2.4 MB list over HTTPS, each from an address given by the
 caller. New packages are counted in `Cargo.lock` against this repository's:
@@ -124,8 +125,10 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
 - A list that cannot be resolved or fetched is stale, never fatal: resolution does not
   wait for the fetcher.
 - Failing open must stay visible without the UI. When filtering is configured, once the
-  boot ingest has ended, styx logs at `error` while the matcher is empty, naming the lists
-  that failed, and at `warn` while any list is stale. With no `[filtering]` section, styx
+  boot ingest has ended, styx logs at `error` while the matcher is empty, and also while
+  lists are configured and none has a good copy, even if the `block` domains of the file
+  are in force. That `error` names the lists that failed. Otherwise styx logs at `warn`
+  while any list is stale, naming the stale ones. With no `[filtering]` section, styx
   behaves and logs as before.
 - The pools answer the fetcher without DNSSEC validation. An `https` list is authenticated
   by its certificate. An `http` list is not authenticated at all.
