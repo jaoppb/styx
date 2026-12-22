@@ -2,7 +2,12 @@
 //!
 //! Every upstream query sets DO, so a signed negative or wildcard answer comes with the
 //! records that prove it. Validation has used them by the time the answer is admitted and
-//! the cache keeps none, but they are not forgeries and must not be reported as such.
+//! the cache keeps none, but a real proof must not be reported as a forgery.
+//!
+//! Standing rests on the signer an RRSIG only claims: nothing verifies it here, and any zone
+//! above the name asked for has standing, so a made-up signature by `com.` passes for a proof
+//! of a `com.` name. That costs the forgery warning and nothing else, since no record labelled
+//! a proof is stored or served from the cache. The cache logs each one at `debug`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -53,11 +58,7 @@ impl ProofScope {
     /// Whether the RRset of `rtype` at `owner` is a denial record or signature with
     /// standing in this response.
     pub(crate) fn holds(&self, owner: &CanonicalName, rtype: RecordType) -> bool {
-        let is_proof = matches!(
-            rtype,
-            RecordType::NSEC | RecordType::NSEC3 | RecordType::RRSIG
-        );
-        if !is_proof {
+        if !rtype.is_dnssec_proof() {
             return false;
         }
         let owner = owner.clone();

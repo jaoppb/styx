@@ -65,11 +65,7 @@ impl RequestedDnssec {
     /// Whether a reply to the query may carry records of type `rtype`.
     #[must_use]
     pub fn admits(self, rtype: RecordType) -> bool {
-        let authenticating = matches!(
-            rtype,
-            RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
-        );
-        self.dnssec_ok || !authenticating || self.qtype == Some(rtype)
+        self.dnssec_ok || !rtype.is_dnssec_proof() || self.qtype == Some(rtype)
     }
 }
 
@@ -179,7 +175,9 @@ mod tests {
 
     fn signed_reply(qtype: RecordType) -> Message {
         use std::net::Ipv4Addr;
-        use styx_proto::{NsecRdata, RData, ResourceRecord, RrsigRdata, Ttl, TypeBitmap};
+        use styx_proto::{
+            Nsec3Rdata, NsecRdata, RData, ResourceRecord, RrsigRdata, Ttl, TypeBitmap,
+        };
 
         let owner = Name::from_ascii("www.example.com.").unwrap_or_else(|_| Name::root());
         let record = |rtype, rdata| {
@@ -193,6 +191,8 @@ mod tests {
         };
         let rrsig = RrsigRdata::new(RecordType::A, 13, 3, 60, 0, 0, 1, Name::root(), vec![1]);
         let nsec = NsecRdata::new(owner.clone(), TypeBitmap::new(Vec::new()));
+        let no_types = TypeBitmap::new(Vec::new());
+        let nsec3 = Nsec3Rdata::new(1, 0, 0, Vec::new(), vec![0xEF; 20], no_types);
         let mut reply =
             Message::response_to(0x1000, Question::new(owner.clone(), qtype, RecordClass::In));
         reply
@@ -200,10 +200,16 @@ mod tests {
             .push(record(RecordType::A, RData::A(Ipv4Addr::LOCALHOST)));
         reply
             .answers
-            .push(record(RecordType::RRSIG, RData::Rrsig(rrsig)));
+            .push(record(RecordType::RRSIG, RData::Rrsig(rrsig.clone())));
         reply
             .authorities
             .push(record(RecordType::NSEC, RData::Nsec(nsec)));
+        reply
+            .authorities
+            .push(record(RecordType::NSEC3, RData::Nsec3(nsec3)));
+        reply
+            .additionals
+            .push(record(RecordType::RRSIG, RData::Rrsig(rrsig)));
         reply
     }
 
@@ -223,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_do0_client_gets_no_rrsig_or_nsec_records() {
+    fn test_a_do0_client_gets_no_dnssec_proof_in_any_section() {
         for asked in [query(true, false), with_do(query(true, false), false)] {
             let mut response = signed_reply(RecordType::A);
 
@@ -241,7 +247,13 @@ mod tests {
 
         assert_eq!(
             types_of(&response),
-            vec![RecordType::A, RecordType::RRSIG, RecordType::NSEC]
+            vec![
+                RecordType::A,
+                RecordType::RRSIG,
+                RecordType::NSEC,
+                RecordType::NSEC3,
+                RecordType::RRSIG,
+            ]
         );
     }
 
@@ -256,7 +268,10 @@ mod tests {
 
         conform_to_query(&mut response, &asked);
 
-        assert_eq!(types_of(&response), vec![RecordType::A, RecordType::RRSIG]);
+        assert_eq!(
+            types_of(&response),
+            vec![RecordType::A, RecordType::RRSIG, RecordType::RRSIG]
+        );
     }
 
     fn authenticated_reply() -> Message {
