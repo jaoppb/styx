@@ -41,8 +41,8 @@ impl<C: Clock> Validator<C> {
 
     /// Evaluates a DNS message and returns a [`ValidationOutcome`].
     ///
-    /// Runs on every upstream answer and its events name what the client asked, so all of
-    /// them are at `debug`; a caller that wants a warning raises its own, throttled.
+    /// Runs for client traffic and its events name what the client asked, so all of them are
+    /// at `debug`; a caller that wants a warning raises its own, throttled.
     pub async fn validate<S: ChainSource>(
         &self,
         message: &Message,

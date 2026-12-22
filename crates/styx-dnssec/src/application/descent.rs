@@ -11,7 +11,7 @@ use crate::domain::chain::{Delegation, ZoneCutMaterial};
 use crate::domain::denial::DenialProof;
 use crate::domain::ports::ChainSource;
 use crate::domain::trust_anchor::TrustAnchors;
-use crate::domain::verdict::{ValidationOutcome, VerdictReason};
+use crate::domain::verdict::{ValidationOutcome, ValidationVerdict, VerdictReason};
 
 /// Maximum `ChainSource::material_for` calls per descent (127-label DNS name maximum).
 const MAX_DESCENT_PROBES: usize = 127;
@@ -166,6 +166,7 @@ async fn authenticate_anchored_zone<C: Clock, S: ChainSource>(
         authenticator.authenticate_keys(&anchored.zone, dnskey, &anchored.vouchers, budget)
     }
     .await;
+    log_broken_cut(&anchored.zone, &result);
     cache.insert(anchored.zone.clone(), result.clone().map(CutStep::Child));
     result
 }
@@ -193,8 +194,18 @@ async fn step_cached<C: Clock, S: ChainSource>(
         )
     }
     .await;
+    log_broken_cut(next_zone, &result);
     cache.insert(next_zone.clone(), result.clone());
     result
+}
+
+/// The verdict names the question asked; only this event names the zone that broke it.
+fn log_broken_cut<T>(zone: &Name, step: &Result<T, ValidationOutcome>) {
+    if let Err(outcome) = step {
+        if outcome.verdict == ValidationVerdict::Bogus {
+            tracing::debug!(%zone, reason = ?outcome.reason, "DNSSEC chain broken at zone cut");
+        }
+    }
 }
 
 async fn fetch_material<S: ChainSource>(
