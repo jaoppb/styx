@@ -27,6 +27,55 @@ fn every_rfc_6303_zone_parses() {
     );
 }
 
+/// RFC 6303 §4.1–4.6 copied from the RFC, not from `EMPTY_ZONES`, so a typo in either shows.
+const RFC_6303_ZONES: [&str; 33] = [
+    "10.in-addr.arpa.",
+    "16.172.in-addr.arpa.",
+    "17.172.in-addr.arpa.",
+    "18.172.in-addr.arpa.",
+    "19.172.in-addr.arpa.",
+    "20.172.in-addr.arpa.",
+    "21.172.in-addr.arpa.",
+    "22.172.in-addr.arpa.",
+    "23.172.in-addr.arpa.",
+    "24.172.in-addr.arpa.",
+    "25.172.in-addr.arpa.",
+    "26.172.in-addr.arpa.",
+    "27.172.in-addr.arpa.",
+    "28.172.in-addr.arpa.",
+    "29.172.in-addr.arpa.",
+    "30.172.in-addr.arpa.",
+    "31.172.in-addr.arpa.",
+    "168.192.in-addr.arpa.",
+    "0.in-addr.arpa.",
+    "127.in-addr.arpa.",
+    "254.169.in-addr.arpa.",
+    "2.0.192.in-addr.arpa.",
+    "100.51.198.in-addr.arpa.",
+    "113.0.203.in-addr.arpa.",
+    "255.255.255.255.in-addr.arpa.",
+    "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.",
+    "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.",
+    "d.f.ip6.arpa.",
+    "8.e.f.ip6.arpa.",
+    "9.e.f.ip6.arpa.",
+    "a.e.f.ip6.arpa.",
+    "b.e.f.ip6.arpa.",
+    "8.b.d.0.1.0.0.2.ip6.arpa.",
+];
+
+#[test]
+fn a_name_below_every_rfc_6303_zone_is_nxdomain_with_that_zone_soa() {
+    let table = LocallyServed::default();
+    for zone in RFC_6303_ZONES {
+        let reply = answer(&table, &format!("1.{zone}"), RecordType::PTR).expect(zone);
+
+        assert_eq!(reply.rcode, ResponseCode::NXDOMAIN, "{zone}");
+        assert!(reply.answers.is_empty(), "{zone}");
+        assert_eq!(soa_owner(&reply.authority), Some(&name(zone)));
+    }
+}
+
 #[test]
 fn every_special_use_name_parses() {
     assert_eq!(LocallyServed::new(Vec::new(), true).special.len(), 3);
@@ -59,7 +108,7 @@ fn a_name_below_a_private_reverse_zone_is_nxdomain_with_the_zone_soa() {
 }
 
 #[test]
-fn the_soa_negative_ttl_matches_its_own_ttl() {
+fn the_soa_carries_the_rfc_6303_values_and_a_negative_ttl_matching_its_own() {
     let reply = answer(
         &LocallyServed::default(),
         "1.0.0.10.in-addr.arpa.",
@@ -74,6 +123,11 @@ fn the_soa_negative_ttl_matches_its_own_ttl() {
     };
     assert_eq!(rdata.minimum(), LOCALLY_SERVED_TTL.seconds());
     assert_eq!(rdata.mname(), &name("10.in-addr.arpa."));
+    assert_eq!(rdata.rname(), &name("nobody.invalid."));
+    assert_eq!(rdata.serial(), 1);
+    assert_eq!(rdata.refresh(), 3600);
+    assert_eq!(rdata.retry(), 1200);
+    assert_eq!(rdata.expire(), 604_800);
 }
 
 #[test]
