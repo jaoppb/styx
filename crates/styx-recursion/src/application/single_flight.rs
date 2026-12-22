@@ -79,6 +79,7 @@ impl InFlight {
                 outcome: Err(failure(TransportError::Unreachable(ErrorKind::Interrupted))),
                 role,
             },
+            // Unreachable: `flights` is built without a capacity.
             Err(FlightError::Saturated) => FlightResult {
                 outcome: Err(failure(TransportError::Unreachable(ErrorKind::Interrupted))),
                 role: FlightRole::Leader,

@@ -1,4 +1,5 @@
-//! Infrastructure layer: adapters implementing domain ports.
+//! Infrastructure layer: adapters implementing domain ports, and the runtime primitives the
+//! other crates share, which implement none ([`SingleFlight`]).
 
 pub mod clock;
 pub mod single_flight;

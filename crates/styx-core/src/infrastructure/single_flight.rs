@@ -89,6 +89,18 @@ struct Joined<V> {
     role: FlightRole,
 }
 
+impl<V: Clone> Joined<V> {
+    /// Waits for the task to publish its value, or to end without one.
+    async fn settle(mut self) -> Result<FlightOutcome<V>, FlightError> {
+        let role = self.role;
+        let published = self.receiver.wait_for(Option::is_some).await;
+        let value = published.ok().and_then(|shared| shared.clone());
+        value
+            .map(|value| FlightOutcome { value, role })
+            .ok_or(FlightError::Interrupted { role })
+    }
+}
+
 /// Deduplicates concurrent asynchronous work keyed by `K`, with an optional concurrency cap.
 ///
 /// The internal lock guards only map lookup, insertion, and removal and is never held
@@ -166,15 +178,7 @@ where
         F: FnOnce() -> Fut,
         Fut: Future<Output = V> + Send + 'static,
     {
-        let Joined { mut receiver, role } = self.subscribe_or_spawn(key, work)?;
-        let outcome = match receiver.wait_for(Option::is_some).await.as_deref() {
-            Ok(Some(value)) => Ok(FlightOutcome {
-                value: value.clone(),
-                role,
-            }),
-            Ok(None) | Err(_) => Err(FlightError::Interrupted { role }),
-        };
-        outcome
+        self.subscribe_or_spawn(key, work)?.settle().await
     }
 
     /// Like [`Self::join_or_lead`], but stops waiting once `deadline` passes.
@@ -197,21 +201,12 @@ where
         F: FnOnce() -> Fut,
         Fut: Future<Output = V> + Send + 'static,
     {
-        let Joined { mut receiver, role } = self.subscribe_or_spawn(key, work)?;
+        let joined = self.subscribe_or_spawn(key, work)?;
+        let role = joined.role;
         let until = tokio::time::Instant::from_std(deadline);
-        let outcome = match tokio::time::timeout_at(until, receiver.wait_for(Option::is_some)).await
-        {
-            Ok(Ok(shared)) => match &*shared {
-                Some(value) => Ok(FlightOutcome {
-                    value: value.clone(),
-                    role,
-                }),
-                None => Err(FlightError::Interrupted { role }),
-            },
-            Ok(Err(_)) => Err(FlightError::Interrupted { role }),
-            Err(_) => Err(FlightError::TimedOut { role }),
-        };
-        outcome
+        tokio::time::timeout_at(until, joined.settle())
+            .await
+            .unwrap_or(Err(FlightError::TimedOut { role }))
     }
 
     fn subscribe_or_spawn<F, Fut>(&self, key: K, work: F) -> Result<Joined<V>, FlightError>
@@ -415,6 +410,39 @@ mod tests {
             Ok(FlightOutcome {
                 value: 11,
                 role: FlightRole::Follower,
+            })
+        );
+    }
+
+    /// A follower's deadline is its own: it neither waits as long as the leader nor stops it.
+    #[tokio::test]
+    async fn a_follower_times_out_while_its_leader_still_gets_the_value() {
+        let flights: SingleFlight<&'static str, u32> = SingleFlight::new();
+        let release = Arc::new(Notify::new());
+        let leader = flights.join_or_lead_until("slow", after(5000), || {
+            run_once(Arc::default(), Arc::clone(&release))
+        });
+        let follower = async {
+            let timed_out = flights
+                .join_or_lead_until("slow", after(20), || std::future::ready(99))
+                .await;
+            release.notify_one();
+            timed_out
+        };
+
+        let (led, followed) = tokio::join!(leader, follower);
+
+        assert_eq!(
+            followed,
+            Err(FlightError::TimedOut {
+                role: FlightRole::Follower,
+            })
+        );
+        assert_eq!(
+            led,
+            Ok(FlightOutcome {
+                value: 42,
+                role: FlightRole::Leader,
             })
         );
     }
