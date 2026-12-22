@@ -157,7 +157,7 @@ async fn recursors_naming_distinct_root_hints_load_separate_entries() {
     assert_eq!(wiring.configs.len(), 2);
     assert_eq!(wiring.hints.len(), 2);
     assert!(!share_root_hints(&wiring));
-    assert!(matches!(wiring.referral_sink(), ReferralSink::Kept(_)));
+    assert!(matches!(*wiring.referral_sink, ReferralSink::Kept(_)));
     assert_ne!(
         member(&wiring, "recursor-a").config.root_hints,
         member(&wiring, "recursor-b").config.root_hints
@@ -187,7 +187,7 @@ async fn recursors_starting_from_different_root_servers_push_no_referrals() {
     let _ = tokio::fs::remove_file(&alternate).await;
     let wiring = wiring.expect("both recursors load");
 
-    assert!(matches!(wiring.referral_sink(), ReferralSink::Discarded));
+    assert!(matches!(*wiring.referral_sink, ReferralSink::Discarded));
 }
 
 #[tokio::test]

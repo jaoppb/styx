@@ -217,14 +217,14 @@ fn log_listeners<L, F, O, C, T>(server: &Server<L, F, O, C, T>) {
 
 /// Validated per-member recursion settings, each unique root-hints file loaded once,
 /// the diagnostics store the admin/web layer will read (Phase 11), shared by every
-/// recursor and keyed by member, and the store recursors push their referrals' DS RRsets
-/// to for the DNSSEC validator (see [`ReferralSink`]).
+/// recursor and keyed by member, and the store the DNSSEC validator reads the DS RRsets of
+/// the recursors' referrals from, with the sink every recursor pushes them to.
 struct RecursionWiring {
     configs: BTreeMap<String, RecursionConfig>,
     hints: HashMap<PathBuf, RootHints>,
-    uniform_roots: bool,
     diagnostics: Arc<DiagnosticsStore>,
     chain_material: Arc<PushedReferrals<SystemClock>>,
+    referral_sink: Arc<ReferralSink<SystemClock>>,
 }
 
 impl RecursionWiring {
@@ -261,12 +261,22 @@ impl RecursionWiring {
         let mut roots = hints.values();
         let first = roots.next();
         let uniform_roots = roots.all(|loaded| Some(loaded) == first);
+        let chain_material = Arc::new(PushedReferrals::new(Arc::clone(clock)));
+        let referral_sink = if uniform_roots {
+            ReferralSink::Kept(Arc::clone(&chain_material))
+        } else {
+            tracing::info!(
+                "recursors start from different root servers; the DNSSEC validator asks the \
+                 pool for every DS instead of using their referrals"
+            );
+            ReferralSink::Discarded
+        };
         Ok(Self {
             configs,
             hints,
-            uniform_roots,
             diagnostics: Arc::new(DiagnosticsStore::new()),
-            chain_material: Arc::new(PushedReferrals::new(Arc::clone(clock))),
+            chain_material,
+            referral_sink: Arc::new(referral_sink),
         })
     }
 
@@ -281,16 +291,6 @@ impl RecursionWiring {
             .get(&config.root_hints)
             .with_context(|| format!("missing loaded root hints for '{id}'"))?;
         Ok(MemberRecursion { config, hints })
-    }
-
-    /// Where every recursor pushes its referrals: the validator's store, unless the
-    /// recursors start from different root servers.
-    fn referral_sink(&self) -> ReferralSink<SystemClock> {
-        if self.uniform_roots {
-            ReferralSink::Kept(Arc::clone(&self.chain_material))
-        } else {
-            ReferralSink::Discarded
-        }
     }
 
     fn recursor(
@@ -308,7 +308,7 @@ impl RecursionWiring {
                 clock: Arc::clone(clock),
                 transport: Arc::new(Do53Transport::new(client, DNS_PORT)),
                 diagnostics: Arc::clone(&self.diagnostics),
-                chain_material: Arc::new(self.referral_sink()),
+                chain_material: Arc::clone(&self.referral_sink),
                 infra: Arc::new(MemoryInfraCache::new(config.capacity)),
             },
         ))
