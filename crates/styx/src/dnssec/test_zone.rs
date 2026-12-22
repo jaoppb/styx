@@ -8,9 +8,14 @@ use std::time::{Duration, SystemTime};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use styx_core::test_util::TestClock;
 use styx_dnssec::domain::canonical::build_canonical_signed_data;
+use styx_dnssec::domain::nsec3::hash_nsec3_name;
 use styx_dnssec::domain::signature::compute_dnskey_digest;
-use styx_dnssec::{DigestType, TrustAnchor, TrustAnchors};
-use styx_proto::domain::rdata::{DnskeyRdata, DsRdata, NsecRdata, RrsigRdata, TypeBitmap};
+use styx_dnssec::{
+    DigestType, Nsec3HashAlgorithm, Nsec3IterationsCap, Nsec3Params, TrustAnchor, TrustAnchors,
+};
+use styx_proto::domain::rdata::{
+    DnskeyRdata, DsRdata, Nsec3Rdata, NsecRdata, RrsigRdata, TypeBitmap,
+};
 use styx_proto::{Name, RData, RecordClass, RecordType, ResourceRecord, Ttl};
 
 pub const INCEPTION: u32 = 1_700_000_000;
@@ -53,6 +58,41 @@ pub fn a_record(owner: &Name) -> ResourceRecord {
 
 /// An NSEC record at `owner` pointing at `next`, listing `types` (all below 256).
 pub fn nsec(owner: &Name, next: &Name, types: &[RecordType]) -> ResourceRecord {
+    let rdata = NsecRdata::new(next.clone(), type_bitmap(types));
+    record(owner, RData::Nsec(rdata))
+}
+
+/// The NSEC3 record of a `zone` that opts out and holds nothing signed but its apex: it
+/// matches the apex, and its span covers every other name.
+pub fn lone_opt_out_nsec3(zone: &Name) -> ResourceRecord {
+    let sha1 = Nsec3HashAlgorithm::SHA1;
+    let params = Nsec3Params::new(sha1, 0, Vec::new());
+    let apex =
+        hash_nsec3_name(zone, &params, Nsec3IterationsCap::DEFAULT).expect("supported parameters");
+    let owner = name(&format!("{}.{zone}", base32hex(&apex)));
+    let types = type_bitmap(&[RecordType::NS, RecordType::SOA, RecordType::RRSIG]);
+    let opt_out = 1;
+    let rdata = Nsec3Rdata::new(sha1.value(), opt_out, 0, Vec::new(), apex, types);
+    record(&owner, RData::Nsec3(rdata))
+}
+
+/// RFC 4648 §7 without padding, for a digest whose length is a multiple of five octets.
+fn base32hex(digest: &[u8]) -> String {
+    let digits = digest.chunks_exact(5).flat_map(|chunk| {
+        let bits = chunk
+            .iter()
+            .fold(0u64, |bits, octet| bits << 8 | u64::from(*octet));
+        [35, 30, 25, 20, 15, 10, 5, 0].map(|shift| (bits >> shift) & 31)
+    });
+    digits
+        .map(|digit| {
+            let digit = u32::try_from(digit).expect("five bits");
+            char::from_digit(digit, 32).expect("five bits")
+        })
+        .collect()
+}
+
+fn type_bitmap(types: &[RecordType]) -> TypeBitmap {
     let mut octets = [0u8; 32];
     for rtype in types {
         let value = usize::from(rtype.value());
@@ -66,8 +106,7 @@ pub fn nsec(owner: &Name, next: &Name, types: &[RecordType]) -> ResourceRecord {
     let used = octets.get(..=last).expect("in range");
     let mut windows = vec![0, u8::try_from(used.len()).expect("at most 32")];
     windows.extend_from_slice(used);
-    let rdata = NsecRdata::new(next.clone(), TypeBitmap::new(windows));
-    record(owner, RData::Nsec(rdata))
+    TypeBitmap::new(windows)
 }
 
 /// One zone's key, acting as both KSK and ZSK.
@@ -89,6 +128,15 @@ impl ZoneKey {
             pair,
             dnskey: DnskeyRdata::new(ZONE_KEY_FLAGS, 3, ED25519, public_key),
         }
+    }
+
+    /// The same key, publishing `padding` more octets of public key than it has: a zone built
+    /// to be expensive to keep. Its signatures do not verify.
+    pub fn padded(mut self, padding: usize) -> Self {
+        let mut public_key = self.dnskey.public_key().to_vec();
+        public_key.resize(public_key.len().saturating_add(padding), 0);
+        self.dnskey = DnskeyRdata::new(ZONE_KEY_FLAGS, 3, ED25519, public_key);
+        self
     }
 
     /// The zone this key signs for.

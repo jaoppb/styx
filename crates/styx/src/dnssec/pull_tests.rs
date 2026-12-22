@@ -6,16 +6,18 @@ use std::time::Duration;
 
 use styx_core::test_util::TestClock;
 use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap};
-use styx_proto::{Name, RecordType};
+use styx_proto::{DsRdata, Name, RData, RecordType};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 use styx_resolution::{Do53Forwarder, OrderedFailover};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::PoolChainSource;
+use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
 use crate::dnssec::pushed::PushedReferrals;
+use crate::dnssec::test_log;
 use crate::dnssec::test_support::pool_to;
-use crate::dnssec::test_zone::{self, a_record, name, nsec, ZoneKey};
+use crate::dnssec::test_zone::{self, a_record, lone_opt_out_nsec3, name, nsec, ZoneKey};
 
 type Source = PoolChainSource<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
 
@@ -28,6 +30,7 @@ struct Fixture {
 
 impl Fixture {
     async fn boot(script: ZoneScript, anchor: &ZoneKey) -> Self {
+        test_log::install();
         let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
             .await
             .unwrap();
@@ -155,6 +158,28 @@ async fn the_parents_signed_nsec_without_ds_makes_an_unsigned_delegation() {
     assert_eq!(signatures.len(), 1);
 }
 
+/// `com.` and most large TLDs deny a DS with NSEC3 records that opt out, not with NSEC.
+#[tokio::test]
+async fn the_parents_opt_out_nsec3_makes_an_unsigned_delegation() {
+    let com = ZoneKey::generate("com.");
+    let nx = name("nx.com.");
+    let proof = com.signed(vec![lone_opt_out_nsec3(com.zone())]);
+    let script = ZoneScript::new()
+        .origin("com.", 300)
+        .denial("nx.com.", RecordType::DS, proof);
+    let fixture = Fixture::boot(script, &ZoneKey::generate(".")).await;
+
+    let material = fixture.source.material_for(&nx).await.unwrap();
+
+    let Delegation::Unsigned { signatures, .. } = material.delegation else {
+        panic!(
+            "expected an unsigned delegation, got {:?}",
+            material.delegation
+        );
+    };
+    assert_eq!(signatures.len(), 1);
+}
+
 #[tokio::test]
 async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
     let root = ZoneKey::generate(".");
@@ -250,6 +275,84 @@ async fn a_failed_fetch_is_remembered_for_a_few_seconds() {
     assert_eq!(fixture.upstream.received().len(), 2);
 }
 
+/// Whoever runs a signed zone chooses how large its keys are, and they stay in memory for up
+/// to an hour. What is too large is a failed fetch, remembered as one.
+#[tokio::test]
+async fn oversized_material_is_unavailable_and_remembered_as_a_failure() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL_OCTETS);
+    let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
+
+    let first = fixture.source.material_for(com.zone()).await;
+    let queries = fixture.asked().len();
+    let second = fixture.source.material_for(com.zone()).await;
+
+    let unavailable = Err(ChainSourceError::Unavailable(com.zone().clone()));
+    assert!(test_log::logged_at_debug().contains("chain material too large"));
+    assert_eq!(first, unavailable);
+    assert_eq!(second, unavailable);
+    assert_eq!(fixture.asked().len(), queries);
+}
+
+/// An oversized apex goes through another branch than a delegation.
+#[tokio::test]
+async fn an_oversized_apex_is_unavailable() {
+    let root = ZoneKey::generate(".").padded(MAX_MATERIAL_OCTETS);
+    let fixture = Fixture::boot(
+        delegation_script(&root, &ZoneKey::generate("com.")).truncate_udp(),
+        &root,
+    )
+    .await;
+
+    let apex = fixture.source.material_for(&Name::root()).await;
+
+    assert_eq!(apex, Err(ChainSourceError::Unavailable(Name::root())));
+    assert!(test_log::logged_at_debug().contains("chain material too large"));
+}
+
+/// A pushed DS is not authenticated. One that leaves no room for the genuine DNSKEY must not
+/// make its zone unavailable for as long as it is held.
+#[tokio::test]
+async fn a_pushed_ds_that_leaves_no_room_for_the_dnskey_gives_way_to_the_pools() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL_OCTETS.div_euclid(2));
+    let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
+    let mut ds_records = root.signed(vec![com.ds_record()]);
+    let digest = vec![0; MAX_MATERIAL_OCTETS.div_euclid(2)];
+    for record in &mut ds_records {
+        if matches!(record.rdata, RData::Ds(_)) {
+            record.rdata = RData::Ds(DsRdata::new(1, 15, 2, digest.clone()));
+        }
+    }
+    let mut material = ChainMaterial::default();
+    material.push_referral(SignedReferral {
+        parent_zone: Name::root(),
+        child_zone: com.zone().clone(),
+        ds_records,
+    });
+    fixture.pushed.push(material);
+    assert!(fixture.pushed.ds_for(com.zone()).is_some());
+
+    let pulled = fixture.source.material_for(com.zone()).await.unwrap();
+
+    let Delegation::Signed { ds, .. } = pulled.delegation else {
+        panic!("expected a signed delegation, got {:?}", pulled.delegation);
+    };
+    assert_eq!(ds.records, vec![com.ds_record()]);
+}
+
+/// The fetch runs in a task of its own: without a span its events name no validation.
+#[tokio::test]
+async fn a_fetch_logs_under_a_span_naming_its_zone() {
+    let root = ZoneKey::generate(".");
+    let fixture = Fixture::boot(ZoneScript::new().origin(".", 300), &root).await;
+
+    assert!(fixture.source.material_for(&Name::root()).await.is_err());
+
+    let logged = test_log::logged_at_debug();
+    assert!(logged.contains("chain_fetch{zone=.}"), "{logged}");
+}
+
 /// Once a validation that used it ends Bogus, a pushed DS gives way to the pool's.
 #[tokio::test]
 async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
@@ -267,6 +370,7 @@ async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
     let pushed = fixture.source.material_for(com.zone()).await.unwrap();
     assert_eq!(ds_of(pushed.delegation), vec![stale.ds_record()]);
     assert!(fixture.source.distrust(&zones));
+    assert!(test_log::logged_at_debug().contains("a validation that used it ended Bogus"));
 
     let pulled = fixture.source.material_for(com.zone()).await.unwrap();
     assert_eq!(ds_of(pulled.delegation), vec![com.ds_record()]);

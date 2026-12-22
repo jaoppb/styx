@@ -2,7 +2,8 @@
 //!
 //! The names asked about are chosen by clients, so a full map must neither grow nor refuse
 //! the zones every validation needs: it evicts the entry used least recently, and the root
-//! and the TLDs are used by every chain.
+//! and the TLDs are used by every chain. How large a value is depends on whoever runs the
+//! zone, so the map is bounded in octets as well.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -11,11 +12,26 @@ use std::time::{Duration, Instant};
 use styx_core::Clock;
 use styx_proto::Name;
 
-/// At most `capacity` values keyed by zone, each until its own expiry.
+/// What a value takes beyond its map entry.
+pub trait Weighed {
+    /// An estimate of the octets the value holds on the heap.
+    fn octets(&self) -> usize;
+}
+
+/// How much an [`ExpiringMap`] holds: both bounds apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapBounds {
+    /// The most zones held at once.
+    pub zones: usize,
+    /// The most octets their values take together, as [`Weighed`] counts them.
+    pub octets: usize,
+}
+
+/// Values keyed by zone, within [`MapBounds`], each until its own expiry.
 #[derive(Debug)]
 pub struct ExpiringMap<V, C> {
     clock: Arc<C>,
-    capacity: usize,
+    bounds: MapBounds,
     entries: Mutex<Entries<V>>,
 }
 
@@ -25,26 +41,29 @@ struct Entries<V> {
     /// Zones by the use that touched them last, so the first one is evicted.
     by_use: BTreeMap<u64, Name>,
     uses: u64,
+    octets: usize,
 }
 
 #[derive(Debug)]
 struct Entry<V> {
     value: Arc<V>,
+    octets: usize,
     expires_at: Instant,
     last_use: u64,
 }
 
-impl<V, C: Clock> ExpiringMap<V, C> {
-    /// An empty map holding at most `capacity` zones, reading time from `clock`.
+impl<V: Weighed, C: Clock> ExpiringMap<V, C> {
+    /// An empty map within `bounds`, reading time from `clock`.
     #[must_use]
-    pub fn new(clock: Arc<C>, capacity: usize) -> Self {
+    pub fn new(clock: Arc<C>, bounds: MapBounds) -> Self {
         Self {
             clock,
-            capacity,
+            bounds,
             entries: Mutex::new(Entries {
                 by_zone: HashMap::new(),
                 by_use: BTreeMap::new(),
                 uses: 0,
+                octets: 0,
             }),
         }
     }
@@ -63,18 +82,21 @@ impl<V, C: Clock> ExpiringMap<V, C> {
         self.with_entries(|entries| entries.peek(zone, now))
     }
 
-    /// Holds `value` for `zone` for `lifetime`, evicting the zone used least recently when
-    /// the map is full. A zero lifetime holds nothing.
+    /// Holds `value` for `zone` for `lifetime` in place of whatever was held, evicting the
+    /// zones used least recently until it fits. A value with a zero lifetime, or larger than
+    /// the whole map may be, leaves nothing held for `zone`.
     pub fn insert(&self, zone: &Name, value: V, lifetime: Duration) {
         let now = self.clock.now_monotonic();
-        let Some(expires_at) = now.checked_add(lifetime).filter(|expiry| *expiry > now) else {
-            return;
-        };
+        let expires_at = now.checked_add(lifetime).filter(|expiry| *expiry > now);
+        let octets = value.octets();
         let value = Arc::new(value);
         self.with_entries(|entries| {
             entries.remove(zone);
-            while entries.by_zone.len() >= self.capacity && entries.evict_least_recent() {}
-            entries.add(zone, value, expires_at);
+            let Some(expires_at) = expires_at.filter(|_| octets <= self.bounds.octets) else {
+                return;
+            };
+            while !entries.fits(octets, self.bounds) && entries.evict_least_recent() {}
+            entries.add(zone, value, octets, expires_at);
         });
     }
 
@@ -128,11 +150,18 @@ impl<V> Entries<V> {
         Some(Arc::clone(&entry.value))
     }
 
-    fn add(&mut self, zone: &Name, value: Arc<V>, expires_at: Instant) {
+    /// Whether one more value of `octets` stays within `bounds`.
+    fn fits(&self, octets: usize, bounds: MapBounds) -> bool {
+        self.by_zone.len() < bounds.zones && self.octets.saturating_add(octets) <= bounds.octets
+    }
+
+    fn add(&mut self, zone: &Name, value: Arc<V>, octets: usize, expires_at: Instant) {
+        self.octets = self.octets.saturating_add(octets);
         let last_use = self.next_use();
         self.by_use.insert(last_use, zone.clone());
         let entry = Entry {
             value,
+            octets,
             expires_at,
             last_use,
         };
@@ -144,15 +173,15 @@ impl<V> Entries<V> {
             return false;
         };
         self.by_use.remove(&entry.last_use);
+        self.octets = self.octets.saturating_sub(entry.octets);
         true
     }
 
     fn evict_least_recent(&mut self) -> bool {
-        let Some((_, zone)) = self.by_use.pop_first() else {
+        let Some(zone) = self.by_use.first_key_value().map(|(_, zone)| zone.clone()) else {
             return false;
         };
-        self.by_zone.remove(&zone);
-        true
+        self.remove(&zone)
     }
 
     fn next_use(&mut self) -> u64 {
@@ -170,9 +199,23 @@ mod tests {
 
     const MINUTE: Duration = Duration::from_secs(60);
 
-    fn map_of(capacity: usize) -> (Arc<TestClock>, ExpiringMap<u8, TestClock>) {
+    /// A test value weighs as many octets as it says.
+    impl Weighed for u8 {
+        fn octets(&self) -> usize {
+            usize::from(*self)
+        }
+    }
+
+    fn map_of(zones: usize) -> (Arc<TestClock>, ExpiringMap<u8, TestClock>) {
+        map_within(MapBounds {
+            zones,
+            octets: usize::MAX,
+        })
+    }
+
+    fn map_within(bounds: MapBounds) -> (Arc<TestClock>, ExpiringMap<u8, TestClock>) {
         let clock = Arc::new(TestClock::new());
-        (Arc::clone(&clock), ExpiringMap::new(clock, capacity))
+        (Arc::clone(&clock), ExpiringMap::new(clock, bounds))
     }
 
     fn get_u8(map: &ExpiringMap<u8, TestClock>, zone: &str) -> Option<u8> {
@@ -203,6 +246,61 @@ mod tests {
         assert_eq!(get_u8(&map, "com."), Some(1));
         assert_eq!(get_u8(&map, "a.com."), None);
         assert_eq!(get_u8(&map, "b.com."), Some(3));
+    }
+
+    /// A few large values must not take what many small ones may.
+    #[test]
+    fn a_map_out_of_octets_evicts_the_zones_used_least_recently_until_the_value_fits() {
+        let (_, map) = map_within(MapBounds {
+            zones: 9,
+            octets: 100,
+        });
+        map.insert(&name("com."), 40, MINUTE);
+        map.insert(&name("a.com."), 30, MINUTE);
+        map.insert(&name("b.com."), 30, MINUTE);
+        assert_eq!(get_u8(&map, "com."), Some(40));
+
+        map.insert(&name("c.com."), 60, MINUTE);
+
+        assert_eq!(get_u8(&map, "com."), Some(40));
+        assert_eq!(get_u8(&map, "a.com."), None);
+        assert_eq!(get_u8(&map, "b.com."), None);
+        assert_eq!(get_u8(&map, "c.com."), Some(60));
+    }
+
+    /// Octets that were never given back would shrink the map until it holds nothing.
+    #[test]
+    fn a_value_that_leaves_gives_its_octets_back() {
+        let (clock, map) = map_within(MapBounds {
+            zones: 9,
+            octets: 100,
+        });
+        map.insert(&name("com."), 90, MINUTE);
+        map.insert(&name("com."), 90, MINUTE);
+        map.remove(&name("com."));
+        map.insert(&name("org."), 90, MINUTE);
+        clock.advance(MINUTE);
+        assert_eq!(get_u8(&map, "org."), None);
+
+        map.insert(&name("com."), 50, MINUTE);
+        map.insert(&name("org."), 50, MINUTE);
+
+        assert_eq!(get_u8(&map, "com."), Some(50));
+        assert_eq!(get_u8(&map, "org."), Some(50));
+    }
+
+    #[test]
+    fn a_value_larger_than_the_map_evicts_nothing_else() {
+        let (_, map) = map_within(MapBounds {
+            zones: 9,
+            octets: 100,
+        });
+        map.insert(&name("com."), 90, MINUTE);
+
+        map.insert(&name("org."), 101, MINUTE);
+
+        assert_eq!(get_u8(&map, "org."), None);
+        assert_eq!(get_u8(&map, "com."), Some(90));
     }
 
     #[test]
@@ -258,6 +356,10 @@ mod tests {
 
         map.insert(&name("com."), 1, MINUTE);
         map.remove(&name("com."));
+        assert_eq!(get_u8(&map, "com."), None);
+
+        map.insert(&name("com."), 1, MINUTE);
+        map.insert(&name("com."), 2, Duration::ZERO);
         assert_eq!(get_u8(&map, "com."), None);
     }
 }

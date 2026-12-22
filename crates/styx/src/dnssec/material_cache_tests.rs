@@ -5,7 +5,8 @@ use styx_core::test_util::TestClock;
 use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset, ZoneCutMaterial};
 use styx_proto::{Name, RecordType, ResourceRecord, Ttl};
 
-use super::{DsOrigin, MaterialCache, SourcedMaterial, MAX_CUTS, MAX_DEAD_ENDS};
+use super::{DsOrigin, MaterialCache, SourcedMaterial, DEAD_ENDS, SIGNED_CUTS, UNSIGNED_CUTS};
+use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
 use crate::dnssec::test_zone::{clock, name, nsec, ZoneKey};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -113,13 +114,62 @@ fn names_that_are_no_cut_never_push_out_a_zone_cut() {
     let (_, cache) = cache();
     cache.keep(apex(300));
 
-    for index in 0..=MAX_CUTS.max(MAX_DEAD_ENDS) {
+    for index in 0..=SIGNED_CUTS.zones.max(DEAD_ENDS.zones) {
         let random = name(&format!("n{index}.com."));
         cache.keep(pulled(&random, Delegation::NotACut));
     }
 
     assert!(cache.get(&name("com.")).is_some());
     assert!(cache.get(&name("n0.com.")).is_none());
+}
+
+/// Nor must the names an opt-out parent "proves" unsigned, which need not exist.
+#[test]
+fn unsigned_delegations_never_push_out_a_signed_cut() {
+    let (_, cache) = cache();
+    cache.keep(apex(300));
+    let proof = unsigned_delegation(300).material.delegation;
+
+    for index in 0..=SIGNED_CUTS.zones.max(UNSIGNED_CUTS.zones) {
+        cache.keep(pulled(&name(&format!("n{index}.com.")), proof.clone()));
+    }
+
+    assert!(cache.get(&name("com.")).is_some());
+    assert!(cache.get(&name("n0.com.")).is_none());
+}
+
+/// Zones may be signed validly and still be built to fill memory: the octets are bounded too.
+#[test]
+fn large_material_is_evicted_long_before_the_zones_run_out() {
+    let (_, cache) = cache();
+    let padding = MAX_MATERIAL_OCTETS.div_euclid(2);
+    let key = ZoneKey::generate("com.").padded(padding);
+    let mut records = key.dnskey_rrset();
+    let signatures = records.split_off(1);
+    let dnskey = SignedRrset::new(records, signatures);
+    let fitting = SIGNED_CUTS.octets.div_euclid(padding);
+    assert!(fitting < SIGNED_CUTS.zones);
+
+    for index in 0..=fitting {
+        let zone = name(&format!("n{index}.com."));
+        let dnskey = dnskey.clone();
+        cache.keep(pulled(&zone, Delegation::Apex { dnskey }));
+    }
+
+    assert!(cache.get(&name("n0.com.")).is_none());
+    assert!(cache.get(&name(&format!("n{fitting}.com."))).is_some());
+}
+
+/// A refuted proof of an unsigned delegation is asked for again as soon as a refuted key.
+#[test]
+fn a_distrusted_unsigned_delegation_is_gone_within_a_minute() {
+    let (clock, cache) = cache();
+    let insecure = name("insecure.");
+    cache.keep(unsigned_delegation(300));
+
+    assert_eq!(cache.distrust(&insecure), Some(DsOrigin::Pulled));
+
+    assert_lasts(&clock, &cache, &insecure, Duration::from_secs(60));
 }
 
 fn with_ttl(mut records: Vec<ResourceRecord>, ttl: u32) -> SignedRrset {
@@ -138,6 +188,7 @@ fn signed_delegation(ds_ttl: u32, dnskey_ttl: u32) -> SourcedMaterial {
     pulled(com.zone(), Delegation::Signed { ds, dnskey })
 }
 
+/// The proof that `insecure.` is unsigned: an NSEC of TTL `nsec_ttl` under an RRSIG of TTL 300.
 fn unsigned_delegation(nsec_ttl: u32) -> SourcedMaterial {
     let root = ZoneKey::generate(".");
     let insecure = name("insecure.");
@@ -146,10 +197,10 @@ fn unsigned_delegation(nsec_ttl: u32) -> SourcedMaterial {
         &name("zzz."),
         &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
     )]);
+    let signatures = proof.split_off(1);
     for record in &mut proof {
         record.ttl = Ttl::from_secs(nsec_ttl);
     }
-    let signatures = proof.split_off(1);
     let refs: Vec<&ResourceRecord> = proof.iter().collect();
     let ds_denial = DenialProof::from_records(&refs).unwrap();
     pulled(

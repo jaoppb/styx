@@ -2,11 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_proto::{Name, Ttl};
+use styx_proto::{DsRdata, Name, RData, Ttl};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 
-use super::{PushedReferrals, MAX_ZONES};
+use super::{PushedReferrals, BOUNDS};
+use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
 use crate::dnssec::test_zone::{self, name, ZoneKey};
 
 fn referral(parent: &ZoneKey, child: &ZoneKey) -> SignedReferral {
@@ -125,6 +126,24 @@ fn a_ds_rrset_whose_signature_has_expired_is_not_kept() {
     assert_eq!(store.ds_for(com.zone()), None);
 }
 
+/// Whoever runs the parent zone chooses how large its DS RRset is.
+#[test]
+fn an_oversized_ds_rrset_is_not_kept() {
+    let (_, store) = store();
+    let com = ZoneKey::generate("com.");
+    let mut oversized = referral(&ZoneKey::generate("."), &com);
+    let digest = vec![0; MAX_MATERIAL_OCTETS];
+    for record in &mut oversized.ds_records {
+        if let RData::Ds(ds) = &record.rdata {
+            record.rdata = RData::Ds(DsRdata::new(ds.key_tag(), 15, 2, digest.clone()));
+        }
+    }
+
+    push(&store, oversized);
+
+    assert_eq!(store.ds_for(com.zone()), None);
+}
+
 /// A referral stream an attacker steers evicts the zones nobody validates, not the one in
 /// use, and a zone already held is refreshed even when the store is full.
 #[test]
@@ -142,7 +161,7 @@ fn a_full_store_keeps_the_zones_in_use_and_still_refreshes_them() {
         referral
     };
     push(&store, template.clone());
-    for index in 1..MAX_ZONES {
+    for index in 1..BOUNDS.zones {
         push(&store, under(name(&format!("n{index}."))));
     }
     assert!(store.ds_for(com.zone()).is_some());

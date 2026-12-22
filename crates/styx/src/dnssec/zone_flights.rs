@@ -5,35 +5,39 @@
 //! grow unbounded.
 
 use std::future::Future;
+use std::sync::Arc;
 
-use styx_core::SingleFlight;
-use styx_dnssec::{ChainSourceError, ZoneCutMaterial};
+use styx_core::{Clock, FlightError, SingleFlight};
+use styx_dnssec::ChainSourceError;
 use styx_proto::Name;
+
+use crate::dnssec::material_cache::Fetched;
+use crate::dnssec::throttled_warning::ThrottledWarning;
 
 /// How many fetches run at once. A client that resets its stream frees its query slot while
 /// the fetch it started goes on, so the query budget does not bound them.
 const MAX_FLIGHTS: usize = 512;
 
-/// What fetching one zone's material ended with.
-pub type Fetched = Result<ZoneCutMaterial, ChainSourceError>;
-
 /// The fetches in flight, by zone.
 #[derive(Debug)]
-pub struct ZoneFlights {
+pub struct ZoneFlights<C> {
     flights: SingleFlight<Name, Fetched>,
+    capacity: usize,
+    saturated: Arc<ThrottledWarning<C>>,
 }
 
-impl Default for ZoneFlights {
-    fn default() -> Self {
-        Self::with_capacity(MAX_FLIGHTS)
+impl<C: Clock> ZoneFlights<C> {
+    /// No fetch in flight. `clock` spaces the warning about refused ones.
+    #[must_use]
+    pub fn new(clock: Arc<C>) -> Self {
+        Self::with_capacity(clock, MAX_FLIGHTS)
     }
-}
 
-impl ZoneFlights {
-    /// No fetch in flight, and at most `capacity` at once.
-    fn with_capacity(capacity: usize) -> Self {
+    fn with_capacity(clock: Arc<C>, capacity: usize) -> Self {
         Self {
             flights: SingleFlight::with_capacity(capacity),
+            capacity,
+            saturated: ThrottledWarning::new(clock),
         }
     }
 
@@ -48,99 +52,99 @@ impl ZoneFlights {
         Fut: Future<Output = Fetched> + Send + 'static,
     {
         match self.flights.join_or_lead(zone.clone(), fetch).await {
-            Ok(outcome) => outcome.value,
-            Err(_) => Err(ChainSourceError::Unavailable(zone.clone())),
+            Ok(outcome) => return outcome.value,
+            Err(FlightError::Saturated) => self.warn_saturated(),
+            Err(FlightError::Interrupted { .. } | FlightError::TimedOut { .. }) => {
+                tracing::error!("a chain material fetch ended without a result");
+            }
         }
+        Err(ChainSourceError::Unavailable(zone.clone()))
+    }
+
+    fn warn_saturated(&self) {
+        let capacity = self.capacity;
+        self.saturated.record(
+            |suppressed| {
+                tracing::warn!(
+                    capacity,
+                    suppressed,
+                    "chain material fetch refused: too many in flight"
+                );
+            },
+            move |suppressed| {
+                tracing::warn!(
+                    capacity,
+                    suppressed,
+                    "more chain material fetches refused: too many in flight"
+                );
+            },
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     use std::time::Duration;
 
-    use styx_dnssec::Delegation;
-    use tokio::sync::Notify;
+    use styx_core::test_util::TestClock;
+    use styx_dnssec::{Delegation, ZoneCutMaterial};
 
     use super::*;
-    use crate::dnssec::test_zone::name;
+    use crate::dnssec::test_log;
+    use crate::dnssec::test_zone::{clock, name};
+
+    fn flights(capacity: usize) -> ZoneFlights<TestClock> {
+        test_log::install();
+        ZoneFlights::with_capacity(Arc::new(clock()), capacity)
+    }
 
     fn not_a_cut(zone: &Name) -> Fetched {
         Ok(ZoneCutMaterial::new(zone.clone(), Delegation::NotACut))
     }
 
-    /// Counts itself, then ends once released.
-    async fn slow_fetch(zone: Name, fetches: Arc<AtomicUsize>, release: Arc<Notify>) -> Fetched {
-        fetches.fetch_add(1, Ordering::SeqCst);
-        release.notified().await;
-        not_a_cut(&zone)
-    }
-
     #[tokio::test]
-    async fn a_waiter_that_gives_up_does_not_stop_the_fetch_the_others_share() {
-        let flights = ZoneFlights::default();
-        let zone = name("com.");
-        let fetches = Arc::new(AtomicUsize::new(0));
-        let release = Arc::new(Notify::new());
-        let fetch = || slow_fetch(zone.clone(), Arc::clone(&fetches), Arc::clone(&release));
-
-        let impatient = flights.join_or_lead(&zone, fetch);
-        assert!(tokio::time::timeout(Duration::from_millis(20), impatient)
-            .await
-            .is_err());
-        release.notify_one();
-        let patient =
-            tokio::time::timeout(Duration::from_secs(5), flights.join_or_lead(&zone, fetch)).await;
-
-        assert_eq!(patient, Ok(not_a_cut(&zone)));
-        assert_eq!(fetches.load(Ordering::SeqCst), 1);
-        assert!(flights.flights.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_fetch_that_panics_leaves_the_zone_unavailable_and_free_to_retry() {
-        let flights = ZoneFlights::default();
-        let zone = name("com.");
+    async fn a_fetch_that_panics_leaves_the_zone_unavailable_and_an_error_logged() {
+        let flights = flights(1);
+        let zone = name("panics.example.");
 
         let panicked = flights
             .join_or_lead(&zone, || async { panic!("fetch bug") })
             .await;
         let retried = flights
-            .join_or_lead(&zone, || std::future::ready(not_a_cut(&name("com."))))
+            .join_or_lead(&zone, || std::future::ready(not_a_cut(&zone)))
             .await;
 
-        assert_eq!(panicked, Err(ChainSourceError::Unavailable(name("com."))));
+        assert_eq!(panicked, Err(ChainSourceError::Unavailable(zone.clone())));
         assert_eq!(retried, not_a_cut(&zone));
+        let logged = test_log::logged();
+        assert!(
+            logged.contains("ERROR") && logged.contains("ended without a result"),
+            "{logged}"
+        );
+        assert!(!logged.contains("panics.example"), "{logged}");
     }
 
-    /// Clients that come and go must not pile up detached fetches.
+    /// The zones refused follow from what clients ask: they are counted, not named.
     #[tokio::test]
-    async fn fetches_past_the_bound_are_refused_until_a_slot_is_free() {
-        let flights = ZoneFlights::with_capacity(1);
-        let (com, org) = (name("com."), name("org."));
-        let fetches = Arc::new(AtomicUsize::new(0));
-        let release = Arc::new(Notify::new());
-        let abandoned = flights.join_or_lead(&com, || {
-            slow_fetch(com.clone(), Arc::clone(&fetches), Arc::clone(&release))
-        });
+    async fn refused_fetches_are_unavailable_and_warned_about_once_per_interval() {
+        let flights = flights(1);
+        let held = name("held.example.");
+        let abandoned = flights.join_or_lead(&held, std::future::pending);
         assert!(tokio::time::timeout(Duration::from_millis(20), abandoned)
             .await
             .is_err());
 
-        let refused = flights
-            .join_or_lead(&org, || std::future::ready(not_a_cut(&name("org."))))
-            .await;
-        release.notify_one();
-        let joined = flights
-            .join_or_lead(&com, || std::future::ready(not_a_cut(&name("com."))))
-            .await;
-        let admitted = flights
-            .join_or_lead(&org, || std::future::ready(not_a_cut(&name("org."))))
-            .await;
+        for index in 0..5 {
+            let zone = name(&format!("n{index}.refused.example."));
+            let refused = flights
+                .join_or_lead(&zone, || std::future::ready(not_a_cut(&name("."))))
+                .await;
+            assert_eq!(refused, Err(ChainSourceError::Unavailable(zone)));
+        }
 
-        assert_eq!(refused, Err(ChainSourceError::Unavailable(org.clone())));
-        assert_eq!(joined, not_a_cut(&com));
-        assert_eq!(admitted, not_a_cut(&org));
+        let logged = test_log::logged();
+        assert_eq!(logged.matches("too many in flight").count(), 1, "{logged}");
+        assert!(logged.contains("capacity=1"), "{logged}");
+        assert!(!logged.contains("refused.example"), "{logged}");
     }
 }

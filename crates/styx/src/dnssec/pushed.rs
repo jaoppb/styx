@@ -15,12 +15,16 @@ use styx_proto::{Name, RData, RecordType, ResourceRecord};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 
-use crate::dnssec::expiring_map::ExpiringMap;
+use crate::dnssec::expiring_map::{ExpiringMap, MapBounds, Weighed};
 use crate::dnssec::lifetime::SignedLifetime;
+use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
 
-/// How many zones' DS RRsets are kept at once. Each is a few hundred bytes, and a referral
-/// stream an attacker steers cannot grow the store past this.
-const MAX_ZONES: usize = 4096;
+/// How much is kept at once, which a referral stream an attacker steers cannot exceed. A DS
+/// RRset and its signature take about 500 octets.
+const BOUNDS: MapBounds = MapBounds {
+    zones: 4096,
+    octets: 2 * 1024 * 1024,
+};
 
 /// DS RRsets pushed by recursor descents, keyed by the delegated zone.
 #[derive(Debug)]
@@ -34,7 +38,7 @@ impl<C: Clock> PushedReferrals<C> {
     #[must_use]
     pub fn new(clock: Arc<C>) -> Self {
         Self {
-            zones: ExpiringMap::new(Arc::clone(&clock), MAX_ZONES),
+            zones: ExpiringMap::new(Arc::clone(&clock), BOUNDS),
             clock,
         }
     }
@@ -58,7 +62,8 @@ impl<C: Clock> ChainMaterialSink for PushedReferrals<C> {
     fn push(&self, material: ChainMaterial) {
         let now = self.clock.now_utc();
         for referral in material.referrals() {
-            let Some(ds) = in_bailiwick(referral) else {
+            let Some(ds) = in_bailiwick(referral).filter(|ds| ds.octets() <= MAX_MATERIAL_OCTETS)
+            else {
                 continue;
             };
             let lifetime = SignedLifetime::of(ds.records.iter().chain(&ds.signatures), now);

@@ -1,13 +1,14 @@
 //! The validator's chain source (Phase 06, 6d.2 and 6d.3): DS and DNSKEY RRsets asked of the
 //! upstream pool on demand, the DS taken from a recursor's referral when one was pushed.
 //!
-//! Every query goes through the pool with DO=1 and CD=1 (the forwarder always sets both), so
-//! a forwarder and a recursor are asked alike. An answer that comes back without the
+//! A forwarder is asked with DO=1 and CD=1, and a recursor's descent sets DO=1, so either
+//! returns the signed records. An answer that comes back without the
 //! RRSIGs or denial records DNSSEC requires — a forwarder that strips them, an upstream that
 //! ignores DO — is a [`ChainSourceError`], which the validator turns into
 //! `Indeterminate/ChainMaterialUnavailable`. It is never taken for an unsigned zone: that
 //! conflation is the downgrade this split exists to prevent.
 
+use std::collections::HashSet;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,10 +20,12 @@ use styx_dnssec::{
 };
 use styx_proto::{Message, Name, Question, RData, RecordClass, RecordType, ResourceRecord};
 use styx_resolution::{SelectionStrategy, UpstreamPool};
+use tracing::{Instrument, Span};
 
-use crate::dnssec::material_cache::{DsOrigin, MaterialCache, SourcedMaterial};
+use crate::dnssec::material_cache::{DsOrigin, Fetched, MaterialCache, SourcedMaterial};
+use crate::dnssec::material_size::within_limit;
 use crate::dnssec::pushed::PushedReferrals;
-use crate::dnssec::zone_flights::{Fetched, ZoneFlights};
+use crate::dnssec::zone_flights::ZoneFlights;
 
 /// Fetches chain material through the pool, preferring DS RRsets pushed by recursors.
 ///
@@ -30,7 +33,7 @@ use crate::dnssec::zone_flights::{Fetched, ZoneFlights};
 /// a failure included, is kept for the next ones.
 pub struct PoolChainSource<S, U, C> {
     fetcher: Arc<Fetcher<S, U, C>>,
-    flights: ZoneFlights,
+    flights: ZoneFlights<C>,
 }
 
 struct Fetcher<S, U, C> {
@@ -61,6 +64,7 @@ where
         nsec3_cap: Nsec3IterationsCap,
     ) -> Self {
         Self {
+            flights: ZoneFlights::new(Arc::clone(&clock)),
             fetcher: Arc::new(Fetcher {
                 pool,
                 pushed,
@@ -74,7 +78,6 @@ where
                     .collect(),
                 nsec3_cap,
             }),
-            flights: ZoneFlights::default(),
         }
     }
 
@@ -87,8 +90,11 @@ where
     pub fn distrust(&self, zones: &[Name]) -> bool {
         let mut dropped = false;
         for zone in zones {
-            if self.fetcher.cache.distrust(zone) != Some(DsOrigin::Pulled) {
-                dropped |= self.fetcher.pushed.forget(zone);
+            if self.fetcher.cache.distrust(zone) != Some(DsOrigin::Pulled)
+                && self.fetcher.pushed.forget(zone)
+            {
+                tracing::debug!(%zone, "pushed DS dropped: a validation that used it ended Bogus");
+                dropped = true;
             }
         }
         dropped
@@ -108,7 +114,11 @@ where
         let fetcher = Arc::clone(&self.fetcher);
         let wanted = zone.clone();
         self.flights
-            .join_or_lead(zone, || async move { fetcher.fetch_once(&wanted).await })
+            .join_or_lead(zone, || {
+                let span = tracing::debug_span!("chain_fetch", zone = %wanted);
+                span.follows_from(Span::current());
+                async move { fetcher.fetch_once(&wanted).await }.instrument(span)
+            })
             .await
     }
 }
@@ -144,30 +154,33 @@ where
         };
         if self.anchored.contains(zone) {
             let dnskey = self.dnskey(zone).await?;
-            return Ok(sourced(Delegation::Apex { dnskey }, DsOrigin::Pulled));
+            let apex = within_limit(zone, Delegation::Apex { dnskey })?;
+            return Ok(sourced(apex, DsOrigin::Pulled));
         }
         if let Some(delegation) = self.pushed_delegation(zone).await {
             return Ok(sourced(delegation, DsOrigin::Pushed));
         }
-        Ok(sourced(
-            self.pulled_delegation(zone).await?,
-            DsOrigin::Pulled,
-        ))
+        let pulled = within_limit(zone, self.pulled_delegation(zone).await?)?;
+        Ok(sourced(pulled, DsOrigin::Pulled))
     }
 
     /// The secure delegation a pushed DS RRset makes with the zone's DNSKEY RRset.
     ///
     /// A pushed DS is not authenticated yet, and a forged one for an unsigned zone has no
-    /// DNSKEY RRset to go with it: it is dropped, so that the pool's answer decides.
+    /// DNSKEY RRset to go with it, or none that fits beside it: it is dropped, so that the pool's answer decides.
     async fn pushed_delegation(&self, zone: &Name) -> Option<Delegation> {
         let ds = self.pushed.ds_for(zone)?;
-        match self.dnskey(zone).await {
-            Ok(dnskey) => {
+        let delegation = self
+            .dnskey(zone)
+            .await
+            .and_then(|dnskey| within_limit(zone, Delegation::Signed { ds, dnskey }));
+        match delegation {
+            Ok(delegation) => {
                 tracing::debug!(%zone, origin = "pushed", "DS taken from a recursor referral");
-                Some(Delegation::Signed { ds, dnskey })
+                Some(delegation)
             }
             Err(error) => {
-                tracing::debug!(%zone, %error, "pushed DS dropped: no DNSKEY to match it");
+                tracing::debug!(%zone, %error, "pushed DS dropped: no DNSKEY to go with it");
                 self.pushed.forget(zone);
                 None
             }
@@ -230,19 +243,7 @@ where
             .filter(|record| covers_denial(record))
             .cloned()
             .collect();
-        let mut signers: Vec<Name> = Vec::new();
-        for record in &signatures {
-            let RData::Rrsig(signature) = &record.rdata else {
-                continue;
-            };
-            let signer = signature.signer_name();
-            if !zone.is_subdomain_of(signer) {
-                continue;
-            }
-            if !signers.iter().any(|seen| seen.eq_ignore_case(signer)) {
-                signers.push(signer.clone());
-            }
-        }
+        let signers = denial_signers(&signatures, zone);
         if signers.is_empty() || proof_records.is_empty() {
             return Err(stripped(zone, RecordType::NSEC));
         }
@@ -308,6 +309,19 @@ fn signed_rrset(records: &[ResourceRecord], owner: &Name, rtype: RecordType) -> 
             .cloned()
             .collect(),
     )
+}
+
+/// Every distinct signer of `signatures` that is `zone` or above it, the only ones that can
+/// deny a DS there.
+fn denial_signers<'a>(signatures: &'a [ResourceRecord], zone: &Name) -> HashSet<&'a Name> {
+    signatures
+        .iter()
+        .filter_map(|record| match &record.rdata {
+            RData::Rrsig(signature) => Some(signature.signer_name()),
+            _ => None,
+        })
+        .filter(|signer| zone.is_subdomain_of(signer))
+        .collect()
 }
 
 fn covers_denial(record: &ResourceRecord) -> bool {

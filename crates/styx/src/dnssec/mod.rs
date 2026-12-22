@@ -2,14 +2,15 @@
 //! names `styx-dnssec`, `styx-recursion` and `styx-resolution` together.
 //!
 //! The recursor pushes the DS RRsets its referrals carried into [`PushedReferrals`]; the
-//! cache stage hands every upstream answer to [`DnssecValidator`], whose chain source asks
-//! the main pool for whatever was not pushed.
+//! cache stage hands every answer from the main pool to [`DnssecValidator`], whose chain
+//! source asks that pool for whatever was not pushed.
 
 #[cfg(test)]
 mod acceptance_tests;
 mod expiring_map;
 mod lifetime;
 mod material_cache;
+mod material_size;
 mod pull;
 mod pushed;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod test_log;
 mod test_support;
 #[cfg(test)]
 pub mod test_zone;
+mod throttled_warning;
 mod validator;
 mod verdict_warning;
 mod zone_flights;

@@ -1,4 +1,4 @@
-//! What each test's own thread logged at the binary's default level.
+//! What each test's own thread logged: at the binary's default level, and with debug on.
 //!
 //! One subscriber serves the whole test process: a scoped one misses events whose callsite
 //! another test's thread, without a subscriber, reached first.
@@ -6,20 +6,30 @@
 use std::cell::RefCell;
 use std::io::Write;
 use std::sync::OnceLock;
+use std::thread::LocalKey;
+
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{fmt, Layer};
 
 use crate::DEFAULT_LOG_FILTER;
 
 static INSTALLED: OnceLock<()> = OnceLock::new();
 
+type Lines = RefCell<Vec<u8>>;
+
 thread_local! {
-    static LOGGED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static BY_DEFAULT: Lines = const { RefCell::new(Vec::new()) };
+    static AT_DEBUG: Lines = const { RefCell::new(Vec::new()) };
 }
 
-struct ThreadLog;
+struct ThreadLog(&'static LocalKey<Lines>);
 
 impl Write for ThreadLog {
     fn write(&mut self, octets: &[u8]) -> std::io::Result<usize> {
-        LOGGED.with_borrow_mut(|logged| logged.extend_from_slice(octets));
+        self.0
+            .with_borrow_mut(|logged| logged.extend_from_slice(octets));
         Ok(octets.len())
     }
 
@@ -32,14 +42,31 @@ impl Write for ThreadLog {
 /// this before it does.
 pub fn install() {
     INSTALLED.get_or_init(|| {
-        tracing_subscriber::fmt()
-            .with_max_level(DEFAULT_LOG_FILTER)
-            .with_writer(|| ThreadLog)
+        let by_default = fmt::layer()
+            .with_ansi(false)
+            .with_writer(|| ThreadLog(&BY_DEFAULT))
+            .with_filter(DEFAULT_LOG_FILTER);
+        let at_debug = fmt::layer()
+            .with_ansi(false)
+            .with_writer(|| ThreadLog(&AT_DEBUG))
+            .with_filter(LevelFilter::DEBUG);
+        tracing_subscriber::registry()
+            .with(by_default)
+            .with(at_debug)
             .init();
     });
 }
 
-/// What this thread has logged.
+/// What this thread has logged at the binary's default level.
 pub fn logged() -> String {
-    LOGGED.with_borrow(|logged| String::from_utf8_lossy(logged).into_owned())
+    text(&BY_DEFAULT)
+}
+
+/// What this thread has logged at `debug` and above.
+pub fn logged_at_debug() -> String {
+    text(&AT_DEBUG)
+}
+
+fn text(lines: &'static LocalKey<Lines>) -> String {
+    lines.with_borrow(|logged| String::from_utf8_lossy(logged).into_owned())
 }
