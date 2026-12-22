@@ -151,6 +151,9 @@ impl<C: Clock, S: BuildHasher> ShardedAnswerCache<C, S> {
                 RejectReason::ErrorResponse => {
                     tracing::debug!(owner = %rej.owner, rtype = ?rej.rtype, "dropped a record carried by an error reply");
                 }
+                RejectReason::UnstoredProof => {
+                    tracing::debug!(owner = %rej.owner, rtype = ?rej.rtype, "dropped an authority proof, signer not checked");
+                }
                 _ => {}
             }
         }

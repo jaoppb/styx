@@ -117,7 +117,9 @@ where
             .unwrap_or(ctx.received_at);
 
         let upstream_resp = self.pool.resolve(question, deadline).await?;
-        let message = upstream_resp.message;
+        // RFC 4035 §4.6: nothing here validates, so the upstream's AD is not passed on.
+        let mut message = upstream_resp.message;
+        message.header.authentic_data = false;
 
         let source = match upstream_resp.kind {
             styx_core::UpstreamKind::Forwarder => crate::domain::answer::ResolvedSource::Upstream,
@@ -128,7 +130,7 @@ where
             source,
             rcode: message.header.rcode,
             cacheable: true,
-            authentic_data: message.header.authentic_data,
+            authentic_data: false,
         };
 
         Ok(ResolutionResponse::new(message, outcome))
