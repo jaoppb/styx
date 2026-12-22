@@ -12,8 +12,9 @@ use std::process::Output;
 
 use common::{run_to_exit, scratch, text, RunningStyx};
 
-/// A config whose only upstream is `silent`, a socket that never answers: a check that went
-/// through an upstream would wait out the query timeout instead of passing.
+/// A config whose only upstream is `silent`, a socket that never answers. The resolver waits
+/// for it twice as long as `styx health` waits for a reply, so a check that went through an
+/// upstream would time out instead of passing.
 async fn write_config(dir: &Path, silent: SocketAddr) -> PathBuf {
     tokio::fs::create_dir_all(dir).await.unwrap();
     let path = dir.join("styx.toml");
@@ -22,7 +23,8 @@ async fn write_config(dir: &Path, silent: SocketAddr) -> PathBuf {
         format!(
             "listen_addrs = [\"127.0.0.1:0\"]\n\n\
              [upstream]\nstrategy = \"ordered_failover\"\n\n\
-             [[upstream.members]]\nname = \"silent\"\nkind = \"forwarder\"\naddr = \"{silent}\"\n"
+             [[upstream.members]]\nname = \"silent\"\nkind = \"forwarder\"\naddr = \"{silent}\"\n\
+             udp_timeout_ms = 4000\n"
         ),
     )
     .await
@@ -58,8 +60,6 @@ async fn health_passes_against_a_running_resolver_whose_upstream_never_answers()
 
     let output = health(&[&address.to_string()]);
 
-    // A check routed to the silent upstream would get no answer within its own timeout,
-    // which is shorter than the resolver's query timeout.
     assert!(output.status.success(), "{}", text(&output.stderr));
 }
 
