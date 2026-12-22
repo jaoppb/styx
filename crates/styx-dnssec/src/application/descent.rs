@@ -206,7 +206,7 @@ async fn fetch_material<S: ChainSource>(
         ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable)
     })?;
     if !material.zone.eq_ignore_case(zone) {
-        tracing::warn!(
+        tracing::debug!(
             requested = %zone,
             described = %material.zone,
             "chain material describes another name"
