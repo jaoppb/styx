@@ -15,6 +15,8 @@ mod pushed;
 #[cfg(test)]
 mod test_log;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 pub mod test_zone;
 mod validator;
 mod verdict_warning;

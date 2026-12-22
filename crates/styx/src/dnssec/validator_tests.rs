@@ -10,11 +10,13 @@ use styx_dnssec::{FailureMode, ValidationPolicy};
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
-use styx_resolution::{Disposition, ResponseValidator, SecurityStatus, Validation};
+use styx_resolution::{
+    Disposition, Do53Forwarder, OrderedFailover, ResponseValidator, SecurityStatus, Validation,
+};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::{DnssecValidator, UNSETTLED_TTL};
-use crate::dnssec::acceptance_tests::{pool_to, signed_world, Validator, SIGNED};
+use crate::dnssec::test_support::{pool_to, signed_world, SIGNED};
 use crate::dnssec::test_zone::{a_record, clock, name, ZoneKey};
 use crate::dnssec::{test_log, PoolChainSource, PushedReferrals};
 
@@ -26,7 +28,7 @@ struct Fixture {
     clock: Arc<TestClock>,
     upstream: FakeNameServer,
     pushed: Arc<PushedReferrals<TestClock>>,
-    validator: Validator,
+    validator: DnssecValidator<OrderedFailover, Do53Forwarder<TestClock>, TestClock>,
 }
 
 impl Fixture {

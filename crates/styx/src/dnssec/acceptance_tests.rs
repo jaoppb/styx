@@ -5,100 +5,34 @@
 //! A signed answer reaches the client with AD=1; a bogus one (signed by a key `com.` never
 //! published) is SERVFAIL under `HardFail` and served with AD clear under `WarnOnly`; and a
 //! forwarder that strips DNSSEC yields no AD and, under `HardFail`, SERVFAIL — never a reply
-//! that passes for an unsigned zone.
+//! that passes for an unsigned zone. The forwarder sets AD on every reply, so an AD=0 reply is
+//! styx's own verdict.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_core::{SystemSleeper, UpstreamId};
+use styx_core::SystemSleeper;
 use styx_dnssec::{FailureMode, ValidationPolicy};
 use styx_proto::{Header, Message, Opcode, Opt, Question, RecordClass, RecordType, ResponseCode};
 use styx_resolution::{
-    AllowAllFilter, CacheStage, CanaryConfig, CircuitConfig, DiscardObserver, Do53Forwarder,
-    EdnsBufferSize, NoLocalRecords, OrderedFailover, Pipeline, PoolMember, ProbeConfig,
-    ProbePolicy, Server, ServerConfig, ShardedAnswerCache, UpstreamPool, Weight,
+    AllowAllFilter, CacheStage, DiscardObserver, Do53Forwarder, NoLocalRecords, OrderedFailover,
+    Pipeline, Server, ServerConfig, ShardedAnswerCache,
 };
-use styx_testkit::{DnsClient, FakeNameServer, FakeRole, ZoneScript};
+use styx_testkit::{DnsClient, FakeNameServer, FakeRole};
 
-use super::test_zone::{a_record, clock, name, nsec, ZoneKey};
+use super::test_support::{pool_to, signed_world, BOGUS, SIGNED};
+use super::test_zone::{clock, name, ZoneKey};
 use super::{test_log, DnssecValidator, PoolChainSource, PushedReferrals};
 
-pub(super) const SIGNED: &str = "www.com.";
-const BOGUS: &str = "bogus.com.";
-
-pub(super) type Pool = UpstreamPool<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
-pub(super) type Validator = DnssecValidator<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
 type Stage = CacheStage<
     ShardedAnswerCache<TestClock>,
     OrderedFailover,
     Do53Forwarder<TestClock>,
     TestClock,
-    Validator,
+    DnssecValidator<OrderedFailover, Do53Forwarder<TestClock>, TestClock>,
 >;
 type TestServer = Server<NoLocalRecords, AllowAllFilter, DiscardObserver, TestClock, Stage>;
-
-/// What a validating forwarder answers for a signed `com.` under `root`: the chain from the
-/// root down, a signed `www.com.`, and `bogus.com.` signed by a key nobody published.
-pub(super) fn signed_world(root: &ZoneKey, com: &ZoneKey, stripped: bool) -> ZoneScript {
-    let forger = ZoneKey::generate("com.");
-    let www = name(SIGNED);
-    let bogus = name(BOGUS);
-    let not_a_cut = |owner: &str| {
-        com.signed(vec![nsec(
-            &name(owner),
-            &name("zzz.com."),
-            &[RecordType::A, RecordType::RRSIG, RecordType::NSEC],
-        )])
-    };
-    let mut script = ZoneScript::new()
-        .origin("com.", 300)
-        .denial(SIGNED, RecordType::DS, not_a_cut(SIGNED))
-        .denial(BOGUS, RecordType::DS, not_a_cut(BOGUS))
-        .answer(BOGUS, RecordType::A, forger.signed(vec![a_record(&bogus)]));
-    let chain = [
-        (".", RecordType::DNSKEY, root.dnskey_rrset()),
-        ("com.", RecordType::DS, root.signed(vec![com.ds_record()])),
-        ("com.", RecordType::DNSKEY, com.dnskey_rrset()),
-        (SIGNED, RecordType::A, com.signed(vec![a_record(&www)])),
-    ];
-    for (owner, rtype, records) in chain {
-        let records = if stripped {
-            records
-                .into_iter()
-                .filter(|r| r.rtype != RecordType::RRSIG)
-                .collect()
-        } else {
-            records
-        };
-        script = script.answer(owner, rtype, records);
-    }
-    script
-}
-
-pub(super) fn pool_to(upstream: &FakeNameServer, clock: &Arc<TestClock>) -> Arc<Pool> {
-    let id = UpstreamId::new("validating-forwarder");
-    let forwarder = Do53Forwarder::new(
-        id.clone(),
-        upstream.udp_addr(),
-        EdnsBufferSize::default(),
-        Duration::from_millis(500),
-        Duration::from_millis(500),
-        Arc::clone(clock),
-    );
-    let canary = CanaryConfig {
-        qname: name("canary.check."),
-        qtype: RecordType::A,
-        timeout: Duration::from_millis(500),
-    };
-    Arc::new(UpstreamPool::new(
-        vec![PoolMember::new(id, forwarder, Weight::new(1), canary)],
-        OrderedFailover::new(),
-        Arc::clone(clock),
-        CircuitConfig::default(),
-        ProbePolicy::new(ProbeConfig::default()),
-    ))
-}
 
 struct Fixture {
     upstream: FakeNameServer,
@@ -110,10 +44,10 @@ impl Fixture {
         test_log::install();
         let root = ZoneKey::generate(".");
         let com = ZoneKey::generate("com.");
-        let upstream =
-            FakeNameServer::start(FakeRole::Authoritative, signed_world(&root, &com, stripped))
-                .await
-                .unwrap();
+        let script = signed_world(&root, &com, stripped).authentic_data();
+        let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
+            .await
+            .unwrap();
         let clock = Arc::new(clock());
         let pool = pool_to(&upstream, &clock);
         let anchors = root.anchors();

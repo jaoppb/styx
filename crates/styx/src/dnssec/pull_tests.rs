@@ -5,19 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_core::UpstreamId;
 use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap};
 use styx_proto::{Name, RecordType};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
-use styx_resolution::{
-    CanaryConfig, CircuitConfig, Do53Forwarder, EdnsBufferSize, OrderedFailover, PoolMember,
-    ProbeConfig, ProbePolicy, UpstreamPool, Weight,
-};
+use styx_resolution::{Do53Forwarder, OrderedFailover};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::PoolChainSource;
 use crate::dnssec::pushed::PushedReferrals;
+use crate::dnssec::test_support::pool_to;
 use crate::dnssec::test_zone::{self, a_record, name, nsec, ZoneKey};
 
 type Source = PoolChainSource<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
@@ -35,30 +32,9 @@ impl Fixture {
             .await
             .unwrap();
         let clock = Arc::new(test_zone::clock());
-        let id = UpstreamId::new("validating-forwarder");
-        let forwarder = Do53Forwarder::new(
-            id.clone(),
-            upstream.udp_addr(),
-            EdnsBufferSize::default(),
-            Duration::from_millis(500),
-            Duration::from_millis(500),
-            Arc::clone(&clock),
-        );
-        let canary = CanaryConfig {
-            qname: name("canary.check."),
-            qtype: RecordType::A,
-            timeout: Duration::from_millis(500),
-        };
-        let pool = Arc::new(UpstreamPool::new(
-            vec![PoolMember::new(id, forwarder, Weight::new(1), canary)],
-            OrderedFailover::new(),
-            Arc::clone(&clock),
-            CircuitConfig::default(),
-            ProbePolicy::new(ProbeConfig::default()),
-        ));
         let pushed = Arc::new(PushedReferrals::new(Arc::clone(&clock)));
         let source = PoolChainSource::new(
-            pool,
+            pool_to(&upstream, &clock),
             Arc::clone(&pushed),
             Arc::clone(&clock),
             Duration::from_secs(1),
