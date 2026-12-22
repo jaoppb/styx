@@ -126,10 +126,14 @@ flight. The image's healthcheck runs `/styx health` with no argument, exiting 0 
 resolver answers at `127.0.0.1:53`; `styx health [address]` probes another target such as
 `[::1]:53`, so override the healthcheck when `listen_addrs` uses another port or does not
 cover the loopback. If you set `allow_networks` or `deny_networks`, keep `127.0.0.1`
-admitted: styx drops a refused client's query, so the check fails on a working resolver. A
-self-signed `[tls]` certificate is written to `/var/lib/styx/tls`, so before enabling it
-mount a volume there that the container's user (`65532`) owns and that group and others
-cannot write to.
+admitted: styx drops a refused client's query, so the check fails on a working resolver.
+
+DoT and DoH listen on the container's own loopback by default, where no client reaches them.
+When you enable `[tls]`, set `dot_listen_addrs = ["0.0.0.0:853"]` and
+`doh_listen_addrs = ["0.0.0.0:443"]`, and publish both ports on the LAN address too:
+`-p 192.168.1.2:853:853/tcp -p 192.168.1.2:443:443/tcp`. A self-signed `[tls]` certificate
+is written to `/var/lib/styx/tls`, so before enabling it mount a volume there that the
+container's user (`65532`) owns and that group and others cannot write to.
 
 `health` and `pin` are subcommands, so a config file with either name is passed as
 `./health` or `./pin`.
