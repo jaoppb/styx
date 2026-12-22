@@ -29,6 +29,18 @@ ripe.net. A                       NOERROR ad Secure NOERROR
 nic.cz. A                         NOERROR ad Secure NOERROR
 sidn.nl. A                        NOERROR ad Secure NOERROR
 
+# --- Signed aliases: the RRSIG over the CNAME must survive the recursor (observed
+# --- 2026-12-22, as the wildcards below). Each zone of a chain must be Secure. -------------
+ftp.isc.org. A                    NOERROR ad Secure NOERROR
+www.sidn.nl. A                    NOERROR ad Secure NOERROR
+www.iana.org. A                   NOERROR ad Secure NOERROR
+
+# --- Wildcard-expanded answers: Secure only with the NSEC or NSEC3 record that proves no
+# --- closer name exists, which travels in the authority section of a positive answer. ------
+zz9.wilda.nsec.0skar.cz. A        NOERROR ad Secure NOERROR
+zz9.wild.huque.com. A             NOERROR ad Secure NOERROR
+zz9.wilda.0skar.cz. A             NOERROR ad Secure NOERROR
+
 # --- Unsigned names: an insecure delegation proved by the parent, AD clear. ---------------
 google.com. A                     NOERROR - Insecure NOERROR
 github.com. A                     NOERROR - Insecure NOERROR
@@ -81,9 +93,9 @@ d4a14n3.rootcanary.net. SOA       NOERROR ad Secure NOERROR
 d2a15n1.rootcanary.net. SOA       NOERROR ad Secure NOERROR
 d2a15n3.rootcanary.net. SOA       NOERROR ad Secure NOERROR
 d4a15n3.rootcanary.net. SOA       NOERROR ad Secure NOERROR
-# RFC 8624 §3.3 forbids creating SHA-1 DS records (digest 1) while still permitting
-# validation; styx chooses not to validate SHA-1 DS as local policy, so with no usable DS
-# the zone is Insecure for styx. delv and 1.1.1.1 validate these, so unbound is expected to
+# RFC 8624 §3.3 forbids creating SHA-1 DS records (digest 1) but still requires validators
+# to support them; styx departs from that as local policy, so with no usable DS the zone is
+# Insecure for styx. delv and 1.1.1.1 validate these, so unbound is expected to
 # answer AD here: a policy disagreement.
 d1a8n3.rootcanary.net. SOA        NOERROR - Insecure NOERROR
 d1a13n3.rootcanary.net. SOA       NOERROR - Insecure NOERROR
