@@ -126,13 +126,14 @@ where
             ValidationVerdict::Bogus => SecurityStatus::Bogus,
             ValidationVerdict::Indeterminate => SecurityStatus::Indeterminate,
         };
-        let ttl_limit = match status {
-            SecurityStatus::Secure | SecurityStatus::Insecure => None,
-            SecurityStatus::Bogus | SecurityStatus::Indeterminate => {
-                self.warning.record(&outcome, out_of_time);
-                Some(UNSETTLED_TTL)
-            }
-        };
+        let unsettled = matches!(
+            outcome.verdict,
+            ValidationVerdict::Bogus | ValidationVerdict::Indeterminate
+        );
+        if unsettled {
+            self.warning.record(&outcome, out_of_time);
+        }
+        let ttl_limit = unsettled.then_some(UNSETTLED_TTL);
         let disposition = if outcome.refuses_under(self.mode) {
             Disposition::Refuse
         } else {

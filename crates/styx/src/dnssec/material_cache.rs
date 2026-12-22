@@ -22,7 +22,7 @@ use styx_core::Clock;
 use styx_dnssec::{ChainSourceError, Delegation, ZoneCutMaterial};
 use styx_proto::Name;
 
-use crate::dnssec::expiring_map::{ExpiringMap, MapBounds};
+use crate::dnssec::expiring_map::{ExpiringMap, MapBounds, Weighed};
 use crate::dnssec::lifetime::SignedLifetime;
 use crate::dnssec::material_size::records_of;
 
@@ -80,12 +80,24 @@ pub struct SourcedMaterial {
     pub ds_origin: DsOrigin,
 }
 
+impl Weighed for SourcedMaterial {
+    fn octets(&self) -> usize {
+        self.material.octets()
+    }
+}
+
+impl Weighed for Fetched {
+    fn octets(&self) -> usize {
+        self.as_ref().map_or(0, Weighed::octets)
+    }
+}
+
 /// Material per zone, each entry with its own expiry.
 #[derive(Debug)]
 pub struct MaterialCache<C> {
     clock: Arc<C>,
     signed_cuts: ExpiringMap<SourcedMaterial, C>,
-    unsigned_cuts: ExpiringMap<Fetched, C>,
+    unsigned_cuts: ExpiringMap<ZoneCutMaterial, C>,
     dead_ends: ExpiringMap<Fetched, C>,
 }
 
@@ -107,10 +119,10 @@ impl<C: Clock> MaterialCache<C> {
         if let Some(kept) = self.signed_cuts.get(zone) {
             return Some(Ok(kept.material.clone()));
         }
-        self.unsigned_cuts
-            .get(zone)
-            .or_else(|| self.dead_ends.get(zone))
-            .map(|kept| (*kept).clone())
+        if let Some(kept) = self.unsigned_cuts.get(zone) {
+            return Some(Ok((*kept).clone()));
+        }
+        self.dead_ends.get(zone).map(|kept| (*kept).clone())
     }
 
     /// Keeps `found` for as long as its records allow.
@@ -123,8 +135,7 @@ impl<C: Clock> MaterialCache<C> {
                     .insert(&zone, Ok(found.material), NOT_A_CUT_LIFETIME);
             }
             Delegation::Unsigned { .. } => {
-                self.unsigned_cuts
-                    .insert(&zone, Ok(found.material), lifetime);
+                self.unsigned_cuts.insert(&zone, found.material, lifetime);
             }
             Delegation::Apex { .. } | Delegation::Signed { .. } => {
                 self.signed_cuts.insert(&zone, found, lifetime);

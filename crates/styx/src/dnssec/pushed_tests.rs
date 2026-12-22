@@ -8,6 +8,7 @@ use styx_recursion::domain::ports::ChainMaterialSink;
 
 use super::{PushedReferrals, BOUNDS};
 use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
+use crate::dnssec::test_log;
 use crate::dnssec::test_zone::{self, name, ZoneKey};
 
 fn referral(parent: &ZoneKey, child: &ZoneKey) -> SignedReferral {
@@ -80,6 +81,51 @@ fn records_outside_the_parent_and_child_are_dropped() {
     );
 
     assert_eq!(store.ds_for(example.zone()), None);
+}
+
+/// A zone cannot vouch for itself.
+#[test]
+fn a_referral_from_a_zone_to_itself_is_dropped() {
+    let (_, store) = store();
+    let com = ZoneKey::generate("com.");
+
+    push(&store, referral(&com, &com));
+
+    assert_eq!(store.ds_for(com.zone()), None);
+}
+
+/// Without this the DS would be kept unsigned, for the validator to find Bogus. The operator
+/// must be able to see why the pool is asked for a DS the recursor has just received.
+#[test]
+fn a_ds_rrset_without_a_signature_over_it_is_dropped_and_logged() {
+    test_log::install();
+    let (_, store) = store();
+    let com = ZoneKey::generate("com.");
+    let example = ZoneKey::generate("example.com.");
+    let other_type = com.sign(&[test_zone::a_record(example.zone())]);
+    let mut unsigned = referral(&com, &example);
+    unsigned.ds_records = vec![example.ds_record(), other_type];
+
+    push(&store, unsigned);
+
+    assert_eq!(store.ds_for(example.zone()), None);
+    let logged = test_log::logged_at_debug();
+    assert!(logged.contains("pushed DS dropped"), "{logged}");
+    assert!(logged.contains("zone=example.com."), "{logged}");
+}
+
+/// Most referrals are to unsigned zones: an event for each would bury the rejections.
+#[test]
+fn a_referral_without_a_ds_is_not_logged_as_dropped() {
+    test_log::install();
+    let (_, store) = store();
+    let com = ZoneKey::generate("com.");
+    let mut insecure = referral(&com, &ZoneKey::generate("example.com."));
+    insecure.ds_records.clear();
+
+    push(&store, insecure);
+
+    assert!(!test_log::logged_at_debug().contains("pushed DS dropped"));
 }
 
 #[test]

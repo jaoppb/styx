@@ -25,6 +25,7 @@ use tracing::{Instrument, Span};
 use crate::dnssec::material_cache::{DsOrigin, Fetched, MaterialCache, SourcedMaterial};
 use crate::dnssec::material_size::within_limit;
 use crate::dnssec::pushed::PushedReferrals;
+use crate::dnssec::signed_rrset::signed_rrset;
 use crate::dnssec::zone_flights::ZoneFlights;
 
 /// Fetches chain material through the pool, preferring DS RRsets pushed by recursors.
@@ -288,27 +289,6 @@ fn signed_dnskey(zone: &Name, reply: &Message) -> Result<SignedRrset, ChainSourc
         return Err(stripped(zone, RecordType::DNSKEY));
     }
     Ok(dnskey)
-}
-
-/// The records of `rtype` owned by `owner`, and the RRSIGs over them.
-fn signed_rrset(records: &[ResourceRecord], owner: &Name, rtype: RecordType) -> SignedRrset {
-    let owned = || {
-        records
-            .iter()
-            .filter(|record| record.owner.eq_ignore_case(owner))
-    };
-    SignedRrset::new(
-        owned()
-            .filter(|record| record.rtype == rtype)
-            .cloned()
-            .collect(),
-        owned()
-            .filter(|record| {
-                matches!(&record.rdata, RData::Rrsig(signature) if signature.type_covered() == rtype)
-            })
-            .cloned()
-            .collect(),
-    )
 }
 
 /// Every distinct signer of `signatures` that is `zone` or above it, the only ones that can

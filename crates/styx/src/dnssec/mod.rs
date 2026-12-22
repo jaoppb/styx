@@ -15,6 +15,7 @@ mod pull;
 mod pushed;
 #[cfg(test)]
 mod recursor_acceptance_tests;
+mod signed_rrset;
 #[cfg(test)]
 pub mod test_log;
 #[cfg(test)]

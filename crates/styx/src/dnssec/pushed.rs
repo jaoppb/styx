@@ -11,13 +11,14 @@ use std::sync::Arc;
 
 use styx_core::Clock;
 use styx_dnssec::SignedRrset;
-use styx_proto::{Name, RData, RecordType, ResourceRecord};
+use styx_proto::{Name, RData, RecordType};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 
 use crate::dnssec::expiring_map::{ExpiringMap, MapBounds, Weighed};
 use crate::dnssec::lifetime::SignedLifetime;
 use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
+use crate::dnssec::signed_rrset::signed_rrset;
 
 /// How much is kept at once, which a referral stream an attacker steers cannot exceed. A DS
 /// RRset and its signature take about 500 octets.
@@ -62,13 +63,22 @@ impl<C: Clock> ChainMaterialSink for PushedReferrals<C> {
     fn push(&self, material: ChainMaterial) {
         let now = self.clock.now_utc();
         for referral in material.referrals() {
-            let Some(ds) = in_bailiwick(referral).filter(|ds| ds.octets() <= MAX_MATERIAL_OCTETS)
-            else {
+            // A referral to an unsigned zone carries no DS, which is nothing to report.
+            if referral.ds_records.is_empty() {
+                continue;
+            }
+            let zone = &referral.child_zone;
+            let Some(ds) = in_bailiwick(referral) else {
+                tracing::debug!(%zone, "pushed DS dropped: not signed by the referring parent");
                 continue;
             };
+            let octets = ds.octets();
+            if octets > MAX_MATERIAL_OCTETS {
+                tracing::debug!(%zone, octets, "pushed DS dropped: too large");
+                continue;
+            }
             let lifetime = SignedLifetime::of(ds.records.iter().chain(&ds.signatures), now);
-            self.zones
-                .insert(&referral.child_zone, ds, lifetime.shortest());
+            self.zones.insert(zone, ds, lifetime.shortest());
         }
     }
 }
@@ -107,29 +117,15 @@ fn in_bailiwick(referral: &SignedReferral) -> Option<SignedRrset> {
     if !child_zone.is_subdomain_of(parent_zone) || child_zone.eq_ignore_case(parent_zone) {
         return None;
     }
-    let owned = |record: &&ResourceRecord| record.owner.eq_ignore_case(child_zone);
-    let records: Vec<ResourceRecord> = ds_records
-        .iter()
-        .filter(owned)
-        .filter(|record| matches!(record.rdata, RData::Ds(_)))
-        .cloned()
-        .collect();
-    let signatures: Vec<ResourceRecord> = ds_records
-        .iter()
-        .filter(owned)
-        .filter(|record| match &record.rdata {
-            RData::Rrsig(signature) => {
-                signature.type_covered() == RecordType::DS
-                    && signature.signer_name().eq_ignore_case(parent_zone)
-            }
-            _ => false,
-        })
-        .cloned()
-        .collect();
-    if records.is_empty() || signatures.is_empty() {
+    let mut ds = signed_rrset(ds_records, child_zone, RecordType::DS);
+    ds.signatures.retain(|record| {
+        matches!(&record.rdata, RData::Rrsig(signature)
+            if signature.signer_name().eq_ignore_case(parent_zone))
+    });
+    if ds.records.is_empty() || ds.signatures.is_empty() {
         return None;
     }
-    Some(SignedRrset::new(records, signatures))
+    Some(ds)
 }
 
 #[cfg(test)]

@@ -1,11 +1,10 @@
 //! How much memory chain material takes. Whoever runs a signed zone decides how large its DS
 //! and DNSKEY RRsets are, up to 64 KiB a reply, so counting entries does not bound a store.
 
-use styx_dnssec::{ChainSourceError, Delegation, SignedRrset};
+use styx_dnssec::{ChainSourceError, Delegation, SignedRrset, ZoneCutMaterial};
 use styx_proto::{Name, RData, ResourceRecord};
 
 use crate::dnssec::expiring_map::Weighed;
-use crate::dnssec::material_cache::{Fetched, SourcedMaterial};
 
 /// The most one zone's material may take. Three RSA-4096 keys with their signatures take
 /// about 3 KiB, so only a zone built to be large is past it.
@@ -32,16 +31,9 @@ impl Weighed for SignedRrset {
     }
 }
 
-impl Weighed for SourcedMaterial {
+impl Weighed for ZoneCutMaterial {
     fn octets(&self) -> usize {
-        octets_of(records_of(&self.material.delegation))
-    }
-}
-
-impl Weighed for Fetched {
-    fn octets(&self) -> usize {
-        self.as_ref()
-            .map_or(0, |material| octets_of(records_of(&material.delegation)))
+        octets_of(records_of(&self.delegation))
     }
 }
 
