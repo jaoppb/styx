@@ -139,8 +139,8 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
 
 - **Keep the ROADMAP order.** Blocking would wait for the whole storage phase, although
   the ports exist so that filtering does not need to know where policy is stored.
-- **Keep `[filtering]` beside the database after Phase 9.** Every key would need a
-  precedence rule, which the file and database boundary exists to avoid.
+- **Keep the policy keys of `[filtering]` beside the database after Phase 9.** Every key
+  would need a precedence rule, which the file and database boundary exists to avoid.
 - **One-byte masks until groups arrive.** It saves 14 MB per million domains, the budget
   already holds without it, and the terminals would have to widen in Phase 9.
 - **`reqwest`.** It brings 21 packages for a bounded GET, beside a stack that can already

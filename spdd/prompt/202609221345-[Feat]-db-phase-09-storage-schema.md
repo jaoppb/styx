@@ -100,12 +100,12 @@ table. The answer is no, and the price was paid deliberately.
 
 *(Amendment, ADR 0033: a slice of Phase 8 lands before this phase and reads its policy from
 a `[filtering]` section of `styx.toml`. This phase removes the policy keys from that
-section: the lists, the allow and block domains, and the refresh interval, which needs a
-key in the `settings` allowlist. The fetch bounds are infrastructure and stay in the file.
-The change that removes the keys also imports them into the database or ships another
-supported way to set the same policy, because the UI only arrives in Phase 11. An import
-runs once. A policy key still in the file fails loudly or warns, and is never silently
-ignored.)*
+section: the lists, the allow and block domains, and the refresh interval, which becomes
+the `settings` key `adlist_refresh_hours`. The fetch bounds are infrastructure and stay in
+the file. The change that removes the keys also imports them into the database or ships
+another supported way to set the same policy, because the UI only arrives in Phase 11. An
+import runs once. A policy key still in the file fails loudly or warns, and is never
+silently ignored.)*
 
 **The hot path touches no I/O.**
 
@@ -1032,7 +1032,8 @@ One revision at v1. Create, in this order:
 - `local_records(id INTEGER PRIMARY KEY, name TEXT NOT NULL, rtype TEXT NOT NULL CHECK (rtype IN ('A','AAAA','CNAME','PTR')), value TEXT NOT NULL, ttl INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, UNIQUE (name, rtype, value))`.
   **No DNSSEC status column and no signature column** — local answers are always Insecure
   with AD cleared, there is nothing to store, and a column would invite forging one.
-- `settings(key TEXT PRIMARY KEY CHECK (key IN ('privacy_level','blocking_mode', 'blocking_mode_ipv4','blocking_mode_ipv6','admin_password_hash','policy_generation')), value TEXT NOT NULL, updated_at INTEGER NOT NULL)`.
+- `settings(key TEXT PRIMARY KEY CHECK (key IN ('privacy_level','blocking_mode', 'blocking_mode_ipv4','blocking_mode_ipv6','admin_password_hash','policy_generation','adlist_refresh_hours')), value TEXT NOT NULL, updated_at INTEGER NOT NULL)`.
+  *(Amendment, ADR 0033: `adlist_refresh_hours` added.)*
   The `CHECK` allowlist is the boundary made mechanical. Seed `privacy_level` and
   `blocking_mode` with their defaults; **do not seed `admin_password_hash`** — its absence
   is the first-class "no credential yet" state.
