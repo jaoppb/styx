@@ -7,7 +7,8 @@
 //! capped at the time its earliest RRSIG has left (RFC 4035 §5.3.3, a MUST), and an answer
 //! whose signatures expire sooner than the cache's TTL floor is served but not cached, since
 //! the floor would otherwise stretch the entry past them. So no cache entry outlives a
-//! signature it was validated with, and an expired signature is never served with AD.
+//! signature of its own answer. The DS and DNSKEY signatures above it are not in the message
+//! read here, so an entry may outlive one of those until its own TTL ends.
 //!
 //! The same section caps them at the RRSIG's own TTL and Original TTL. No signature covers
 //! the TTL on the wire, so without this cap a sender in the middle could pin a genuine
@@ -34,6 +35,18 @@ pub struct SignatureBound {
 }
 
 impl SignatureBound {
+    /// What `signature`, received with a TTL of `received_ttl`, allows its RRset at `now`.
+    #[must_use]
+    pub fn of(signature: &RrsigRdata, received_ttl: Ttl, now: SystemTime) -> Self {
+        Self {
+            remaining: Ttl::from_secs(seconds_until(
+                signature.signature_expiration(),
+                serial_seconds(now),
+            )),
+            signed_ttl: received_ttl.min(Ttl::from_secs(signature.original_ttl())),
+        }
+    }
+
     /// The longest TTL any record of the answer may have (RFC 4035 §5.3.3).
     #[must_use]
     pub fn ttl_limit(&self) -> Ttl {
@@ -51,25 +64,13 @@ pub fn signature_bound(message: &Message, now: SystemTime) -> Option<SignatureBo
         .iter()
         .chain(&message.authorities)
         .filter_map(|record| match &record.rdata {
-            RData::Rrsig(signature) => Some(SignatureBound {
-                remaining: time_to_expiration(signature, now),
-                signed_ttl: record.ttl.min(Ttl::from_secs(signature.original_ttl())),
-            }),
+            RData::Rrsig(signature) => Some(SignatureBound::of(signature, record.ttl, now)),
             _ => None,
         })
         .reduce(|tightest, bound| SignatureBound {
             remaining: tightest.remaining.min(bound.remaining),
             signed_ttl: tightest.signed_ttl.min(bound.signed_ttl),
         })
-}
-
-/// The time left at `now` before `signature` expires: zero for one already expired.
-#[must_use]
-pub fn time_to_expiration(signature: &RrsigRdata, now: SystemTime) -> Ttl {
-    Ttl::from_secs(seconds_until(
-        signature.signature_expiration(),
-        serial_seconds(now),
-    ))
 }
 
 /// Lowers every answer and authority TTL above `limit` to it.
@@ -212,13 +213,14 @@ mod tests {
     #[test]
     fn the_cap_only_lowers_ttls() {
         let mut message = signed(&[1_700_000_200]);
+        message.authorities.push(rrsig(1_700_000_200));
 
-        cap_ttls(&mut message, Ttl::from_secs(100));
+        for limit in [100, 500] {
+            cap_ttls(&mut message, Ttl::from_secs(limit));
 
-        let ttls: Vec<u32> = message.answers.iter().map(|r| r.ttl.seconds()).collect();
-        assert_eq!(ttls, vec![100, 100]);
-        cap_ttls(&mut message, Ttl::from_secs(500));
-        let ttls: Vec<u32> = message.answers.iter().map(|r| r.ttl.seconds()).collect();
-        assert_eq!(ttls, vec![100, 100]);
+            let records = message.answers.iter().chain(&message.authorities);
+            let ttls: Vec<u32> = records.map(|record| record.ttl.seconds()).collect();
+            assert_eq!(ttls, vec![100, 100, 100]);
+        }
     }
 }
