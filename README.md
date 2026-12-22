@@ -125,8 +125,11 @@ To change anything, mount your own file over the default:
 flight. The image's healthcheck runs `/styx health` with no argument, exiting 0 when a
 resolver answers at `127.0.0.1:53`; `styx health [address]` probes another target such as
 `[::1]:53`, so override the healthcheck when `listen_addrs` uses another port or does not
-cover the loopback. A self-signed `[tls]` certificate is written to `/var/lib/styx/tls`,
-so mount a volume the container's user (`65532`) can write there before enabling it.
+cover the loopback. If you set `allow_networks` or `deny_networks`, keep `127.0.0.1`
+admitted: styx drops a refused client's query, so the check fails on a working resolver. A
+self-signed `[tls]` certificate is written to `/var/lib/styx/tls`, so before enabling it
+mount a volume there that the container's user (`65532`) owns and that group and others
+cannot write to.
 
 `health` and `pin` are subcommands, so a config file with either name is passed as
 `./health` or `./pin`.
@@ -157,6 +160,23 @@ The unit runs styx as a transient unprivileged user that holds only the capabili
 port 53, restarts it on failure, and keeps `/var/lib/styx` as its only persistent writable
 path. Its sandbox hides `/home` and `/root`, so keep certificates and other files the config
 names elsewhere, such as `/etc/styx`.
+
+That user must be able to read those files, and a private key that only root can read stops
+styx at startup. Do not make the key world-readable: leave it `root:root 0600` and let
+systemd hand the service a copy, with a drop-in (`sudo systemctl edit styx`):
+
+```ini
+[Service]
+LoadCredential=privkey.pem:/etc/styx/tls/privkey.pem
+```
+
+Then point `[tls]` at the copy, which only root and the service can read. The certificate is
+public, so `cert_path` can name a world-readable file:
+
+```toml
+cert_path = "/etc/styx/tls/fullchain.pem"
+key_path = "/run/credentials/styx.service/privkey.pem"
+```
 
 ## 🤝 Contributors
 
