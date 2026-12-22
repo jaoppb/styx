@@ -115,6 +115,40 @@ fn an_alias_chain_keeps_each_links_signature_and_proof_once() {
     assert_eq!(response.authorities, authorities);
 }
 
+/// Two servers of one zone may be a serial apart. Their versions of one RRset, put together,
+/// are a set that neither signature covers.
+#[test]
+fn two_replies_versions_of_one_proof_are_not_mixed() {
+    let mut harness = Harness::new("a.example.com.", RecordType::A, cut("example.com.", &[3]));
+    let version = |next: &str, signature: u8| {
+        let mut rrsig = rrsig("example.com.", RecordType::NSEC, "example.com.");
+        rrsig.ttl = Ttl::from_secs(u32::from(signature));
+        [nsec("example.com.", next), rrsig]
+    };
+    let first = version("www.example.com.", 1);
+    let sent = harness.send(addr(3));
+    let mut alias = reply(&sent, ResponseCode::NOERROR, true);
+    let target = RData::Cname(name("b.example.com."));
+    alias.answers.push(record("a.example.com.", target));
+    alias.authorities.extend(first.clone());
+    harness.observe(Observation::Reply(alias));
+    harness.descent.restart_at(cut("example.com.", &[3]));
+    let sent = harness.send(addr(3));
+    let mut denial = reply(&sent, ResponseCode::NXDOMAIN, true);
+    let signed_soa = [
+        soa("example.com."),
+        rrsig("example.com.", RecordType::SOA, "example.com."),
+    ];
+    denial.authorities.extend(signed_soa.clone());
+    denial.authorities.extend(version("mail.example.com.", 2));
+
+    let DescentAction::Answer(response) = harness.observe(Observation::Reply(denial)) else {
+        panic!("expected an answer");
+    };
+
+    assert_eq!(response.authorities, [first, signed_soa].concat());
+}
+
 #[test]
 fn a_ds_answer_taken_from_a_referral_keeps_its_signature() {
     let mut harness = Harness::new("example.com.", RecordType::DS, cut("com.", &[2]));

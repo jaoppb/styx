@@ -18,17 +18,26 @@ pub(crate) fn negative_proof(zone: &Name, message: &Message) -> Vec<ResourceReco
     authorities_of(zone, message, &types)
 }
 
-/// Appends the `records` that `kept` does not hold yet: links of one alias chain served by
-/// the same zone repeat its denial records, and may share a DNAME.
-pub(crate) fn extend_distinct(
-    kept: &mut Vec<ResourceRecord>,
-    records: impl IntoIterator<Item = ResourceRecord>,
-) {
-    for record in records {
-        if !kept.contains(&record) {
-            kept.push(record);
-        }
-    }
+/// Appends the RRsets of `records`, all from one reply, that `kept` does not hold yet.
+///
+/// Links of one alias chain served by the same zone repeat its denial records, and may share
+/// a DNAME. A set is taken from one reply or the other, never from both: two servers of a
+/// zone may be a serial apart, and no signature covers the two versions put together.
+pub(crate) fn extend_rrsets(kept: &mut Vec<ResourceRecord>, records: Vec<ResourceRecord>) {
+    let new: Vec<ResourceRecord> = records
+        .into_iter()
+        .filter(|record| !kept.iter().any(|held| same_rrset(held, record)))
+        .collect();
+    kept.extend(new);
+}
+
+/// Signatures over different types are sets of their own (RFC 4035 section 2.2).
+fn same_rrset(left: &ResourceRecord, right: &ResourceRecord) -> bool {
+    let covered = |record: &ResourceRecord| match &record.rdata {
+        RData::Rrsig(signature) => Some(signature.type_covered()),
+        _ => None,
+    };
+    left.owner == right.owner && left.rtype == right.rtype && covered(left) == covered(right)
 }
 
 /// Whether `record` is a signature over an RRset of type `covered`.
