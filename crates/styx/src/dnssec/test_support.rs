@@ -1,18 +1,21 @@
-//! The fake upstream and the pool the binary's DNSSEC tests share.
+//! The fake upstream, the pool and the validating server the binary's DNSSEC tests share.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_core::{Upstream, UpstreamId};
-use styx_proto::RecordType;
+use styx_core::{SystemSleeper, Upstream, UpstreamId};
+use styx_dnssec::{FailureMode, ValidationPolicy};
+use styx_proto::{Header, Message, Opcode, Opt, Question, RecordClass, RecordType};
 use styx_resolution::{
-    CanaryConfig, CircuitConfig, Do53Forwarder, EdnsBufferSize, OrderedFailover, PoolMember,
-    ProbeConfig, ProbePolicy, UpstreamPool, Weight,
+    AllowAllFilter, CacheStage, CanaryConfig, CircuitConfig, DiscardObserver, Do53Forwarder,
+    EdnsBufferSize, NoLocalRecords, OrderedFailover, Pipeline, PoolMember, ProbeConfig,
+    ProbePolicy, Server, ServerConfig, ShardedAnswerCache, UpstreamPool, Weight,
 };
-use styx_testkit::{FakeNameServer, ZoneScript};
+use styx_testkit::{DnsClient, FakeNameServer, ZoneScript};
 
 use super::test_zone::{a_record, name, nsec, ZoneKey};
+use super::{test_log, DnssecValidator, PoolChainSource, PushedReferrals};
 
 /// A name [`signed_world`] answers Secure.
 pub const SIGNED: &str = "www.com.";
@@ -20,6 +23,21 @@ pub const SIGNED: &str = "www.com.";
 pub const BOGUS: &str = "bogus.com.";
 
 const FORWARDER_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// A server whose cache stage validates what `U` answers.
+pub type TestServer<U> = Server<
+    NoLocalRecords,
+    AllowAllFilter,
+    DiscardObserver,
+    TestClock,
+    CacheStage<
+        ShardedAnswerCache<TestClock>,
+        OrderedFailover,
+        U,
+        TestClock,
+        DnssecValidator<OrderedFailover, U, TestClock>,
+    >,
+>;
 
 /// A pool of one Do53 forwarder.
 pub type ForwarderPool = UpstreamPool<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
@@ -106,4 +124,63 @@ pub fn pool_of<U: Upstream + Clone + 'static>(
         CircuitConfig::default(),
         ProbePolicy::new(ProbeConfig::default()),
     ))
+}
+
+/// A bound server that resolves through `pool` and validates against `root`'s anchor, taking
+/// DS RRsets from `pushed` and other chain material from `pool`.
+pub async fn serve<U: Upstream + Clone + 'static>(
+    pool: Arc<UpstreamPool<OrderedFailover, U, TestClock>>,
+    pushed: Arc<PushedReferrals<TestClock>>,
+    root: &ZoneKey,
+    clock: &Arc<TestClock>,
+    failure_mode: FailureMode,
+) -> TestServer<U> {
+    test_log::install();
+    let anchors = root.anchors();
+    let policy = ValidationPolicy {
+        failure_mode,
+        ..ValidationPolicy::default()
+    };
+    let source = PoolChainSource::new(
+        Arc::clone(&pool),
+        pushed,
+        Arc::clone(clock),
+        Duration::from_secs(1),
+        &anchors,
+        policy.nsec3_max_iterations,
+    );
+    let validator = DnssecValidator::new(Arc::clone(clock), policy, anchors, source);
+    let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(clock)));
+    let stage = CacheStage::new(cache, pool, Arc::clone(clock), Duration::from_secs(2))
+        .with_validator(Arc::new(validator));
+    let pipeline = Pipeline::new(
+        Arc::new(NoLocalRecords::new()),
+        Arc::new(AllowAllFilter::new()),
+        Arc::new(DiscardObserver::new()),
+        Arc::clone(clock),
+    )
+    .with_terminal(Arc::new(stage));
+    Server::bind(
+        ServerConfig::from_toml_str("listen_addrs = [\"127.0.0.1:0\"]").expect("fixture config"),
+        Arc::new(pipeline),
+        Arc::clone(clock),
+        Arc::new(SystemSleeper::new()),
+    )
+    .await
+    .expect("bound server")
+}
+
+/// What `server` replies to a DO=1 client asking for `qname`'s A records.
+pub async fn ask<U: Upstream + Clone + 'static>(server: &TestServer<U>, qname: &str) -> Message {
+    let mut query = Message::new(Header::new_query(0x5150, Opcode::Query, true));
+    query
+        .questions
+        .push(Question::new(name(qname), RecordType::A, RecordClass::In));
+    query.opt = Some(Opt::new(1232, 0, true, Vec::new()));
+    let addresses = server.local_addrs();
+    let server = addresses.first().expect("a UDP listener");
+    DnsClient::new()
+        .query_udp(*server, &query)
+        .await
+        .expect("a reply")
 }

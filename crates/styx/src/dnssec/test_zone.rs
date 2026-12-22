@@ -147,7 +147,17 @@ impl ZoneKey {
     /// The RRSIG this key makes over `rrset`, all of one owner and type.
     pub fn sign(&self, rrset: &[ResourceRecord]) -> ResourceRecord {
         let first = rrset.first().expect("non-empty rrset");
-        let labels = u8::try_from(first.owner.label_count()).expect("label count");
+        self.sign_labels(rrset, first.owner.label_count())
+    }
+
+    /// The RRSIG over the wildcard below `encloser` that `rrset` was expanded from.
+    pub fn sign_expanded(&self, rrset: &[ResourceRecord], encloser: &Name) -> ResourceRecord {
+        self.sign_labels(rrset, encloser.label_count())
+    }
+
+    fn sign_labels(&self, rrset: &[ResourceRecord], labels: usize) -> ResourceRecord {
+        let first = rrset.first().expect("non-empty rrset");
+        let labels = u8::try_from(labels).expect("label count");
         let rrsig = |signature: Vec<u8>| {
             RrsigRdata::new(
                 first.rtype,

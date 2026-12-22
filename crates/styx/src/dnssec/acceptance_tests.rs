@@ -9,39 +9,24 @@
 //! styx's own verdict.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_core::SystemSleeper;
-use styx_dnssec::{FailureMode, ValidationPolicy};
-use styx_proto::{Header, Message, Opcode, Opt, Question, RecordClass, RecordType, ResponseCode};
-use styx_resolution::{
-    AllowAllFilter, CacheStage, DiscardObserver, Do53Forwarder, NoLocalRecords, OrderedFailover,
-    Pipeline, Server, ServerConfig, ShardedAnswerCache,
-};
-use styx_testkit::{DnsClient, FakeNameServer, FakeRole};
+use styx_dnssec::FailureMode;
+use styx_proto::{Message, RecordType, ResponseCode};
+use styx_resolution::Do53Forwarder;
+use styx_testkit::{FakeNameServer, FakeRole};
 
-use super::test_support::{pool_to, signed_world, BOGUS, SIGNED};
-use super::test_zone::{clock, name, ZoneKey};
-use super::{test_log, DnssecValidator, PoolChainSource, PushedReferrals};
-
-type Stage = CacheStage<
-    ShardedAnswerCache<TestClock>,
-    OrderedFailover,
-    Do53Forwarder<TestClock>,
-    TestClock,
-    DnssecValidator<OrderedFailover, Do53Forwarder<TestClock>, TestClock>,
->;
-type TestServer = Server<NoLocalRecords, AllowAllFilter, DiscardObserver, TestClock, Stage>;
+use super::test_support::{ask, pool_to, serve, signed_world, TestServer, BOGUS, SIGNED};
+use super::test_zone::{clock, ZoneKey};
+use super::PushedReferrals;
 
 struct Fixture {
     upstream: FakeNameServer,
-    server: TestServer,
+    server: TestServer<Do53Forwarder<TestClock>>,
 }
 
 impl Fixture {
     async fn boot(mode: FailureMode, stripped: bool) -> Self {
-        test_log::install();
         let root = ZoneKey::generate(".");
         let com = ZoneKey::generate("com.");
         let script = signed_world(&root, &com, stripped).authentic_data();
@@ -49,51 +34,13 @@ impl Fixture {
             .await
             .unwrap();
         let clock = Arc::new(clock());
-        let pool = pool_to(&upstream, &clock);
-        let anchors = root.anchors();
-        let policy = ValidationPolicy {
-            failure_mode: mode,
-            ..ValidationPolicy::default()
-        };
-        let source = PoolChainSource::new(
-            Arc::clone(&pool),
-            Arc::new(PushedReferrals::new(Arc::clone(&clock))),
-            Arc::clone(&clock),
-            Duration::from_secs(1),
-            &anchors,
-            policy.nsec3_max_iterations,
-        );
-        let validator = DnssecValidator::new(Arc::clone(&clock), policy, anchors, source);
-        let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock)));
-        let stage = CacheStage::new(cache, pool, Arc::clone(&clock), Duration::from_secs(2))
-            .with_validator(Arc::new(validator));
-        let pipeline = Pipeline::new(
-            Arc::new(NoLocalRecords::new()),
-            Arc::new(AllowAllFilter::new()),
-            Arc::new(DiscardObserver::new()),
-            Arc::clone(&clock),
-        )
-        .with_terminal(Arc::new(stage));
-        let config = ServerConfig::from_toml_str("listen_addrs = [\"127.0.0.1:0\"]").unwrap();
-        let server = Server::bind(
-            config,
-            Arc::new(pipeline),
-            clock,
-            Arc::new(SystemSleeper::new()),
-        )
-        .await
-        .unwrap();
+        let pushed = Arc::new(PushedReferrals::new(Arc::clone(&clock)));
+        let server = serve(pool_to(&upstream, &clock), pushed, &root, &clock, mode).await;
         Self { upstream, server }
     }
 
     async fn ask(&self, qname: &str) -> Message {
-        let mut query = Message::new(Header::new_query(0x5150, Opcode::Query, true));
-        query
-            .questions
-            .push(Question::new(name(qname), RecordType::A, RecordClass::In));
-        query.opt = Some(Opt::new(1232, 0, true, Vec::new()));
-        let server = *self.server.local_addrs().first().unwrap();
-        DnsClient::new().query_udp(server, &query).await.unwrap()
+        ask(&self.server, qname).await
     }
 
     async fn shutdown(mut self) {

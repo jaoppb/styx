@@ -14,6 +14,8 @@ mod material_size;
 mod pull;
 mod pushed;
 #[cfg(test)]
+mod recursor_acceptance_tests;
+#[cfg(test)]
 mod test_log;
 #[cfg(test)]
 mod test_support;
