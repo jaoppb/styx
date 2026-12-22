@@ -8,17 +8,17 @@ use styx_core::test_util::TestClock;
 use styx_core::Clock;
 use styx_dnssec::{FailureMode, ValidationOutcome, ValidationPolicy, VerdictReason};
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType, ResponseCode};
-use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
-use styx_recursion::domain::ports::ChainMaterialSink;
 use styx_resolution::{
     Disposition, Do53Forwarder, OrderedFailover, ResponseValidator, SecurityStatus, Validation,
 };
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::{DnssecValidator, UNSETTLED_TTL};
-use crate::dnssec::test_support::{pool_with_timeout, signed_world, SIGNED};
+use crate::dnssec::test_support::{
+    pool_with_timeout, push_referral, referral, signed_world, SIGNED,
+};
 use crate::dnssec::test_zone::{a_record, clock, lone_opt_out_nsec3, name, ZoneKey};
-use crate::dnssec::{test_log, PoolChainSource, PushedReferrals};
+use crate::dnssec::{test_log, validator_over, PushedReferrals};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -40,7 +40,7 @@ impl Fixture {
     async fn boot(failure_mode: FailureMode) -> Self {
         let root = ZoneKey::generate(".");
         let com = ZoneKey::generate("com.");
-        let script = signed_world(&root, &com, false);
+        let script = signed_world(&root, &com);
         Self::over(root, com, script, failure_mode).await
     }
 
@@ -63,21 +63,19 @@ impl Fixture {
             .unwrap();
         let clock = Arc::new(clock());
         let pushed = Arc::new(PushedReferrals::new(Arc::clone(&clock)));
-        let anchors = root.anchors();
         let policy = ValidationPolicy {
             failure_mode,
             ..ValidationPolicy::default()
         };
-        let source = PoolChainSource::new(
-            pool_with_timeout(&upstream, &clock, SILENT_TIMEOUT),
-            Arc::clone(&pushed),
-            Arc::clone(&clock),
-            SILENT_TIMEOUT,
-            &anchors,
-            policy.nsec3_max_iterations,
-        );
         Self {
-            validator: DnssecValidator::new(Arc::clone(&clock), policy, anchors, source),
+            validator: validator_over(
+                pool_with_timeout(&upstream, &clock, SILENT_TIMEOUT),
+                Arc::clone(&pushed),
+                &clock,
+                SILENT_TIMEOUT,
+                root.anchors(),
+                policy,
+            ),
             root,
             com,
             clock,
@@ -100,13 +98,7 @@ impl Fixture {
     }
 
     fn push_ds(&self, ds: &ZoneKey) {
-        let mut material = ChainMaterial::default();
-        material.push_referral(SignedReferral {
-            parent_zone: Name::root(),
-            child_zone: self.com.zone().clone(),
-            ds_records: self.root.signed(vec![ds.ds_record()]),
-        });
-        self.pushed.push(material);
+        push_referral(&self.pushed, referral(&self.root, &self.com, ds));
     }
 }
 
@@ -231,7 +223,7 @@ async fn an_nxdomain_in_an_opt_out_span_is_insecure_after_one_ds_query() {
     let root = ZoneKey::generate(".");
     let com = ZoneKey::generate("com.");
     let denial = com.signed(vec![lone_opt_out_nsec3(com.zone())]);
-    let script = signed_world(&root, &com, false).denial("nx.com.", RecordType::DS, denial.clone());
+    let script = signed_world(&root, &com).denial("nx.com.", RecordType::DS, denial.clone());
     let fixture = Fixture::over(root, com, script, FailureMode::HardFail).await;
     let mut response = response_to(&name("a.b.c.nx.com."));
     response.header.rcode = ResponseCode::NXDOMAIN;
@@ -305,7 +297,8 @@ async fn the_default_level_names_no_client_question_and_warns_once_per_interval(
 #[tokio::test]
 async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
     let fixture = Fixture::boot(FailureMode::HardFail).await;
-    let bogus = ValidationOutcome::bogus(VerdictReason::MalformedResponse);
+    let bogus = |reason| ValidationOutcome::bogus(reason);
+    let warning = &fixture.validator.warning;
     let held_back = || {
         let logged = test_log::logged();
         let mut lines = logged.lines();
@@ -313,8 +306,8 @@ async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
         line.map(str::to_owned)
     };
 
-    fixture.validator.warning.record(&bogus, false);
-    fixture.validator.warning.record(&bogus, false);
+    warning.record(&bogus(VerdictReason::MalformedResponse), false);
+    warning.record(&bogus(VerdictReason::MalformedResponse), false);
     assert_eq!(held_back(), None);
     for _ in 0..100 {
         if held_back().is_some() {
@@ -333,7 +326,7 @@ async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
 async fn a_broken_zone_cut_is_named_at_debug() {
     let root = ZoneKey::generate(".");
     let com = ZoneKey::generate("com.");
-    let script = signed_world(&root, &ZoneKey::generate("com."), false);
+    let script = signed_world(&root, &ZoneKey::generate("com."));
     let script = script_with_ds_of(script, &root, &com);
     let fixture = Fixture::over(root, com, script, FailureMode::HardFail).await;
 

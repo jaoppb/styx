@@ -7,16 +7,15 @@ use std::time::Duration;
 use styx_core::test_util::TestClock;
 use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap};
 use styx_proto::{DsRdata, Name, RData, RecordType, ResourceRecord};
-use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
-use styx_recursion::domain::ports::ChainMaterialSink;
+use styx_recursion::domain::chain_material::SignedReferral;
 use styx_resolution::{Do53Forwarder, OrderedFailover};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::PoolChainSource;
-use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
+use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::pushed::PushedReferrals;
 use crate::dnssec::test_log;
-use crate::dnssec::test_support::pool_to;
+use crate::dnssec::test_support::{pool_to, push_referral, referral};
 use crate::dnssec::test_zone::{self, a_record, lone_opt_out_nsec3, name, nsec, ZoneKey};
 
 type Source = PoolChainSource<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
@@ -53,13 +52,7 @@ impl Fixture {
     }
 
     fn push_ds(&self, parent: &ZoneKey, child: &ZoneKey, ds: &ZoneKey) {
-        let mut material = ChainMaterial::default();
-        material.push_referral(SignedReferral {
-            parent_zone: parent.zone().clone(),
-            child_zone: child.zone().clone(),
-            ds_records: parent.signed(vec![ds.ds_record()]),
-        });
-        self.pushed.push(material);
+        push_referral(&self.pushed, referral(parent, child, ds));
     }
 
     fn asked(&self) -> Vec<(String, RecordType)> {
@@ -301,7 +294,7 @@ async fn a_failed_fetch_is_remembered_for_a_few_seconds() {
 #[tokio::test]
 async fn oversized_material_is_unavailable_and_remembered_as_a_failure() {
     let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL_OCTETS);
+    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL.get());
     let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
 
     let first = fixture.source.material_for(com.zone()).await;
@@ -318,7 +311,7 @@ async fn oversized_material_is_unavailable_and_remembered_as_a_failure() {
 /// An oversized apex goes through another branch than a delegation.
 #[tokio::test]
 async fn an_oversized_apex_is_unavailable() {
-    let root = ZoneKey::generate(".").padded(MAX_MATERIAL_OCTETS);
+    let root = ZoneKey::generate(".").padded(MAX_MATERIAL.get());
     let fixture = Fixture::boot(
         delegation_script(&root, &ZoneKey::generate("com.")).truncate_udp(),
         &root,
@@ -336,22 +329,20 @@ async fn an_oversized_apex_is_unavailable() {
 #[tokio::test]
 async fn a_pushed_ds_that_leaves_no_room_for_the_dnskey_gives_way_to_the_pools() {
     let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL_OCTETS.div_euclid(2));
+    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL.get().div_euclid(2));
     let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
-    let mut ds_records = root.signed(vec![com.ds_record()]);
-    let digest = vec![0; MAX_MATERIAL_OCTETS.div_euclid(2)];
+    let mut ds_records = referral(&root, &com, &com).ds_records;
+    let digest = vec![0; MAX_MATERIAL.get().div_euclid(2)];
     for record in &mut ds_records {
         if matches!(record.rdata, RData::Ds(_)) {
             record.rdata = RData::Ds(DsRdata::new(1, 15, 2, digest.clone()));
         }
     }
-    let mut material = ChainMaterial::default();
-    material.push_referral(SignedReferral {
-        parent_zone: Name::root(),
-        child_zone: com.zone().clone(),
+    let oversized = SignedReferral {
         ds_records,
-    });
-    fixture.pushed.push(material);
+        ..referral(&root, &com, &com)
+    };
+    push_referral(&fixture.pushed, oversized);
     assert!(fixture.pushed.ds_for(com.zone()).is_some());
 
     let pulled = fixture.source.material_for(com.zone()).await.unwrap();

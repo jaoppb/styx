@@ -7,6 +7,8 @@ use styx_core::test_util::TestClock;
 use styx_core::{SystemSleeper, Upstream, UpstreamId};
 use styx_dnssec::{FailureMode, ValidationPolicy};
 use styx_proto::{Header, Message, Opcode, Opt, Question, RecordClass, RecordType};
+use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
+use styx_recursion::domain::ports::ChainMaterialSink;
 use styx_resolution::{
     AllowAllFilter, CacheStage, CanaryConfig, CircuitConfig, DiscardObserver, Do53Forwarder,
     EdnsBufferSize, NoLocalRecords, OrderedFailover, Pipeline, PoolMember, ProbeConfig,
@@ -15,7 +17,7 @@ use styx_resolution::{
 use styx_testkit::{DnsClient, FakeNameServer, ZoneScript};
 
 use super::test_zone::{a_record, name, nsec, ZoneKey};
-use super::{test_log, DnssecValidator, PoolChainSource, PushedReferrals};
+use super::{test_log, validator_over, DnssecValidator, PushedReferrals};
 
 /// A name [`signed_world`] answers Secure.
 pub const SIGNED: &str = "www.com.";
@@ -44,7 +46,7 @@ pub type ForwarderPool = UpstreamPool<OrderedFailover, Do53Forwarder<TestClock>,
 
 /// What a validating forwarder answers for a signed `com.` under `root`: the chain from the
 /// root down, a signed `www.com.`, and `bogus.com.` signed by a key nobody published.
-pub fn signed_world(root: &ZoneKey, com: &ZoneKey, stripped: bool) -> ZoneScript {
+pub fn signed_world(root: &ZoneKey, com: &ZoneKey) -> ZoneScript {
     let forger = ZoneKey::generate("com.");
     let www = name(SIGNED);
     let bogus = name(BOGUS);
@@ -67,17 +69,39 @@ pub fn signed_world(root: &ZoneKey, com: &ZoneKey, stripped: bool) -> ZoneScript
         (SIGNED, RecordType::A, com.signed(vec![a_record(&www)])),
     ];
     for (owner, rtype, records) in chain {
-        let records = if stripped {
-            records
-                .into_iter()
-                .filter(|r| r.rtype != RecordType::RRSIG)
-                .collect()
-        } else {
-            records
-        };
         script = script.answer(owner, rtype, records);
     }
     script
+}
+
+/// `script` as a forwarder that strips DNSSEC passes it on: no RRSIG and no denial record in
+/// any section.
+pub fn stripped(mut script: ZoneScript) -> ZoneScript {
+    let sections = script
+        .answers
+        .iter_mut()
+        .map(|answer| &mut answer.records)
+        .chain(script.denials.iter_mut().map(|denial| &mut denial.records));
+    for records in sections {
+        records.retain(|record| !record.rtype.is_dnssec_proof());
+    }
+    script
+}
+
+/// Pushes `referral` as a recursor's descent does.
+pub fn push_referral(pushed: &PushedReferrals<TestClock>, referral: SignedReferral) {
+    let mut material = ChainMaterial::default();
+    material.push_referral(referral);
+    pushed.push(material);
+}
+
+/// The referral to `child` that `parent` signed, carrying the DS of `ds`'s key.
+pub fn referral(parent: &ZoneKey, child: &ZoneKey, ds: &ZoneKey) -> SignedReferral {
+    SignedReferral {
+        parent_zone: parent.zone().clone(),
+        child_zone: child.zone().clone(),
+        ds_records: parent.signed(vec![ds.ds_record()]),
+    }
 }
 
 /// A pool whose one member forwards to `upstream`.
@@ -137,20 +161,18 @@ pub async fn serve<U: Upstream + Clone + 'static>(
     failure_mode: FailureMode,
 ) -> TestServer<U> {
     test_log::install();
-    let anchors = root.anchors();
     let policy = ValidationPolicy {
         failure_mode,
         ..ValidationPolicy::default()
     };
-    let source = PoolChainSource::new(
+    let validator = validator_over(
         Arc::clone(&pool),
         pushed,
-        Arc::clone(clock),
+        clock,
         Duration::from_secs(1),
-        &anchors,
-        policy.nsec3_max_iterations,
+        root.anchors(),
+        policy,
     );
-    let validator = DnssecValidator::new(Arc::clone(clock), policy, anchors, source);
     let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(clock)));
     let stage = CacheStage::new(cache, pool, Arc::clone(clock), Duration::from_secs(2))
         .with_validator(Arc::new(validator));

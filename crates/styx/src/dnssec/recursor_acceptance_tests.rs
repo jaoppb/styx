@@ -197,9 +197,7 @@ async fn an_nxdomain_proved_by_nsec3_carries_ad_and_its_proof() {
     let soa = SoaRdata::new(name("ns.com."), name("hostmaster.com."), 1, 2, 3, 4, 300);
     let mut denial = com.signed(vec![record(apex, RData::Soa(soa))]);
     denial.extend(com.signed(vec![lone_nsec3(apex)]));
-    let script = ZoneScript::new()
-        .rcode("nx.com.", None, ResponseCode::NXDOMAIN)
-        .denial("nx.com.", RecordType::A, denial);
+    let script = ZoneScript::new().name_error("nx.com.", RecordType::A, denial);
     let internet = Internet::boot(&com, script).await;
 
     let reply = internet.ask("nx.com.").await;

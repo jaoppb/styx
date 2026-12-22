@@ -20,10 +20,11 @@ use std::time::Duration;
 
 use styx_core::Clock;
 use styx_dnssec::{ChainSourceError, Delegation, ZoneCutMaterial};
-use styx_proto::Name;
+use styx_proto::{Name, Ttl};
+use styx_resolution::HeapBytes;
 
 use crate::dnssec::expiring_map::{ExpiringMap, MapBounds, Weighed};
-use crate::dnssec::lifetime::SignedLifetime;
+use crate::dnssec::lifetime::{duration, SignedLifetime};
 use crate::dnssec::material_size::records_of;
 
 const MEBIBYTE: usize = 1024 * 1024;
@@ -31,20 +32,20 @@ const MEBIBYTE: usize = 1024 * 1024;
 /// How much is kept of the zones that have a DNSKEY RRset. Few take over 2 KiB.
 const SIGNED_CUTS: MapBounds = MapBounds {
     zones: 4096,
-    octets: 8 * MEBIBYTE,
+    octets: HeapBytes::new(8 * MEBIBYTE),
 };
 
 /// How much is kept of the proofs that a delegation is unsigned.
 const UNSIGNED_CUTS: MapBounds = MapBounds {
     zones: 4096,
-    octets: 4 * MEBIBYTE,
+    octets: HeapBytes::new(4 * MEBIBYTE),
 };
 
 /// How many names that are not a cut, or could not be fetched, are remembered at once. They
 /// carry no records.
 const DEAD_ENDS: MapBounds = MapBounds {
     zones: 1024,
-    octets: 0,
+    octets: HeapBytes::zero(),
 };
 
 /// How long a "not a zone cut" answer is kept. It carries no records of its own to take a
@@ -57,7 +58,7 @@ const NOT_A_CUT_LIFETIME: Duration = Duration::from_secs(60);
 const REJECTED_LIFETIME: Duration = Duration::from_secs(60);
 
 /// How long a failed fetch is remembered (RFC 9520 §3.2: at least 1 s, at most 5 min).
-const FAILURE_LIFETIME: Duration = Duration::from_secs(5);
+pub const FAILURE_TTL: Ttl = Ttl::from_secs(5);
 
 /// What fetching one zone's material ended with.
 pub type Fetched = Result<ZoneCutMaterial, ChainSourceError>;
@@ -81,14 +82,14 @@ pub struct SourcedMaterial {
 }
 
 impl Weighed for SourcedMaterial {
-    fn octets(&self) -> usize {
+    fn octets(&self) -> HeapBytes {
         self.material.octets()
     }
 }
 
 impl Weighed for Fetched {
-    fn octets(&self) -> usize {
-        self.as_ref().map_or(0, Weighed::octets)
+    fn octets(&self) -> HeapBytes {
+        self.as_ref().map_or(HeapBytes::zero(), Weighed::octets)
     }
 }
 
@@ -145,16 +146,17 @@ impl<C: Clock> MaterialCache<C> {
 
     /// Remembers that `zone`'s material could not be fetched.
     pub fn keep_failure(&self, zone: &Name, error: ChainSourceError) {
-        self.dead_ends.insert(zone, Err(error), FAILURE_LIFETIME);
+        self.dead_ends
+            .insert(zone, Err(error), duration(FAILURE_TTL));
     }
 
     /// Trusts `zone`'s material less, after a validation that used it ended Bogus. Any
-    /// `dead_ends` entry (`NotACut`) is shortened to [`FAILURE_LIFETIME`] rather than dropped
+    /// `dead_ends` entry (`NotACut`) is shortened to [`FAILURE_TTL`] rather than dropped
     /// at once so a genuinely bogus leaf is not refetched on every query; cut material built
     /// on a pushed DS is dropped, since the pool may give another DS; anything else lives
     /// [`REJECTED_LIFETIME`] more at most. Returns the origin of a cut that was held.
     pub fn distrust(&self, zone: &Name) -> Option<DsOrigin> {
-        self.dead_ends.shorten(zone, FAILURE_LIFETIME);
+        self.dead_ends.shorten(zone, duration(FAILURE_TTL));
         if self.unsigned_cuts.peek(zone).is_some() {
             self.unsigned_cuts.shorten(zone, REJECTED_LIFETIME);
             return Some(DsOrigin::Pulled);

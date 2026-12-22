@@ -3,26 +3,16 @@ use std::time::Duration;
 
 use styx_core::test_util::TestClock;
 use styx_proto::{DsRdata, Name, RData, Ttl};
-use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
-use styx_recursion::domain::ports::ChainMaterialSink;
+use styx_recursion::domain::chain_material::SignedReferral;
 
 use super::{PushedReferrals, BOUNDS};
-use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
+use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::test_log;
+use crate::dnssec::test_support::{push_referral as push, referral as referral_with_ds};
 use crate::dnssec::test_zone::{self, name, ZoneKey};
 
 fn referral(parent: &ZoneKey, child: &ZoneKey) -> SignedReferral {
-    SignedReferral {
-        parent_zone: parent.zone().clone(),
-        child_zone: child.zone().clone(),
-        ds_records: parent.signed(vec![child.ds_record()]),
-    }
-}
-
-fn push(store: &PushedReferrals<TestClock>, referral: SignedReferral) {
-    let mut material = ChainMaterial::default();
-    material.push_referral(referral);
-    store.push(material);
+    referral_with_ds(parent, child, child)
 }
 
 fn store() -> (Arc<TestClock>, PushedReferrals<TestClock>) {
@@ -178,7 +168,7 @@ fn an_oversized_ds_rrset_is_not_kept() {
     let (_, store) = store();
     let com = ZoneKey::generate("com.");
     let mut oversized = referral(&ZoneKey::generate("."), &com);
-    let digest = vec![0; MAX_MATERIAL_OCTETS];
+    let digest = vec![0; MAX_MATERIAL.get()];
     for record in &mut oversized.ds_records {
         if let RData::Ds(ds) = &record.rdata {
             record.rdata = RData::Ds(DsRdata::new(ds.key_tag(), 15, 2, digest.clone()));

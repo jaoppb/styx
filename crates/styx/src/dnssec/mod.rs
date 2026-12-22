@@ -30,9 +30,9 @@ mod zone_flights;
 use std::sync::Arc;
 use std::time::Duration;
 
-use styx_core::SystemClock;
-use styx_dnssec::{PinnedRootAnchor, TrustAnchorSource, ValidationPolicy};
-use styx_resolution::ConfiguredStrategy;
+use styx_core::{Clock, SystemClock, Upstream};
+use styx_dnssec::{PinnedRootAnchor, TrustAnchorSource, TrustAnchors, ValidationPolicy};
+use styx_resolution::{ConfiguredStrategy, SelectionStrategy, UpstreamPool};
 
 pub use pull::PoolChainSource;
 pub use pushed::{PushedReferrals, ReferralSink};
@@ -56,6 +56,24 @@ pub fn production_validator(
     let anchors = PinnedRootAnchor::new().anchors();
     let policy = ValidationPolicy::default();
     tracing::info!(failure_mode = ?policy.failure_mode, "DNSSEC validation enabled");
+    validator_over(pool, pushed, clock, query_timeout, anchors, policy)
+}
+
+/// The validator that judges under `policy` against `anchors`, with chain material from
+/// `pushed` first and then from `pool`, each query to which gets `query_timeout`.
+pub fn validator_over<S, U, C>(
+    pool: Arc<UpstreamPool<S, U, C>>,
+    pushed: Arc<PushedReferrals<C>>,
+    clock: &Arc<C>,
+    query_timeout: Duration,
+    anchors: TrustAnchors,
+    policy: ValidationPolicy,
+) -> DnssecValidator<S, U, C>
+where
+    S: SelectionStrategy + 'static,
+    U: Upstream + Clone + 'static,
+    C: Clock,
+{
     let source = PoolChainSource::new(
         pool,
         pushed,

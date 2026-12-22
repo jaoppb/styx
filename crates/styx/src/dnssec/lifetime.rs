@@ -48,7 +48,8 @@ impl SignedLifetime {
     }
 }
 
-fn duration(ttl: Ttl) -> Duration {
+/// `ttl` as a [`Duration`].
+pub fn duration(ttl: Ttl) -> Duration {
     Duration::from_secs(u64::from(ttl.seconds()))
 }
 
@@ -101,6 +102,22 @@ mod tests {
         assert_eq!(lifetime(u32::MAX, 300, 400), Duration::from_secs(300));
         assert_eq!(lifetime(u32::MAX, 900, 400), Duration::from_secs(400));
         assert_eq!(lifetime(300, 300, -1), Duration::ZERO);
+    }
+
+    /// Around a key rollover an RRset carries RRSIGs that expire apart. Kept past the first
+    /// expiration, it would still be vouched for by a signature that no longer holds.
+    #[test]
+    fn material_lives_no_longer_than_the_signature_that_expires_first() {
+        for (signed_for, other, shortest) in [(100, 200, 100), (200, 100, 100), (200, -1, 0)] {
+            let [_, first] = signed(900, 900, signed_for);
+            let [_, second] = signed(900, 900, other);
+
+            let lifetime = SignedLifetime::of(&[first, second], now());
+
+            let shortest = Duration::from_secs(shortest);
+            assert_eq!(lifetime.signatures, shortest, "{signed_for} and {other}");
+            assert_eq!(lifetime.shortest(), shortest, "{signed_for} and {other}");
+        }
     }
 
     #[test]

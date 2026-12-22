@@ -1,6 +1,6 @@
 //! The resolution path's [`ResponseValidator`] port, implemented over `styx-dnssec`.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use styx_core::{Clock, Upstream};
@@ -13,6 +13,7 @@ use styx_resolution::{
     Disposition, ResponseValidator, SecurityStatus, SelectionStrategy, Validation,
 };
 
+use crate::dnssec::material_cache::FAILURE_TTL;
 use crate::dnssec::pull::PoolChainSource;
 use crate::dnssec::verdict_warning::VerdictWarning;
 
@@ -20,7 +21,7 @@ use crate::dnssec::verdict_warning::VerdictWarning;
 /// failed chain fetch is remembered. Caching it for its whole TTL would keep AD off a name
 /// that is Secure again; not caching it would send every query upstream when the upstream
 /// strips DNSSEC and no answer can be settled.
-const UNSETTLED_TTL: Ttl = Ttl::from_secs(5);
+const UNSETTLED_TTL: Ttl = FAILURE_TTL;
 
 /// Validates every answer from the main pool with `styx-dnssec`'s [`Validator`], fed by the pool.
 pub struct DnssecValidator<S, U, C: Clock> {
@@ -161,21 +162,19 @@ impl<'a, T> ConsultedZones<'a, T> {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<Name>> {
-        match self.zones.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
     fn into_zones(self) -> Vec<Name> {
-        std::mem::take(&mut *self.lock())
+        self.zones
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl<T: ChainSource> ChainSource for ConsultedZones<'_, T> {
     async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
-        self.lock().push(zone.clone());
+        self.zones
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(zone.clone());
         self.source.material_for(zone).await
     }
 }

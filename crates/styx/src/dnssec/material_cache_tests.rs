@@ -6,7 +6,7 @@ use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset, ZoneCu
 use styx_proto::{Name, RData, RecordType, ResourceRecord, RrsigRdata, Ttl};
 
 use super::{DsOrigin, MaterialCache, SourcedMaterial, DEAD_ENDS, SIGNED_CUTS, UNSIGNED_CUTS};
-use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
+use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::test_zone::{clock, name, nsec, record, ZoneKey, EXPIRATION, INCEPTION};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -26,12 +26,7 @@ fn pulled(zone: &Name, delegation: Delegation) -> SourcedMaterial {
 /// The apex material of a fresh `com.`, every record with TTL `ttl`.
 fn apex(ttl: u32) -> SourcedMaterial {
     let com = ZoneKey::generate("com.");
-    let mut records: Vec<ResourceRecord> = com.dnskey_rrset();
-    for record in &mut records {
-        record.ttl = Ttl::from_secs(ttl);
-    }
-    let signatures = records.split_off(1);
-    let dnskey = SignedRrset::new(records, signatures);
+    let dnskey = with_ttl(com.dnskey_rrset(), ttl);
     pulled(com.zone(), Delegation::Apex { dnskey })
 }
 
@@ -142,12 +137,12 @@ fn unsigned_delegations_never_push_out_a_signed_cut() {
 #[test]
 fn large_material_is_evicted_long_before_the_zones_run_out() {
     let (_, cache) = cache();
-    let padding = MAX_MATERIAL_OCTETS.div_euclid(2);
+    let padding = MAX_MATERIAL.get().div_euclid(2);
     let key = ZoneKey::generate("com.").padded(padding);
     let mut records = key.dnskey_rrset();
     let signatures = records.split_off(1);
     let dnskey = SignedRrset::new(records, signatures);
-    let fitting = SIGNED_CUTS.octets.div_euclid(padding);
+    let fitting = SIGNED_CUTS.octets.get().div_euclid(padding);
     assert!(fitting < SIGNED_CUTS.zones);
 
     for index in 0..=fitting {
@@ -164,12 +159,12 @@ fn large_material_is_evicted_long_before_the_zones_run_out() {
 #[test]
 fn large_unsigned_proofs_are_evicted_long_before_the_zones_run_out() {
     let (_, cache) = cache();
-    let padding = MAX_MATERIAL_OCTETS.div_euclid(2);
+    let padding = MAX_MATERIAL.get().div_euclid(2);
     let mut delegation = unsigned_delegation(300).material.delegation;
     if let Delegation::Unsigned { signatures, .. } = &mut delegation {
         signatures.push(padded_signature(padding));
     }
-    let fitting = UNSIGNED_CUTS.octets.div_euclid(padding);
+    let fitting = UNSIGNED_CUTS.octets.get().div_euclid(padding);
     assert!(fitting < UNSIGNED_CUTS.zones);
 
     for index in 0..=fitting {

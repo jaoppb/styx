@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use styx_core::Clock;
 use styx_proto::Name;
+use styx_resolution::HeapBytes;
 
 /// What a value takes beyond its map entry.
 pub trait Weighed {
     /// An estimate of the octets the value holds on the heap.
-    fn octets(&self) -> usize;
+    fn octets(&self) -> HeapBytes;
 }
 
 /// How much an [`ExpiringMap`] holds: both bounds apply.
@@ -24,7 +25,7 @@ pub struct MapBounds {
     /// The most zones held at once.
     pub zones: usize,
     /// The most octets their values take together, as [`Weighed`] counts them.
-    pub octets: usize,
+    pub octets: HeapBytes,
 }
 
 /// Values keyed by zone, within [`MapBounds`], each until its own expiry.
@@ -41,13 +42,13 @@ struct Entries<V> {
     /// Zones by the use that touched them last, so the first one is evicted.
     by_use: BTreeMap<u64, Name>,
     uses: u64,
-    octets: usize,
+    octets: HeapBytes,
 }
 
 #[derive(Debug)]
 struct Entry<V> {
     value: Arc<V>,
-    octets: usize,
+    octets: HeapBytes,
     expires_at: Instant,
     last_use: u64,
 }
@@ -63,7 +64,7 @@ impl<V: Weighed, C: Clock> ExpiringMap<V, C> {
                 by_zone: HashMap::new(),
                 by_use: BTreeMap::new(),
                 uses: 0,
-                octets: 0,
+                octets: HeapBytes::zero(),
             }),
         }
     }
@@ -151,11 +152,11 @@ impl<V> Entries<V> {
     }
 
     /// Whether one more value of `octets` stays within `bounds`.
-    fn fits(&self, octets: usize, bounds: MapBounds) -> bool {
+    fn fits(&self, octets: HeapBytes, bounds: MapBounds) -> bool {
         self.by_zone.len() < bounds.zones && self.octets.saturating_add(octets) <= bounds.octets
     }
 
-    fn add(&mut self, zone: &Name, value: Arc<V>, octets: usize, expires_at: Instant) {
+    fn add(&mut self, zone: &Name, value: Arc<V>, octets: HeapBytes, expires_at: Instant) {
         self.octets = self.octets.saturating_add(octets);
         let last_use = self.next_use();
         self.by_use.insert(last_use, zone.clone());
@@ -201,15 +202,15 @@ mod tests {
 
     /// A test value weighs as many octets as it says.
     impl Weighed for u8 {
-        fn octets(&self) -> usize {
-            usize::from(*self)
+        fn octets(&self) -> HeapBytes {
+            HeapBytes::new(usize::from(*self))
         }
     }
 
     fn map_of(zones: usize) -> (Arc<TestClock>, ExpiringMap<u8, TestClock>) {
         map_within(MapBounds {
             zones,
-            octets: usize::MAX,
+            octets: HeapBytes::new(usize::MAX),
         })
     }
 
@@ -253,7 +254,7 @@ mod tests {
     fn a_map_out_of_octets_evicts_the_zones_used_least_recently_until_the_value_fits() {
         let (_, map) = map_within(MapBounds {
             zones: 9,
-            octets: 100,
+            octets: HeapBytes::new(100),
         });
         map.insert(&name("com."), 40, MINUTE);
         map.insert(&name("a.com."), 30, MINUTE);
@@ -273,7 +274,7 @@ mod tests {
     fn a_value_that_leaves_gives_its_octets_back() {
         let (clock, map) = map_within(MapBounds {
             zones: 9,
-            octets: 100,
+            octets: HeapBytes::new(100),
         });
         map.insert(&name("com."), 90, MINUTE);
         map.insert(&name("com."), 90, MINUTE);
@@ -293,7 +294,7 @@ mod tests {
     fn a_value_larger_than_the_map_evicts_nothing_else() {
         let (_, map) = map_within(MapBounds {
             zones: 9,
-            octets: 100,
+            octets: HeapBytes::new(100),
         });
         map.insert(&name("com."), 90, MINUTE);
 
@@ -315,6 +316,18 @@ mod tests {
         assert_eq!(get_u8(&map, "com."), None);
         assert_eq!(get_u8(&map, "a.com."), Some(2));
         assert_eq!(get_u8(&map, "b.com."), Some(3));
+    }
+
+    #[test]
+    fn peeking_finds_nothing_once_the_entry_has_expired() {
+        let (clock, map) = map_of(2);
+        map.insert(&name("com."), 1, MINUTE);
+        let peek = || map.peek(&name("com.")).as_deref().copied();
+
+        clock.advance(Duration::from_secs(59));
+        assert_eq!(peek(), Some(1));
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(peek(), None);
     }
 
     #[test]

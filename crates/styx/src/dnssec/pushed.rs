@@ -14,17 +14,18 @@ use styx_dnssec::SignedRrset;
 use styx_proto::{Name, RData, RecordType};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
+use styx_resolution::HeapBytes;
 
 use crate::dnssec::expiring_map::{ExpiringMap, MapBounds, Weighed};
 use crate::dnssec::lifetime::SignedLifetime;
-use crate::dnssec::material_size::MAX_MATERIAL_OCTETS;
+use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::signed_rrset::signed_rrset;
 
 /// How much is kept at once, which a referral stream an attacker steers cannot exceed. A DS
 /// RRset and its signature take about 500 octets.
 const BOUNDS: MapBounds = MapBounds {
     zones: 4096,
-    octets: 2 * 1024 * 1024,
+    octets: HeapBytes::new(2 * 1024 * 1024),
 };
 
 /// DS RRsets pushed by recursor descents, keyed by the delegated zone.
@@ -73,8 +74,8 @@ impl<C: Clock> ChainMaterialSink for PushedReferrals<C> {
                 continue;
             };
             let octets = ds.octets();
-            if octets > MAX_MATERIAL_OCTETS {
-                tracing::debug!(%zone, octets, "pushed DS dropped: too large");
+            if octets > MAX_MATERIAL {
+                tracing::debug!(%zone, %octets, "pushed DS dropped: too large");
                 continue;
             }
             let lifetime = SignedLifetime::of(ds.records.iter().chain(&ds.signatures), now);

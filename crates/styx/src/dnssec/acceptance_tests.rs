@@ -14,11 +14,11 @@ use styx_core::test_util::TestClock;
 use styx_dnssec::FailureMode;
 use styx_proto::{Message, RecordType, ResponseCode};
 use styx_resolution::Do53Forwarder;
-use styx_testkit::{FakeNameServer, FakeRole};
+use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
-use super::test_support::{ask, pool_to, serve, signed_world, TestServer, BOGUS, SIGNED};
+use super::test_support::{ask, pool_to, serve, signed_world, stripped, TestServer, BOGUS, SIGNED};
 use super::test_zone::{clock, ZoneKey};
-use super::PushedReferrals;
+use super::{test_log, PushedReferrals};
 
 struct Fixture {
     upstream: FakeNameServer,
@@ -26,10 +26,11 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn boot(mode: FailureMode, stripped: bool) -> Self {
+    /// Behind a forwarder that passes the signed world on as `forward` leaves it.
+    async fn boot(mode: FailureMode, forward: impl Fn(ZoneScript) -> ZoneScript) -> Self {
         let root = ZoneKey::generate(".");
         let com = ZoneKey::generate("com.");
-        let script = signed_world(&root, &com, stripped).authentic_data();
+        let script = forward(signed_world(&root, &com)).authentic_data();
         let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
             .await
             .unwrap();
@@ -51,7 +52,7 @@ impl Fixture {
 
 #[tokio::test]
 async fn a_signed_answer_reaches_the_client_with_ad_set() {
-    let fixture = Fixture::boot(FailureMode::HardFail, false).await;
+    let fixture = Fixture::boot(FailureMode::HardFail, std::convert::identity).await;
 
     let reply = fixture.ask(SIGNED).await;
 
@@ -66,7 +67,7 @@ async fn a_signed_answer_reaches_the_client_with_ad_set() {
 
 #[tokio::test]
 async fn a_bogus_answer_is_servfail_under_hard_fail() {
-    let fixture = Fixture::boot(FailureMode::HardFail, false).await;
+    let fixture = Fixture::boot(FailureMode::HardFail, std::convert::identity).await;
 
     let reply = fixture.ask(BOGUS).await;
 
@@ -78,7 +79,7 @@ async fn a_bogus_answer_is_servfail_under_hard_fail() {
 
 #[tokio::test]
 async fn a_bogus_answer_is_served_with_ad_clear_under_warn_only() {
-    let fixture = Fixture::boot(FailureMode::WarnOnly, false).await;
+    let fixture = Fixture::boot(FailureMode::WarnOnly, std::convert::identity).await;
 
     let reply = fixture.ask(BOGUS).await;
 
@@ -95,11 +96,14 @@ async fn a_bogus_answer_is_served_with_ad_clear_under_warn_only() {
 /// HardFail refuses; were it taken for an unsigned zone the answer would pass as Insecure.
 #[tokio::test]
 async fn a_dnssec_stripping_forwarder_never_passes_for_an_unsigned_zone() {
-    let fixture = Fixture::boot(FailureMode::HardFail, true).await;
+    let fixture = Fixture::boot(FailureMode::HardFail, stripped).await;
 
     let reply = fixture.ask(SIGNED).await;
 
     assert_eq!(reply.header.rcode, ResponseCode::SERVFAIL);
     assert!(!reply.header.authentic_data);
+    let logged = test_log::logged_at_debug();
+    let verdict = "verdict=Indeterminate reason=ChainMaterialUnavailable out_of_time=false";
+    assert!(logged.contains(verdict), "{logged}");
     fixture.shutdown().await;
 }
