@@ -85,6 +85,13 @@ fn the_unit_runs_styx_with_the_installed_config() {
 }
 
 #[test]
+fn the_image_and_the_unit_run_styx_unprivileged() {
+    assert!(has_instruction("USER 65532:65532"));
+    assert!(has_directive("DynamicUser=yes"));
+    assert!(has_directive("AmbientCapabilities=CAP_NET_BIND_SERVICE"));
+}
+
+#[test]
 fn the_image_and_the_unit_stop_with_the_signal_styx_drains_on() {
     assert!(has_instruction("STOPSIGNAL SIGINT"));
     assert!(has_directive("KillSignal=SIGINT"));
