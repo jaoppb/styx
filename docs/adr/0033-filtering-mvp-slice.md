@@ -29,11 +29,21 @@ behind it, and already clears AD. The slice and #133 may merge in either order.
 a replacement for the database and never beside it.** `RuleStore` and `IngestJournal` stay
 ports in `styx-filtering`. The binary implements them in memory from a `[filtering]`
 section holding the lists, the extra allow and block domains, the fetch bounds and the
-refresh interval of #101. The change that brings the storage adapters removes the policy
-keys from the file. The two stores therefore never hold the same key, which is the rule
-the Phase 9 canvas protects. Whether that change imports the old keys once is for #11
-(Phase 9 storage) to decide; at minimum, Phase 9 must fail loudly or warn on legacy
-policy keys and never silently ignore them.
+refresh interval of #101. The two kinds of key part ways in Phase 9:
+
+- **Policy, leaves the file**: the lists, the allow domains, the block domains and the
+  refresh interval.
+- **Infrastructure, stays in the file**: the fetch bounds, in bytes and in time. They
+  protect the memory and time of the process, as the bounds in `[tls]` do.
+
+The change that brings the storage adapters removes the policy keys from the file. The two
+stores therefore never hold the same key, which is the rule the Phase 9 canvas protects.
+The UI that edits the database only arrives in Phase 11, so that same change must also
+either import the old keys into the database or ship another supported way to set the same
+policy; which one is for #11 (Phase 9 storage) to decide. An operator who blocks with the
+slice can then keep blocking after the upgrade. An import runs once: afterwards the
+database alone holds the policy. In both cases, Phase 9 must fail loudly or warn on policy
+keys still in the file and never silently ignore them.
 
 **3. Is every client in one implicit group until Phase 9? Yes.** The adapter passes a mask
 with one bit set. The terminals keep the full `u64` allow and block pair from the first
@@ -100,8 +110,8 @@ Blocky has the same concern: its `bootstrapDns` resolves list hosts as well as u
   `filter` stage runs before `cache` and clears `AD`.
 - Once accepted, `ROADMAP.md` and the Phase 8 and Phase 9 canvases must cite ADR 0033 for
   this out-of-order exception.
-- Changing a list, an allow or a block needs a restart until Phases 9 and 11 make it
-  editable.
+- Changing a list, an allow or a block needs a restart until Phase 9. If #11 chooses the
+  import alone, policy then stays as imported until the UI of Phase 11 can edit it.
 - The last good copy lives in memory. It survives a failed refresh and not a restart: a
   boot with no network starts with an empty matcher and blocks nothing until a fetch
   succeeds, and the first ingest after each boot skips the collapse check. The HTML check
