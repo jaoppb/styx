@@ -125,15 +125,25 @@ To change anything, mount your own file over the default:
 flight. The image's healthcheck runs `/styx health` with no argument, exiting 0 when a
 resolver answers at `127.0.0.1:53`; `styx health [address]` probes another target such as
 `[::1]:53`, so override the healthcheck when `listen_addrs` uses another port or does not
-cover the loopback. If you set `allow_networks` or `deny_networks`, keep `127.0.0.1`
-admitted: styx drops a refused client's query, so the check fails on a working resolver.
+cover the loopback. The image has no shell, which `docker run --health-cmd` needs, so
+override it in a form that runs the binary itself, as in Compose:
+
+```yaml
+healthcheck:
+  test: ["CMD", "/styx", "health", "[::1]:53"]
+```
+
+If you set `allow_networks` or `deny_networks`, keep `127.0.0.1` admitted: styx drops a
+refused client's query, so the check fails on a working resolver.
 
 DoT and DoH listen on the container's own loopback by default, where no client reaches them.
 When you enable `[tls]`, set `dot_listen_addrs = ["0.0.0.0:853"]` and
 `doh_listen_addrs = ["0.0.0.0:443"]`, and publish both ports on the LAN address too:
 `-p 192.168.1.2:853:853/tcp -p 192.168.1.2:443:443/tcp`. A self-signed `[tls]` certificate
 is written to `/var/lib/styx/tls`, so before enabling it mount a volume there that the
-container's user (`65532`) owns and that group and others cannot write to.
+container's user (`65532`) owns and that group and others cannot write to. A private key you
+mount for `key_path` must be readable by that user too, or styx stops at startup: mount a
+copy that `65532` owns, with mode `0600`.
 
 `health` and `pin` are subcommands, so a config file with either name is passed as
 `./health` or `./pin`.
@@ -180,6 +190,12 @@ public, so `cert_path` can name a world-readable file:
 ```toml
 cert_path = "/etc/styx/tls/fullchain.pem"
 key_path = "/run/credentials/styx.service/privkey.pem"
+```
+
+Restart the service so that both changes take effect:
+
+```sh
+sudo systemctl restart styx
 ```
 
 ## 🤝 Contributors
