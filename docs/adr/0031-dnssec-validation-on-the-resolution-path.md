@@ -172,11 +172,11 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
 - A recursor's answer has to carry what the validator reads. It keeps the RRSIGs of every
   alias it followed, and the NSEC and NSEC3 records that show no closer name exists when
   an address or an alias was expanded from a wildcard. It keeps one version of each RRset
-  with its signatures, told apart by owner and type. The NSEC a parent holds at a
-  delegation and the one its child holds at the apex share both, so an alias chain that
-  needs the two keeps only the first, and a correctly signed answer ends Bogus. That fails
-  closed and takes an unusual zone: a wildcard alias in the parent whose target does not
-  exist in the child.
+  with its signatures, told apart by owner and type: the first, unless only a later reply
+  signs it. The NSEC a parent holds at a delegation and the one its child holds at the apex
+  share both, so an alias chain that needs the two keeps only the first signed one, and a
+  correctly signed answer ends Bogus. That fails closed and takes an unusual zone: a
+  wildcard alias in the parent whose target does not exist in the child.
 - A validated cache miss costs extra round trips to the pool for the DS and DNSKEY RRsets
   not already held, one zone cut at a time. A zone with no DS costs a DNSKEY query whose
   reply is not used.
