@@ -1,7 +1,8 @@
 //! What the tests that run the `styx` binary share.
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,63 @@ pub fn run_to_exit(args: &[String]) -> Output {
         std::thread::sleep(Duration::from_millis(20));
     }
     child.wait_with_output().unwrap()
+}
+
+/// A running `styx`, killed when dropped.
+pub struct RunningStyx {
+    child: Child,
+    log: String,
+}
+
+impl RunningStyx {
+    /// Starts `styx` with `config` and blocks the calling thread until its log contains
+    /// `marker`.
+    pub fn start_until_logged(config: &Path, marker: &str) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_styx"))
+            .arg(config)
+            .env("RUST_LOG", "info")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut running = Self {
+            child,
+            log: String::new(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                // Keep draining once nobody listens, so styx never blocks on a full pipe.
+                let _ = tx.send(line);
+            }
+        });
+        let started = Instant::now();
+        while !running.log.contains(marker) {
+            let remaining = RUN_BUDGET.saturating_sub(started.elapsed());
+            let Ok(line) = rx.recv_timeout(remaining) else {
+                panic!(
+                    "styx exited or ran for {RUN_BUDGET:?} without logging {marker:?}:\n{}",
+                    running.log
+                );
+            };
+            running.log.push_str(&line);
+            running.log.push('\n');
+        }
+        running
+    }
+
+    /// What `styx` logged up to and including the line it was awaited for.
+    pub fn log(&self) -> &str {
+        &self.log
+    }
+}
+
+impl Drop for RunningStyx {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 pub fn text(bytes: &[u8]) -> String {

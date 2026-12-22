@@ -8,10 +8,10 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Output;
 use std::time::SystemTime;
 
-use common::{run_to_exit, scratch, text, RUN_BUDGET};
+use common::{run_to_exit, scratch, text, RunningStyx};
 use styx_resolution::domain::tls::SelfSignedStore;
 use styx_resolution::infrastructure::cert_fs::{
     SelfSignedGenerator, SELF_SIGNED_CERT_FILE, SELF_SIGNED_KEY_FILE,
@@ -129,43 +129,12 @@ async fn a_configured_certificate_that_cannot_load_stops_startup_naming_the_file
     );
 }
 
-fn read_until_active(stdout: std::process::ChildStdout) -> Vec<String> {
-    use std::io::{BufRead, BufReader};
-
-    let mut lines = Vec::new();
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        let active = line.contains("DNS-over-TLS listener active");
-        lines.push(line);
-        if active {
-            break;
-        }
-    }
-    lines
-}
-
 async fn boot_until_active(config: &Path) -> String {
     let config = config.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_styx"))
-            .arg(&config)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            let _ = tx.send(read_until_active(stdout));
-        });
-        let lines = rx.recv_timeout(RUN_BUDGET).unwrap_or_else(|_| {
-            let _ = child.kill();
-            panic!("styx did not start DoT listener within {RUN_BUDGET:?}");
-        });
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = reader.join();
-        lines.join("\n")
+        RunningStyx::start_until_logged(&config, "DNS-over-TLS listener active")
+            .log()
+            .to_owned()
     })
     .await
     .unwrap()

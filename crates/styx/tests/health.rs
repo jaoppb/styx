@@ -6,12 +6,11 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Output, Stdio};
+use std::process::Output;
 
-use common::{run_to_exit, scratch, text, RUN_BUDGET};
+use common::{run_to_exit, scratch, text, RunningStyx};
 
 /// A config whose only upstream is `silent`, a socket that never answers: a check that went
 /// through an upstream would wait out the query timeout instead of passing.
@@ -31,53 +30,15 @@ async fn write_config(dir: &Path, silent: SocketAddr) -> PathBuf {
     path
 }
 
-/// The port of the listener a `DNS listener active` log line names. The line may carry
+const LISTENER_ACTIVE: &str = "DNS listener active";
+
+/// The address of the listener a `DNS listener active` log line names. The line may carry
 /// ANSI colour codes around the field name, so the address is read after its host.
-fn listener_port(line: &str) -> Option<u16> {
-    let (_, rest) = line.split_once("DNS listener active")?;
+fn listener_address(log: &str) -> Option<SocketAddr> {
+    let (_, rest) = log.split_once(LISTENER_ACTIVE)?;
     let (_, port) = rest.split_once("127.0.0.1:")?;
     let digits: String = port.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
-}
-
-/// A running resolver, killed when dropped.
-struct Resolver {
-    child: Child,
-    address: SocketAddr,
-}
-
-impl Drop for Resolver {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn start_resolver(config: &Path) -> Resolver {
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_styx"))
-        .arg(config)
-        .env("RUST_LOG", "info")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
-        let port = lines.find_map(|line| listener_port(&line));
-        let _ = tx.send(port);
-        // Keep draining so the resolver never blocks on a full pipe.
-        lines.for_each(drop);
-    });
-    let Ok(Some(port)) = rx.recv_timeout(RUN_BUDGET) else {
-        let _ = child.kill();
-        panic!("styx did not log a UDP/TCP listener within {RUN_BUDGET:?}");
-    };
-    Resolver {
-        child,
-        address: SocketAddr::from(([127, 0, 0, 1], port)),
-    }
+    Some(SocketAddr::from(([127, 0, 0, 1], digits.parse().ok()?)))
 }
 
 fn health(args: &[&str]) -> Output {
@@ -91,9 +52,11 @@ fn health(args: &[&str]) -> Output {
 #[tokio::test]
 async fn health_passes_against_a_running_resolver_whose_upstream_never_answers() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let resolver = start_resolver(&write_config(&scratch(), silent.local_addr().unwrap()).await);
+    let config = write_config(&scratch(), silent.local_addr().unwrap()).await;
+    let resolver = RunningStyx::start_until_logged(&config, LISTENER_ACTIVE);
+    let address = listener_address(resolver.log()).unwrap();
 
-    let output = health(&[&resolver.address.to_string()]);
+    let output = health(&[&address.to_string()]);
 
     // A check routed to the silent upstream would get no answer within its own timeout,
     // which is shorter than the resolver's query timeout.
