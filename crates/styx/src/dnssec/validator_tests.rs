@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use styx_core::test_util::TestClock;
 use styx_core::Clock;
-use styx_dnssec::{FailureMode, ValidationPolicy};
-use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType};
+use styx_dnssec::{FailureMode, ValidationOutcome, ValidationPolicy, VerdictReason};
+use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType, ResponseCode};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 use styx_resolution::{
@@ -16,11 +16,15 @@ use styx_resolution::{
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::{DnssecValidator, UNSETTLED_TTL};
-use crate::dnssec::test_support::{pool_to, signed_world, SIGNED};
-use crate::dnssec::test_zone::{a_record, clock, name, ZoneKey};
+use crate::dnssec::test_support::{pool_with_timeout, signed_world, SIGNED};
+use crate::dnssec::test_zone::{a_record, clock, lone_opt_out_nsec3, name, ZoneKey};
 use crate::dnssec::{test_log, PoolChainSource, PushedReferrals};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Far more than any test waits, so that only the request's deadline can end a validation
+/// the upstream leaves without a reply.
+const SILENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Fixture {
     root: ZoneKey,
@@ -32,19 +36,28 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn boot(silent: bool) -> Self {
-        Self::boot_with_mode(silent, FailureMode::HardFail).await
-    }
-
-    async fn boot_with_mode(silent: bool, failure_mode: FailureMode) -> Self {
-        test_log::install();
+    /// Over an upstream that answers for the signed world.
+    async fn boot(failure_mode: FailureMode) -> Self {
         let root = ZoneKey::generate(".");
         let com = ZoneKey::generate("com.");
-        let script = if silent {
-            ZoneScript::new().silent()
-        } else {
-            signed_world(&root, &com, false)
-        };
+        let script = signed_world(&root, &com, false);
+        Self::over(root, com, script, failure_mode).await
+    }
+
+    /// Over an upstream that swallows every query.
+    async fn boot_silent(failure_mode: FailureMode) -> Self {
+        let root = ZoneKey::generate(".");
+        let com = ZoneKey::generate("com.");
+        Self::over(root, com, ZoneScript::new().silent(), failure_mode).await
+    }
+
+    async fn over(
+        root: ZoneKey,
+        com: ZoneKey,
+        script: ZoneScript,
+        failure_mode: FailureMode,
+    ) -> Self {
+        test_log::install();
         let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
             .await
             .unwrap();
@@ -56,10 +69,10 @@ impl Fixture {
             ..ValidationPolicy::default()
         };
         let source = PoolChainSource::new(
-            pool_to(&upstream, &clock),
+            pool_with_timeout(&upstream, &clock, SILENT_TIMEOUT),
             Arc::clone(&pushed),
             Arc::clone(&clock),
-            QUERY_TIMEOUT,
+            SILENT_TIMEOUT,
             &anchors,
             policy.nsec3_max_iterations,
         );
@@ -76,13 +89,14 @@ impl Fixture {
     /// Judges `www.com. A` signed by `signer`, with `remaining` left of the request.
     async fn judge(&self, signer: &ZoneKey, remaining: Duration) -> Validation {
         let www = name(SIGNED);
-        let mut response = Message::new(Header::new_query(1, Opcode::Query, true));
-        response
-            .questions
-            .push(Question::new(www.clone(), RecordType::A, RecordClass::In));
+        let mut response = response_to(&www);
         response.answers = signer.signed(vec![a_record(&www)]);
+        self.validate(&response, remaining).await
+    }
+
+    async fn validate(&self, response: &Message, remaining: Duration) -> Validation {
         let deadline = self.clock.now_monotonic().checked_add(remaining).unwrap();
-        self.validator.validate(&response, deadline).await
+        self.validator.validate(response, deadline).await
     }
 
     fn push_ds(&self, ds: &ZoneKey) {
@@ -96,11 +110,19 @@ impl Fixture {
     }
 }
 
+fn response_to(qname: &Name) -> Message {
+    let mut response = Message::new(Header::new_query(1, Opcode::Query, true));
+    response
+        .questions
+        .push(Question::new(qname.clone(), RecordType::A, RecordClass::In));
+    response
+}
+
 /// A stale or forged DS pushed by a recursor must not keep its zone Bogus: the pool's DS
 /// decides, in the same request.
 #[tokio::test]
 async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
-    let fixture = Fixture::boot(false).await;
+    let fixture = Fixture::boot(FailureMode::HardFail).await;
     fixture.push_ds(&ZoneKey::generate("com."));
 
     let validation = fixture.judge(&fixture.com, QUERY_TIMEOUT).await;
@@ -112,7 +134,7 @@ async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
 /// A genuinely bogus answer costs its chain once, then nothing while that is remembered.
 #[tokio::test]
 async fn a_bogus_answer_does_not_fetch_the_chain_again_for_every_query() {
-    let fixture = Fixture::boot(false).await;
+    let fixture = Fixture::boot(FailureMode::HardFail).await;
     let forger = ZoneKey::generate("com.");
 
     let first = fixture.judge(&forger, QUERY_TIMEOUT).await;
@@ -124,18 +146,77 @@ async fn a_bogus_answer_does_not_fetch_the_chain_again_for_every_query() {
     assert_eq!(fixture.upstream.received().len(), queries);
 }
 
-/// An upstream that swallows the chain queries costs the request what it had left, not a
-/// fresh timeout per zone cut.
+/// An upstream that swallows the chain queries costs the request what it had left, not the
+/// timeout of a query. Whoever reads the log must be able to tell that from a dead upstream,
+/// with the one directive ADR 0031 gives.
 #[tokio::test]
 async fn validation_ends_indeterminate_at_the_requests_deadline() {
-    let fixture = Fixture::boot(true).await;
+    let fixture = Fixture::boot_silent(FailureMode::HardFail).await;
     let started = Instant::now();
 
     let validation = fixture.judge(&fixture.com, Duration::from_millis(50)).await;
 
+    assert!(started.elapsed() < Duration::from_millis(1500));
     assert_eq!(validation.status, SecurityStatus::Indeterminate);
     assert_eq!(validation.disposition, Disposition::Refuse);
-    assert!(started.elapsed() < Duration::from_millis(1500));
+    let logged = test_log::logged_at_debug();
+    let event = logged
+        .lines()
+        .find(|line| line.contains("DNSSEC validation ran out of time"))
+        .unwrap_or_else(|| panic!("no deadline event in {logged}"));
+    assert!(event.contains(" styx_dnssec: "), "{event}");
+    assert!(event.contains("qname=www.com. qtype="), "{event}");
+    assert!(
+        test_log::logged().contains("out_of_time=true"),
+        "{}",
+        test_log::logged()
+    );
+}
+
+/// Under `WarnOnly` the answer is served whatever the verdict, so it must not wait for one
+/// until the client gives up.
+#[tokio::test]
+async fn an_answer_that_is_served_anyway_waits_for_half_of_what_is_left() {
+    let fixture = Fixture::boot_silent(FailureMode::WarnOnly).await;
+    let started = Instant::now();
+
+    let validation = fixture.judge(&fixture.com, Duration::from_secs(2)).await;
+
+    let waited = started.elapsed();
+    assert_eq!(validation.status, SecurityStatus::Indeterminate);
+    assert!(waited >= Duration::from_millis(990), "{waited:?}");
+    assert!(waited < Duration::from_millis(1900), "{waited:?}");
+}
+
+/// A name that does not exist under a parent whose NSEC3 records opt out, as `com.`: the
+/// denial is Insecure rather than Secure or Bogus, and one DS query settles it.
+#[tokio::test]
+async fn an_nxdomain_in_an_opt_out_span_is_insecure_after_one_ds_query() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let denial = com.signed(vec![lone_opt_out_nsec3(com.zone())]);
+    let script = signed_world(&root, &com, false).denial("nx.com.", RecordType::DS, denial.clone());
+    let fixture = Fixture::over(root, com, script, FailureMode::HardFail).await;
+    let mut response = response_to(&name("a.b.c.nx.com."));
+    response.header.rcode = ResponseCode::NXDOMAIN;
+    response.authorities = denial;
+
+    let validation = fixture.validate(&response, QUERY_TIMEOUT).await;
+
+    assert_eq!(validation.status, SecurityStatus::Insecure);
+    assert_eq!(
+        validation.disposition,
+        Disposition::Admit { ttl_limit: None }
+    );
+    let ds_below_com: Vec<String> = fixture
+        .upstream
+        .received()
+        .into_iter()
+        .filter(|query| query.question.qtype == RecordType::DS)
+        .map(|query| query.question.qname.to_string())
+        .filter(|qname| qname != "com.")
+        .collect();
+    assert_eq!(ds_below_com, ["nx.com."]);
 }
 
 /// Under `WarnOnly` an answer nothing vouches for is served, but for as long as it takes to
@@ -146,8 +227,8 @@ async fn an_unsettled_verdict_limits_the_ttl_under_warn_only() {
         ttl_limit: Some(UNSETTLED_TTL),
     };
     let unlimited = Disposition::Admit { ttl_limit: None };
-    let silent = Fixture::boot_with_mode(true, FailureMode::WarnOnly).await;
-    let answering = Fixture::boot_with_mode(false, FailureMode::WarnOnly).await;
+    let silent = Fixture::boot_silent(FailureMode::WarnOnly).await;
+    let answering = Fixture::boot(FailureMode::WarnOnly).await;
     let forger = ZoneKey::generate("com.");
 
     let indeterminate = silent.judge(&silent.com, Duration::from_millis(50)).await;
@@ -166,7 +247,7 @@ async fn an_unsettled_verdict_limits_the_ttl_under_warn_only() {
 /// query.
 #[tokio::test]
 async fn the_default_level_names_no_client_question_and_warns_once_per_interval() {
-    let fixture = Fixture::boot(false).await;
+    let fixture = Fixture::boot(FailureMode::HardFail).await;
     let forger = ZoneKey::generate("com.");
 
     fixture.judge(&fixture.com, QUERY_TIMEOUT).await;
@@ -180,5 +261,24 @@ async fn the_default_level_names_no_client_question_and_warns_once_per_interval(
         1,
         "{logged}"
     );
+    assert!(logged.contains("verdict=Bogus"), "{logged}");
     assert!(!logged.contains("www.com"), "{logged}");
+}
+
+/// Behind an upstream that strips DNSSEC every answer is Indeterminate. That must not hide
+/// the one that is Bogus.
+#[tokio::test]
+async fn a_run_of_indeterminate_verdicts_does_not_hide_a_bogus_one() {
+    let silent = Fixture::boot_silent(FailureMode::HardFail).await;
+    for _ in 0..3 {
+        silent.judge(&silent.com, Duration::from_millis(5)).await;
+    }
+    let bogus = ValidationOutcome::bogus(VerdictReason::MalformedResponse);
+
+    silent.validator.warning.record(&bogus, false);
+
+    let logged = test_log::logged();
+    let warned = |verdict: &str| logged.matches(&format!("verdict={verdict}")).count();
+    assert_eq!(warned("Indeterminate"), 1, "{logged}");
+    assert_eq!(warned("Bogus"), 1, "{logged}");
 }

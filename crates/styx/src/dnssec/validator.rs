@@ -1,7 +1,7 @@
 //! The resolution path's [`ResponseValidator`] port, implemented over `styx-dnssec`.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use styx_core::{Clock, Upstream};
 use styx_dnssec::{
@@ -22,12 +22,12 @@ use crate::dnssec::verdict_warning::VerdictWarning;
 /// strips DNSSEC and no answer can be settled.
 const UNSETTLED_TTL: Ttl = Ttl::from_secs(5);
 
-/// Validates every upstream answer with `styx-dnssec`'s [`Validator`], fed by the pool.
+/// Validates every answer from the main pool with `styx-dnssec`'s [`Validator`], fed by the pool.
 pub struct DnssecValidator<S, U, C: Clock> {
     validator: Validator<Arc<C>>,
     source: PoolChainSource<S, U, C>,
     clock: Arc<C>,
-    warning: Arc<VerdictWarning<C>>,
+    warning: VerdictWarning<C>,
     mode: FailureMode,
 }
 
@@ -56,6 +56,17 @@ where
         }
     }
 
+    /// How long a validation may take of what is left until `deadline`: all of it when the
+    /// verdict decides whether the client gets the answer, and half when it decides only AD
+    /// and what is logged. The fetches it started go on and fill the cache either way.
+    fn time_for(&self, deadline: Instant) -> Duration {
+        let remaining = deadline.saturating_duration_since(self.clock.now_monotonic());
+        match self.mode {
+            FailureMode::HardFail => remaining,
+            FailureMode::WarnOnly => remaining.checked_div(2).unwrap_or(remaining),
+        }
+    }
+
     /// Validates `response`, and once more when it ends Bogus on a DS RRset a recursor
     /// pushed: that DS is dropped, so the second validation asks the pool for it.
     async fn judge(&self, response: &Message) -> ValidationOutcome {
@@ -78,6 +89,18 @@ where
     }
 }
 
+/// The verdict event of a validation that was cut off. `styx-dnssec` logs every other one, so
+/// this has its target, and one `RUST_LOG` directive shows them all.
+fn log_out_of_time(response: &Message) {
+    let question = response.questions.first();
+    tracing::debug!(
+        target: "styx_dnssec",
+        qname = question.map(|question| tracing::field::display(&question.qname)),
+        qtype = question.map(|question| tracing::field::debug(question.qtype)),
+        "DNSSEC validation ran out of time"
+    );
+}
+
 struct Judged {
     outcome: ValidationOutcome,
     /// Whether a pushed DS was dropped, so that validating again may end otherwise.
@@ -91,11 +114,12 @@ where
     C: Clock,
 {
     async fn validate(&self, response: &Message, deadline: Instant) -> Validation {
-        let remaining = deadline.saturating_duration_since(self.clock.now_monotonic());
-        let outcome = match tokio::time::timeout(remaining, self.judge(response)).await {
-            Ok(outcome) => outcome,
-            Err(_) => ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable),
-        };
+        let judged = tokio::time::timeout(self.time_for(deadline), self.judge(response)).await;
+        let out_of_time = judged.is_err();
+        let outcome = judged.unwrap_or_else(|_| {
+            log_out_of_time(response);
+            ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable)
+        });
         let status = match outcome.verdict {
             ValidationVerdict::Secure => SecurityStatus::Secure,
             ValidationVerdict::Insecure => SecurityStatus::Insecure,
@@ -105,7 +129,7 @@ where
         let ttl_limit = match status {
             SecurityStatus::Secure | SecurityStatus::Insecure => None,
             SecurityStatus::Bogus | SecurityStatus::Indeterminate => {
-                self.warning.record(&outcome);
+                self.warning.record(&outcome, out_of_time);
                 Some(UNSETTLED_TTL)
             }
         };
