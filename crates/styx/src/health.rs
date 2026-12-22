@@ -30,15 +30,7 @@ pub async fn health(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     let Invocation::Run(argument) = HEALTH.parse(args)? else {
         return Ok(());
     };
-    let address = match argument {
-        None => DEFAULT_ADDRESS,
-        Some(text) => text.parse().with_context(|| {
-            format!(
-                "'{text}' is not an IP address and port, such as 127.0.0.1:53 or [::1]:53; {}",
-                HEALTH.usage
-            )
-        })?,
-    };
+    let address = checked_address(argument)?;
 
     let clock = Arc::new(SystemClock::new());
     let deadline = clock
@@ -53,6 +45,19 @@ pub async fn health(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The address the argument names, or the default one when there is none.
+fn checked_address(argument: Option<String>) -> anyhow::Result<SocketAddr> {
+    let Some(text) = argument else {
+        return Ok(DEFAULT_ADDRESS);
+    };
+    text.parse().with_context(|| {
+        format!(
+            "'{text}' is not an IP address and port, such as 127.0.0.1:53 or [::1]:53; {}",
+            HEALTH.usage
+        )
+    })
+}
+
 /// The check's query. Its transaction ID is a placeholder: the exchange stamps a fresh
 /// random one.
 fn query() -> Message {
@@ -61,4 +66,17 @@ fn query() -> Message {
         .questions
         .push(Question::new(Name::root(), RecordType::NS, RecordClass::Ch));
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The image's HEALTHCHECK passes no address, so this is the one every container checks.
+    #[test]
+    fn without_an_argument_the_check_goes_to_port_53_on_the_loopback() {
+        let address = checked_address(None).unwrap();
+
+        assert_eq!(address.to_string(), "127.0.0.1:53");
+    }
 }
