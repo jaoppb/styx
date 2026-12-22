@@ -85,16 +85,8 @@ async fn the_built_pipeline_sends_a_conditional_name_to_its_forwarder_only() {
     let main = CommandableUpstream::start().await.expect("main upstream");
     let router = CommandableUpstream::start().await.expect("router upstream");
     let config = config(&main, &router);
-    let pool_config = config.upstream.as_ref().expect("an [upstream] section");
-    let clock = Arc::new(SystemClock::new());
-    let cache_config = CacheConfig::from_toml_str("").expect("default [cache]");
-    let recursion = no_recursors(&config).await;
-    let pools = Pools::build(pool_config, &recursion, &clock).expect("pools");
-    let cache = build_cache(Arc::clone(&clock), &cache_config).expect("cache");
-    let pipeline = build_pipeline(pools, Arc::clone(&clock), &config, cache, &cache_config);
 
-    pipeline
-        .handle(&query("nas.lan.", &clock))
+    ask_built_pipeline(&config, "nas.lan.")
         .await
         .expect("an answer");
 
@@ -154,7 +146,7 @@ addr = "{router}"
 
 /// Asks for an A record: the fake upstream answers every question with one, and a
 /// locally served zone answers by name whatever the type.
-async fn reverse_lookup(config: &ServerConfig, qname: &str) -> Result<Message, PipelineError> {
+async fn ask_built_pipeline(config: &ServerConfig, qname: &str) -> Result<Message, PipelineError> {
     let pool_config = config.upstream.as_ref().expect("an [upstream] section");
     let clock = Arc::new(SystemClock::new());
     let cache_config = CacheConfig::from_toml_str("").expect("default [cache]");
@@ -171,7 +163,7 @@ async fn a_private_reverse_lookup_is_answered_nxdomain_without_asking_anyone() {
     let router = CommandableUpstream::start().await.expect("router upstream");
     let config = reverse_zone_config(&main, &router);
 
-    let response = reverse_lookup(&config, "10.2.168.192.in-addr.arpa.")
+    let response = ask_built_pipeline(&config, "10.2.168.192.in-addr.arpa.")
         .await
         .expect("an answer");
 
@@ -190,7 +182,7 @@ async fn a_conditional_reverse_zone_wins_over_the_locally_served_default() {
     let router = CommandableUpstream::start().await.expect("router upstream");
     let config = reverse_zone_config(&main, &router);
 
-    reverse_lookup(&config, "10.1.168.192.in-addr.arpa.")
+    ask_built_pipeline(&config, "10.1.168.192.in-addr.arpa.")
         .await
         .expect("an answer");
 
