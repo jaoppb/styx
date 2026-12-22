@@ -307,6 +307,7 @@ async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
     };
 
     warning.record(&bogus(VerdictReason::MalformedResponse), false);
+    warning.record(&bogus(VerdictReason::SignatureExpired), true);
     warning.record(&bogus(VerdictReason::MalformedResponse), false);
     assert_eq!(held_back(), None);
     for _ in 0..100 {
@@ -318,7 +319,11 @@ async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
 
     let line = held_back().expect("a line for the warnings held back");
     assert!(line.contains("verdict=Bogus"), "{line}");
-    assert!(line.contains("suppressed=1"), "{line}");
+    assert!(line.contains("suppressed=2"), "{line}");
+    assert!(
+        line.contains("first_reason=SignatureExpired first_out_of_time=true"),
+        "{line}"
+    );
 }
 
 /// The verdict names only the question; the zone whose keys failed is what an operator needs.

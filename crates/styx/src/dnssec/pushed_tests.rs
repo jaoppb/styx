@@ -152,7 +152,8 @@ fn a_huge_wire_ttl_does_not_keep_a_pushed_ds_past_its_original_ttl() {
 }
 
 #[test]
-fn a_ds_rrset_whose_signature_has_expired_is_not_kept() {
+fn a_ds_rrset_whose_signature_has_expired_is_dropped_and_logged() {
+    test_log::install();
     let (clock, store) = store();
     let com = ZoneKey::generate("com.");
     clock.advance(Duration::from_secs(4000));
@@ -160,6 +161,7 @@ fn a_ds_rrset_whose_signature_has_expired_is_not_kept() {
     push(&store, referral(&ZoneKey::generate("."), &com));
 
     assert_eq!(store.ds_for(com.zone()), None);
+    assert!(test_log::logged_at_debug().contains("pushed DS dropped: expired"));
 }
 
 /// Whoever runs the parent zone chooses how large its DS RRset is.

@@ -78,8 +78,13 @@ impl<C: Clock> ChainMaterialSink for PushedReferrals<C> {
                 tracing::debug!(%zone, %octets, "pushed DS dropped: too large");
                 continue;
             }
-            let lifetime = SignedLifetime::of(ds.records.iter().chain(&ds.signatures), now);
-            self.zones.insert(zone, ds, lifetime.shortest());
+            let lifetime =
+                SignedLifetime::of(ds.records.iter().chain(&ds.signatures), now).shortest();
+            if lifetime.is_zero() {
+                tracing::debug!(%zone, "pushed DS dropped: expired, or a TTL of 0");
+                continue;
+            }
+            self.zones.insert(zone, ds, lifetime);
         }
     }
 }

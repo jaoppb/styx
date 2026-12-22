@@ -192,6 +192,31 @@ async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
     let material = fixture.source.material_for(&www).await.unwrap();
 
     assert_eq!(material.delegation, Delegation::NotACut);
+    let logged = test_log::logged_at_debug();
+    let refusal = "no unsigned delegation proven zone=www.com. signer=com. error=";
+    assert!(logged.contains(refusal), "{logged}");
+}
+
+/// Signed records arrived, so an operator sent to look for a stripping forwarder would look
+/// in the wrong place.
+#[tokio::test]
+async fn a_signed_denial_that_mixes_nsec_and_nsec3_is_unavailable_but_not_stripped() {
+    let com = ZoneKey::generate("com.");
+    let nx = name("nx.com.");
+    let types = [RecordType::A, RecordType::RRSIG, RecordType::NSEC];
+    let mut mixed = com.signed(vec![nsec(&nx, &name("zzz.com."), &types)]);
+    mixed.extend(com.signed(vec![lone_opt_out_nsec3(com.zone())]));
+    let script = ZoneScript::new()
+        .origin("com.", 300)
+        .denial("nx.com.", RecordType::DS, mixed);
+    let fixture = Fixture::boot(script, &ZoneKey::generate(".")).await;
+
+    let material = fixture.source.material_for(&nx).await;
+
+    assert_eq!(material, Err(ChainSourceError::Unavailable(nx)));
+    let logged = test_log::logged_at_debug();
+    assert!(logged.contains("no usable DS denial"), "{logged}");
+    assert!(!logged.contains("may strip DNSSEC"), "{logged}");
 }
 
 fn without_signatures(records: Vec<ResourceRecord>) -> Vec<ResourceRecord> {
@@ -223,12 +248,22 @@ async fn a_reply_stripped_of_dnssec_records_is_an_error_not_an_unsigned_zone() {
         without_signatures(root.dnskey_rrset()),
     );
     let nodata_without_nsec = ZoneScript::new().origin(".", 300);
+    let unsigned_nsec = nsec(
+        com.zone(),
+        &name("zzz."),
+        &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
+    );
+    let nodata_with_unsigned_nsec =
+        ZoneScript::new()
+            .origin(".", 300)
+            .denial("com.", RecordType::DS, vec![unsigned_nsec]);
 
     for (case, script, zone) in [
         ("unsigned DS", unsigned_ds, com.zone()),
         ("unsigned DNSKEY", unsigned_dnskey, com.zone()),
         ("unsigned apex DNSKEY", unsigned_apex_dnskey, root.zone()),
         ("NODATA without NSEC", nodata_without_nsec, com.zone()),
+        ("unsigned NSEC", nodata_with_unsigned_nsec, com.zone()),
     ] {
         let fixture = Fixture::boot(script, &root).await;
 
@@ -387,6 +422,39 @@ async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
     let pulled = fixture.source.material_for(com.zone()).await.unwrap();
     assert_eq!(ds_of(pulled.delegation), vec![com.ds_record()]);
     assert!(!fixture.source.distrust(&zones));
+}
+
+/// Material the pool itself gave says nothing against a DS pushed since.
+#[tokio::test]
+async fn distrusting_pulled_material_keeps_a_ds_pushed_later() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
+    assert!(fixture.source.material_for(com.zone()).await.is_ok());
+    fixture.push_ds(&root, &com, &com);
+
+    assert!(!fixture.source.distrust(&[com.zone().clone()]));
+
+    assert!(fixture.pushed.ds_for(com.zone()).is_some());
+}
+
+/// An upstream that does not answer says nothing against the DS, and asking it for the DS as
+/// well would hold every validation waiting for the zone through a second timeout.
+#[tokio::test]
+async fn a_pushed_ds_outlives_a_dnskey_query_that_got_no_reply() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let fixture = Fixture::boot(ZoneScript::new().silent(), &root).await;
+    fixture.push_ds(&root, &com, &com);
+
+    let material = fixture.source.material_for(com.zone()).await;
+
+    let unavailable = Err(ChainSourceError::Unavailable(com.zone().clone()));
+    assert_eq!(material, unavailable);
+    assert!(fixture.pushed.ds_for(com.zone()).is_some());
+    let mut asked = fixture.asked();
+    asked.dedup();
+    assert_eq!(asked, [("com.".to_string(), RecordType::DNSKEY)]);
 }
 
 /// A DS forged for an unsigned zone has no DNSKEY to go with it. It must not keep the zone

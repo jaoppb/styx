@@ -158,32 +158,36 @@ where
             let apex = within_limit(zone, Delegation::Apex { dnskey })?;
             return Ok(sourced(apex, DsOrigin::Pulled));
         }
-        if let Some(delegation) = self.pushed_delegation(zone).await {
+        if let Some(delegation) = self.pushed_delegation(zone).await? {
             return Ok(sourced(delegation, DsOrigin::Pushed));
         }
         let pulled = within_limit(zone, self.pulled_delegation(zone).await?)?;
         Ok(sourced(pulled, DsOrigin::Pulled))
     }
 
-    /// The secure delegation a pushed DS RRset makes with the zone's DNSKEY RRset.
+    /// The secure delegation a pushed DS RRset, if there is one, makes with the zone's
+    /// DNSKEY RRset.
     ///
     /// A pushed DS is not authenticated yet, and a forged one for an unsigned zone has no
-    /// DNSKEY RRset to go with it, or none that fits beside it: it is dropped, so that the pool's answer decides.
-    async fn pushed_delegation(&self, zone: &Name) -> Option<Delegation> {
-        let ds = self.pushed.ds_for(zone)?;
-        let delegation = self
-            .dnskey(zone)
-            .await
+    /// DNSKEY RRset to go with it, or none that fits beside it: it is dropped, so that the
+    /// pool's answer decides. A DNSKEY query that got no reply says nothing about the DS, and
+    /// asking the same upstreams for more would only wait for them twice: it is an error.
+    async fn pushed_delegation(&self, zone: &Name) -> Result<Option<Delegation>, ChainSourceError> {
+        let Some(ds) = self.pushed.ds_for(zone) else {
+            return Ok(None);
+        };
+        let reply = self.ask(zone, RecordType::DNSKEY).await?;
+        let delegation = signed_dnskey(zone, &reply)
             .and_then(|dnskey| within_limit(zone, Delegation::Signed { ds, dnskey }));
         match delegation {
             Ok(delegation) => {
                 tracing::debug!(%zone, origin = "pushed", "DS taken from a recursor referral");
-                Some(delegation)
+                Ok(Some(delegation))
             }
             Err(error) => {
-                tracing::debug!(%zone, %error, "pushed DS dropped: no DNSKEY to go with it");
+                tracing::debug!(%zone, %error, "pushed DS dropped: no usable DNSKEY");
                 self.pushed.forget(zone);
-                None
+                Ok(None)
             }
         }
     }
@@ -192,7 +196,9 @@ where
     /// absence is classified from the parent's denial records.
     ///
     /// The DNSKEY RRset is asked for at the same time, so a secure delegation costs one
-    /// round trip. Its query is dropped as soon as the DS reply shows it is not needed.
+    /// round trip. The price is one query whose reply nobody reads for every unsigned
+    /// delegation and every name that is not a cut: once the DS reply shows that the keys are
+    /// not needed nothing waits for them, but by then the query has been sent.
     async fn pulled_delegation(&self, zone: &Name) -> Result<Delegation, ChainSourceError> {
         let mut asking_dnskey = pin!(self.ask(zone, RecordType::DNSKEY));
         let mut asking_ds = pin!(self.ask(zone, RecordType::DS));
@@ -233,11 +239,6 @@ where
         zone: &Name,
         reply: &Message,
     ) -> Result<Delegation, ChainSourceError> {
-        let proof_records: Vec<&ResourceRecord> = reply
-            .authorities
-            .iter()
-            .filter(|record| matches!(record.rtype, RecordType::NSEC | RecordType::NSEC3))
-            .collect();
         let signatures: Vec<ResourceRecord> = reply
             .authorities
             .iter()
@@ -245,22 +246,36 @@ where
             .cloned()
             .collect();
         let signers = denial_signers(&signatures, zone);
-        if signers.is_empty() || proof_records.is_empty() {
+        if signers.is_empty() {
             return Err(stripped(zone, RecordType::NSEC));
         }
-        let ds_denial = DenialProof::from_records(&proof_records)
-            .map_err(|_| stripped(zone, RecordType::NSEC))?;
-        if signers.iter().any(|signer| {
-            ds_denial
-                .prove_ds_absence(signer, zone, self.nsec3_cap)
-                .is_ok()
-        }) {
+        let authorities: Vec<&ResourceRecord> = reply.authorities.iter().collect();
+        let ds_denial = DenialProof::from_records(&authorities).map_err(|error| {
+            tracing::debug!(%zone, %error, "the signed records make no usable DS denial");
+            ChainSourceError::Unavailable(zone.clone())
+        })?;
+        if signers
+            .iter()
+            .any(|signer| self.denies_ds(&ds_denial, signer, zone))
+        {
             return Ok(Delegation::Unsigned {
                 ds_denial,
                 signatures,
             });
         }
         Ok(Delegation::NotACut)
+    }
+
+    /// Whether `denial`, taken as records of the zone `signer`, shows an unsigned delegation
+    /// at `zone`.
+    fn denies_ds(&self, denial: &DenialProof, signer: &Name, zone: &Name) -> bool {
+        match denial.prove_ds_absence(signer, zone, self.nsec3_cap) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::debug!(%zone, %signer, %error, "no unsigned delegation proven");
+                false
+            }
+        }
     }
 
     async fn dnskey(&self, zone: &Name) -> Result<SignedRrset, ChainSourceError> {

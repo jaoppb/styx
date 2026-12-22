@@ -23,8 +23,8 @@ impl<C: Clock> ThrottledWarning<C> {
     }
 
     /// Records one occurrence. The first of an interval calls `log` with how many were held
-    /// back before it. The others are counted, and when the interval closes `log_held_back`
-    /// gets their count.
+    /// back before it. The others are counted, and when the interval closes the
+    /// `log_held_back` of the first of them gets their count.
     ///
     /// The task that waits for that only logs, so shutdown does not wait for it.
     pub fn record(

@@ -39,12 +39,13 @@ impl<C: Clock> VerdictWarning<C> {
             &self.indeterminate
         };
         let verdict = outcome.verdict;
+        let reason = outcome.reason;
         let failure_mode = self.mode;
         warning.record(
             |suppressed| {
                 tracing::warn!(
                     ?verdict,
-                    reason = ?outcome.reason,
+                    ?reason,
                     out_of_time,
                     ?failure_mode,
                     suppressed,
@@ -54,6 +55,8 @@ impl<C: Clock> VerdictWarning<C> {
             move |suppressed| {
                 tracing::warn!(
                     ?verdict,
+                    first_reason = ?reason,
+                    first_out_of_time = out_of_time,
                     ?failure_mode,
                     suppressed,
                     "more DNSSEC validations failed (per-answer detail at debug)"
