@@ -15,7 +15,7 @@ use styx_recursion::domain::budget::{
 use styx_resolution::ServerConfig;
 
 use super::{MemberRecursion, RecursionWiring};
-use crate::dnssec::ReferralSink;
+use crate::dnssec::{test_log, ReferralSink};
 
 const ROOT_HINTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/named.root");
 
@@ -169,6 +169,7 @@ async fn recursors_naming_distinct_root_hints_load_separate_entries() {
 /// DS RRsets, and one of them kept would turn the public zone of that name Bogus.
 #[tokio::test]
 async fn recursors_starting_from_different_root_servers_push_no_referrals() {
+    test_log::install();
     let alternate = std::env::temp_dir().join(format!(
         "styx-wiring-alternate-hints-{}.root",
         std::process::id()
@@ -188,6 +189,11 @@ async fn recursors_starting_from_different_root_servers_push_no_referrals() {
     let wiring = wiring.expect("both recursors load");
 
     assert!(matches!(*wiring.referral_sink, ReferralSink::Discarded));
+    let logged = test_log::logged();
+    assert!(
+        logged.contains("start from different root servers"),
+        "{logged}"
+    );
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@ mod pushed;
 #[cfg(test)]
 mod recursor_acceptance_tests;
 #[cfg(test)]
-mod test_log;
+pub mod test_log;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
