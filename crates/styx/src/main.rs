@@ -131,19 +131,13 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
         RecursionWiring::load(recursion, pool_config, config.query_timeout, &clock).await?;
     let pools = Pools::build(pool_config, &recursion, &clock)?;
     let answer_cache = build_cache(clock.clone(), &cache)?;
-    let validator = dnssec::production_validator(
-        Arc::clone(&pools.main),
-        Arc::clone(&recursion.chain_material),
-        &clock,
-        config.query_timeout,
-    );
     let pipeline = build_pipeline(
         pools.clone(),
         clock.clone(),
         &config,
         answer_cache.clone(),
         &cache,
-        validator,
+        recursion.chain_material,
     );
 
     let sleeper = Arc::new(SystemSleeper::new());
@@ -341,8 +335,14 @@ fn build_pipeline(
     config: &ServerConfig,
     cache: Arc<ConcreteCache>,
     cache_config: &CacheConfig,
-    validator: ProductionValidator,
+    chain_material: Arc<PushedReferrals<SystemClock>>,
 ) -> Arc<ConcretePipeline> {
+    let validator = dnssec::production_validator(
+        Arc::clone(&pools.main),
+        chain_material,
+        &clock,
+        config.query_timeout,
+    );
     let cache_stage = Arc::new(
         CacheStage::from_config(
             cache,
