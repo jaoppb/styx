@@ -20,6 +20,7 @@ pub mod terminal;
 pub mod tls_config;
 pub mod trial_guard;
 pub mod validation;
+mod verdict;
 
 pub use cache_config::CacheConfig;
 pub use cache_stage::CacheStage;

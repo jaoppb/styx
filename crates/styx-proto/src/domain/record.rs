@@ -75,6 +75,16 @@ impl RecordType {
     pub fn is_pseudo(self) -> bool {
         matches!(self, Self::OPT | Self::ANY | Self::AXFR | Self::IXFR)
     }
+
+    /// Returns whether a record of this type authenticates other records or denies that they
+    /// exist (RRSIG, NSEC, NSEC3).
+    ///
+    /// A server adds these only for a query that set DO (RFC 4035 §3.1), unless the query
+    /// asked for the type itself.
+    #[must_use]
+    pub fn is_dnssec_proof(self) -> bool {
+        matches!(self, Self::RRSIG | Self::NSEC | Self::NSEC3)
+    }
 }
 
 impl fmt::Display for RecordType {

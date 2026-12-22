@@ -67,9 +67,11 @@ impl Opt {
         self
     }
 
-    /// Sets the sender's UDP payload size.
-    pub fn set_udp_payload_size(&mut self, size: u16) {
-        self.udp_payload_size = size;
+    /// Returns a copy of the [`Opt`] record with the DO bit updated.
+    #[must_use]
+    pub fn with_dnssec_ok(mut self, dnssec_ok: bool) -> Self {
+        self.dnssec_ok = dnssec_ok;
+        self
     }
 
     /// The EDNS implementation version (must be 0, RFC 6891 §6.1.3).

@@ -20,10 +20,21 @@ pub struct ScriptedAnswer {
     pub records: Vec<ResourceRecord>,
 }
 
+/// What a scripted negative answer denies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenialKind {
+    /// NODATA: the name exists without the type.
+    NoData,
+    /// NXDOMAIN: the name does not exist.
+    NameError,
+}
+
 /// The authority records of a negative answer to one question: the NSEC or NSEC3
 /// records proving the denial and the RRSIGs over them (RFC 4035 §3.1.3).
 #[derive(Debug, Clone)]
 pub struct ScriptedDenial {
+    /// Whether the answer is NODATA or NXDOMAIN.
+    pub kind: DenialKind,
     /// The question name this denial answers.
     pub name: String,
     /// The question type this denial answers.
@@ -74,8 +85,7 @@ pub struct ScriptedDname {
     pub target: String,
 }
 
-/// A fixed RCODE returned for one question, with empty sections: only an NXDOMAIN carries
-/// the denial scripted for that question.
+/// A fixed RCODE returned for one question, with empty sections.
 #[derive(Debug, Clone)]
 pub struct ScriptedRcode {
     /// The question name this applies to.
@@ -148,13 +158,28 @@ impl ZoneScript {
         self
     }
 
-    /// Answers `name`/`rtype` negatively with `records` in the authority section, beside
-    /// the SOA when an [`origin`](Self::origin) is set. The name exists, so the answer
-    /// is NODATA, unless [`rcode`](Self::rcode) scripts NXDOMAIN for it: that has only
-    /// `records`.
+    /// Answers `name`/`rtype` with a NODATA that has `records` in the authority section,
+    /// beside the SOA when an [`origin`](Self::origin) is set.
     #[must_use]
-    pub fn denial(mut self, name: &str, rtype: RecordType, records: Vec<ResourceRecord>) -> Self {
+    pub fn denial(self, name: &str, rtype: RecordType, records: Vec<ResourceRecord>) -> Self {
+        self.deny(DenialKind::NoData, name, rtype, records)
+    }
+
+    /// Answers `name`/`rtype` as [`denial`](Self::denial) does, but with NXDOMAIN.
+    #[must_use]
+    pub fn name_error(self, name: &str, rtype: RecordType, records: Vec<ResourceRecord>) -> Self {
+        self.deny(DenialKind::NameError, name, rtype, records)
+    }
+
+    fn deny(
+        mut self,
+        kind: DenialKind,
+        name: &str,
+        rtype: RecordType,
+        records: Vec<ResourceRecord>,
+    ) -> Self {
         self.denials.push(ScriptedDenial {
+            kind,
             name: name.to_string(),
             rtype,
             records,

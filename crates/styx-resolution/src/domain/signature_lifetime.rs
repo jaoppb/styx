@@ -73,9 +73,11 @@ pub fn signature_bound(message: &Message, now: SystemTime) -> Option<SignatureBo
         })
 }
 
-/// Lowers every answer and authority TTL above `limit` to it.
+/// Lowers every TTL above `limit` to it, in all three sections.
 pub fn cap_ttls(message: &mut Message, limit: Ttl) {
-    for record in message.answers.iter_mut().chain(&mut message.authorities) {
+    let additionals = &mut message.additionals;
+    let signed_sections = message.answers.iter_mut().chain(&mut message.authorities);
+    for record in signed_sections.chain(additionals) {
         record.ttl = record.ttl.min(limit);
     }
 }
@@ -214,13 +216,15 @@ mod tests {
     fn the_cap_only_lowers_ttls() {
         let mut message = signed(&[1_700_000_200]);
         message.authorities.push(rrsig(1_700_000_200));
+        message.additionals.push(rrsig(1_700_000_200));
 
         for limit in [100, 500] {
             cap_ttls(&mut message, Ttl::from_secs(limit));
 
-            let records = message.answers.iter().chain(&message.authorities);
+            let signed_sections = message.answers.iter().chain(&message.authorities);
+            let records = signed_sections.chain(&message.additionals);
             let ttls: Vec<u32> = records.map(|record| record.ttl.seconds()).collect();
-            assert_eq!(ttls, vec![100, 100, 100]);
+            assert_eq!(ttls, vec![100; 4]);
         }
     }
 }
