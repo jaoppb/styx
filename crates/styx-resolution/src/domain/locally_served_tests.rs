@@ -221,6 +221,58 @@ fn a_deferred_domain_leaves_only_its_own_names_to_the_upstream() {
     assert_eq!(outside.rcode, ResponseCode::NXDOMAIN);
 }
 
+/// NXDOMAIN there would let a resolver skip the deferred names below (RFC 8020 §2).
+#[test]
+fn a_name_between_a_zone_and_a_deferred_domain_is_nodata_for_every_type() {
+    let table = LocallyServed::new(
+        vec![name("1.0.10.IN-ADDR.ARPA."), name("4.3.2.1.d.f.ip6.arpa.")],
+        true,
+    );
+    let above = [
+        ("0.10.in-addr.arpa.", "10.in-addr.arpa."),
+        ("0.10.In-Addr.Arpa.", "10.in-addr.arpa."),
+        ("1.d.f.ip6.arpa.", "d.f.ip6.arpa."),
+        ("2.1.d.f.ip6.arpa.", "d.f.ip6.arpa."),
+        ("3.2.1.D.F.ip6.arpa.", "d.f.ip6.arpa."),
+    ];
+    for (qname, zone) in above {
+        for qtype in [RecordType::PTR, RecordType::SOA, RecordType::NS] {
+            let reply = answer(&table, qname, qtype).expect(qname);
+
+            assert_eq!(reply.rcode, ResponseCode::NOERROR, "{qname} {qtype:?}");
+            assert!(reply.answers.is_empty(), "{qname} {qtype:?}");
+            assert_eq!(soa_owner(&reply.authority), Some(&name(zone)), "{qname}");
+        }
+    }
+}
+
+#[test]
+fn a_name_with_no_deferred_domain_below_it_stays_nxdomain() {
+    let table = LocallyServed::new(
+        vec![name("1.0.10.in-addr.arpa."), name("4.3.2.1.d.f.ip6.arpa.")],
+        true,
+    );
+    let absent = [
+        "2.10.in-addr.arpa.",
+        "2.0.10.in-addr.arpa.",
+        "10.10.in-addr.arpa.",
+        "2.d.f.ip6.arpa.",
+        "5.3.2.1.d.f.ip6.arpa.",
+    ];
+    for qname in absent {
+        let reply = answer(&table, qname, RecordType::PTR).expect(qname);
+        assert_eq!(reply.rcode, ResponseCode::NXDOMAIN, "{qname}");
+    }
+
+    let undeferred = answer(
+        &LocallyServed::default(),
+        "0.10.in-addr.arpa.",
+        RecordType::PTR,
+    )
+    .expect("locally served");
+    assert_eq!(undeferred.rcode, ResponseCode::NXDOMAIN);
+}
+
 #[test]
 fn a_deferred_domain_above_a_zone_defers_the_whole_zone() {
     let table = LocallyServed::new(vec![name("in-addr.arpa.")], true);

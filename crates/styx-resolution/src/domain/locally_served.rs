@@ -134,7 +134,24 @@ impl LocallyServed {
             return Some(special_use_reply(*kind, question));
         }
         let zone = self.empty_zone_of(qname)?;
-        Some(empty_zone_reply(zone, question))
+        if qname.eq_ignore_case(zone) {
+            return Some(apex_reply(zone, question.qtype));
+        }
+        let rcode = if self.has_deferred_below(qname) {
+            ResponseCode::NOERROR
+        } else {
+            ResponseCode::NXDOMAIN
+        };
+        Some(reply(rcode, Vec::new(), vec![soa(zone)]))
+    }
+
+    /// Whether `qname`, itself not deferred, is an empty non-terminal: a node with no records
+    /// but with names below it. NXDOMAIN there would deny those names too, so the answer is
+    /// NODATA (RFC 8020 §2, §3.1).
+    fn has_deferred_below(&self, qname: &Name) -> bool {
+        self.deferred
+            .iter()
+            .any(|domain| domain.is_subdomain_of(qname))
     }
 
     fn empty_zone_of(&self, qname: &Name) -> Option<&Name> {
@@ -167,13 +184,9 @@ fn loopback(question: &Question) -> Vec<ResourceRecord> {
     vec![record(question.qname.clone(), rdata)]
 }
 
-/// An empty zone holds only its SOA and NS at the apex (RFC 6303 §3): a name below the apex
-/// does not exist, and the apex has no other type.
-fn empty_zone_reply(zone: &Name, question: &Question) -> LocallyServedReply {
-    if !question.qname.eq_ignore_case(zone) {
-        return reply(ResponseCode::NXDOMAIN, Vec::new(), vec![soa(zone)]);
-    }
-    match question.qtype {
+/// An empty zone holds only its SOA and NS at the apex (RFC 6303 §3), which has no other type.
+fn apex_reply(zone: &Name, qtype: RecordType) -> LocallyServedReply {
+    match qtype {
         RecordType::SOA => reply(ResponseCode::NOERROR, vec![soa(zone)], Vec::new()),
         RecordType::NS => reply(
             ResponseCode::NOERROR,

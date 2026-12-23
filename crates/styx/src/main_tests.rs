@@ -31,7 +31,7 @@ kind = "forwarder"
 addr = "{main}"
 
 [[upstream.conditional]]
-domains = ["lan", "1.168.192.in-addr.arpa"]
+domains = ["lan", "1.168.192.in-addr.arpa", "1.0.10.in-addr.arpa"]
 
 [[upstream.conditional.members]]
 name = "router"
@@ -161,5 +161,28 @@ async fn a_conditional_reverse_zone_wins_over_the_locally_served_default() {
         .expect("an answer");
 
     assert_eq!(router.query_count(), 1, "192.168.1.10 reached the router");
+    assert_eq!(main.query_count(), 0, "and not the main pool");
+}
+
+#[tokio::test]
+async fn the_parent_of_a_conditional_reverse_zone_is_nodata_without_asking_anyone() {
+    let main = CommandableUpstream::start().await.expect("main upstream");
+    let router = CommandableUpstream::start().await.expect("router upstream");
+    let config = config(&main, &router);
+
+    let parent = ask_built_pipeline(&config, "0.10.in-addr.arpa.")
+        .await
+        .expect("an answer");
+
+    assert_eq!(parent.header.rcode, ResponseCode::NOERROR);
+    assert!(parent.answers.is_empty(), "NODATA carries no answer");
+    assert_eq!(router.query_count(), 0, "the parent is not the router's");
+    assert_eq!(main.query_count(), 0, "and did not leak upstream");
+
+    ask_built_pipeline(&config, "5.1.0.10.in-addr.arpa.")
+        .await
+        .expect("an answer");
+
+    assert_eq!(router.query_count(), 1, "10.0.1.5 reached the router");
     assert_eq!(main.query_count(), 0, "and not the main pool");
 }
