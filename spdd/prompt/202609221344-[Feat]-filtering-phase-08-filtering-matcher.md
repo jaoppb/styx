@@ -1721,9 +1721,9 @@ immediately: it is never cached and never validated.
      overlapping reloads **serialise** rather than racing to publish. This is not a
      hot-path lock and readers never touch it.
    - `IngestService::ingest_all()`. *(Amendment, ADR 0033: on `Boot`, first build and
-     publish the hand-written rules alone, so they do not wait for the network. This step
-     and the ones below then run as on any other trigger, and publish again with the lists
-     included.)*
+     publish what needs no network: the hand-written rules, plus any last-known-good copy
+     `RuleStore` already holds, which is none in the first slice. This step and the ones
+     below then run as on any other trigger, and publish again with the ingested lists.)*
    - Gather rules: accepted ingests, plus last-known-good copies for rejected lists, plus
      hand-written rules from `RuleStore` (which **do not** pass through the staging path —
      they come from the database, not the network, so the sanity checks are meaningless
@@ -1787,8 +1787,7 @@ immediately: it is never cached and never validated.
    `reload(Boot)`, and install the adapter into the server loop in place of the no-op
    `FilterPolicy` that **Phase 2 — Server loop and test harness** installed. *(Amendment,
    ADR 0033: installing the adapter and starting to serve do not wait for `reload(Boot)` to
-   return. They follow its first publish, the hand-written rules, while the ingest goes on
-   in the background.)*
+   return. They follow its first publish, while the ingest goes on in the background.)*
 5. **Boot failure posture**: if the boot reload fails, start with an **empty matcher**,
    log at `error`, and set the visible empty-matcher state. **Refusing to start would take
    DNS down for the whole house because a blocklist URL was unreachable**, which is a far
