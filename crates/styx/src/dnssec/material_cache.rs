@@ -16,7 +16,7 @@
 //! "proves" one at every name that does not exist.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use styx_core::Clock;
 use styx_dnssec::{ChainSourceError, Delegation, ZoneCutMaterial};
@@ -67,7 +67,10 @@ pub type Fetched = Result<ZoneCutMaterial, ChainSourceError>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsOrigin {
     /// A recursor's referral pushed it.
-    Pushed,
+    Pushed {
+        /// The end of the DS RRset's lifetime, which material built on it does not outlive.
+        expires_at: Instant,
+    },
     /// It was asked of the pool.
     Pulled,
 }
@@ -118,18 +121,18 @@ impl<C: Clock> MaterialCache<C> {
     #[must_use]
     pub fn get(&self, zone: &Name) -> Option<Fetched> {
         if let Some(kept) = self.signed_cuts.get(zone) {
-            return Some(Ok(kept.material.clone()));
+            return Some(Ok(kept.value.material.clone()));
         }
         if let Some(kept) = self.unsigned_cuts.get(zone) {
-            return Some(Ok((*kept).clone()));
+            return Some(Ok((*kept.value).clone()));
         }
-        self.dead_ends.get(zone).map(|kept| (*kept).clone())
+        self.dead_ends.get(zone).map(|kept| (*kept.value).clone())
     }
 
     /// Keeps `found` for as long as its records allow.
     pub fn keep(&self, found: SourcedMaterial) {
         let zone = found.material.zone.clone();
-        let lifetime = self.lifetime(&found.material.delegation);
+        let lifetime = self.lifetime(&found);
         match found.material.delegation {
             Delegation::NotACut => {
                 self.dead_ends
@@ -163,7 +166,7 @@ impl<C: Clock> MaterialCache<C> {
         }
         let origin = self.signed_cuts.peek(zone)?.ds_origin;
         match origin {
-            DsOrigin::Pushed => {
+            DsOrigin::Pushed { .. } => {
                 self.signed_cuts.remove(zone);
             }
             DsOrigin::Pulled => self.signed_cuts.shorten(zone, REJECTED_LIFETIME),
@@ -172,8 +175,9 @@ impl<C: Clock> MaterialCache<C> {
     }
 
     /// How long a zone cut's material is kept.
-    fn lifetime(&self, delegation: &Delegation) -> Duration {
-        let lifetime = SignedLifetime::of(records_of(delegation), self.clock.now_utc());
+    fn lifetime(&self, found: &SourcedMaterial) -> Duration {
+        let records = records_of(&found.material.delegation);
+        let lifetime = SignedLifetime::of(records, self.clock.now_utc());
         // An expired signature can only end Bogus, so its material is as good as rejected:
         // dropping it at once would fetch a broken zone again for every query.
         let signed_for = if lifetime.signatures.is_zero() {
@@ -181,7 +185,14 @@ impl<C: Clock> MaterialCache<C> {
         } else {
             lifetime.signatures
         };
-        lifetime.ttls.min(signed_for)
+        let lifetime = lifetime.ttls.min(signed_for);
+        match found.ds_origin {
+            DsOrigin::Pushed { expires_at } => {
+                let ds_left = expires_at.saturating_duration_since(self.clock.now_monotonic());
+                lifetime.min(ds_left)
+            }
+            DsOrigin::Pulled => lifetime,
+        }
     }
 }
 

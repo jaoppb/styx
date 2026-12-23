@@ -24,7 +24,7 @@ use tracing::{Instrument, Span};
 
 use crate::dnssec::material_cache::{DsOrigin, Fetched, MaterialCache, SourcedMaterial};
 use crate::dnssec::material_size::within_limit;
-use crate::dnssec::pushed::PushedReferrals;
+use crate::dnssec::pushed::{PushedDs, PushedReferrals};
 use crate::dnssec::signed_rrset::signed_rrset;
 use crate::dnssec::zone_flights::ZoneFlights;
 
@@ -149,20 +149,20 @@ where
     }
 
     async fn fetch(&self, zone: &Name) -> Result<SourcedMaterial, ChainSourceError> {
-        let sourced = |delegation, ds_origin| SourcedMaterial {
+        let pulled = |delegation| SourcedMaterial {
             material: ZoneCutMaterial::new(zone.clone(), delegation),
-            ds_origin,
+            ds_origin: DsOrigin::Pulled,
         };
         if self.anchored.contains(zone) {
             let dnskey = self.dnskey(zone).await?;
             let apex = within_limit(zone, Delegation::Apex { dnskey })?;
-            return Ok(sourced(apex, DsOrigin::Pulled));
+            return Ok(pulled(apex));
         }
-        if let Some(delegation) = self.pushed_delegation(zone).await? {
-            return Ok(sourced(delegation, DsOrigin::Pushed));
+        if let Some(pushed) = self.pushed_material(zone).await? {
+            return Ok(pushed);
         }
-        let pulled = within_limit(zone, self.pulled_delegation(zone).await?)?;
-        Ok(sourced(pulled, DsOrigin::Pulled))
+        let delegation = within_limit(zone, self.pulled_delegation(zone).await?)?;
+        Ok(pulled(delegation))
     }
 
     /// The secure delegation a pushed DS RRset, if there is one, makes with the zone's
@@ -172,8 +172,15 @@ where
     /// DNSKEY RRset to go with it, or none that fits beside it: it is dropped, so that the
     /// pool's answer decides. A DNSKEY query that got no reply says nothing about the DS, and
     /// asking the same upstreams for more would only wait for them twice: it is an error.
-    async fn pushed_delegation(&self, zone: &Name) -> Result<Option<Delegation>, ChainSourceError> {
-        let Some(ds) = self.pushed.ds_for(zone) else {
+    async fn pushed_material(
+        &self,
+        zone: &Name,
+    ) -> Result<Option<SourcedMaterial>, ChainSourceError> {
+        let Some(PushedDs {
+            rrset: ds,
+            expires_at,
+        }) = self.pushed.ds_for(zone)
+        else {
             return Ok(None);
         };
         let reply = self.ask(zone, RecordType::DNSKEY).await?;
@@ -182,7 +189,10 @@ where
         match delegation {
             Ok(delegation) => {
                 tracing::debug!(%zone, origin = "pushed", "DS taken from a recursor referral");
-                Ok(Some(delegation))
+                Ok(Some(SourcedMaterial {
+                    material: ZoneCutMaterial::new(zone.clone(), delegation),
+                    ds_origin: DsOrigin::Pushed { expires_at },
+                }))
             }
             Err(error) => {
                 tracing::debug!(%zone, %error, "pushed DS dropped: no usable DNSKEY");

@@ -29,8 +29,8 @@ fn a_parent_signed_ds_rrset_is_kept_for_its_child() {
     push(&store, referral(&com, &example));
 
     let ds = store.ds_for(&name("EXAMPLE.com.")).expect("pushed DS");
-    assert_eq!(ds.records, vec![example.ds_record()]);
-    assert_eq!(ds.signatures.len(), 1);
+    assert_eq!(ds.rrset.records, vec![example.ds_record()]);
+    assert_eq!(ds.rrset.signatures.len(), 1);
 }
 
 #[test]

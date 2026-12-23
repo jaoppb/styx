@@ -8,6 +8,7 @@
 //! authenticates every record against the parent's keys before relying on it.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use styx_core::Clock;
 use styx_dnssec::SignedRrset;
@@ -27,6 +28,16 @@ const BOUNDS: MapBounds = MapBounds {
     zones: 4096,
     octets: HeapBytes::new(2 * 1024 * 1024),
 };
+
+/// A DS RRset a recursor pushed, and until when it may be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushedDs {
+    /// The DS RRset and the parent's signatures over it.
+    pub rrset: SignedRrset,
+    /// The end of its lifetime, which counts from the push: the TTLs in `rrset` are those it
+    /// was pushed with.
+    pub expires_at: Instant,
+}
 
 /// DS RRsets pushed by recursor descents, keyed by the delegated zone.
 #[derive(Debug)]
@@ -49,8 +60,11 @@ impl<C: Clock> PushedReferrals<C> {
     /// its original TTL and its signatures allow (RFC 4035 §5.3.3), nor than the bound on
     /// all chain material.
     #[must_use]
-    pub fn ds_for(&self, zone: &Name) -> Option<SignedRrset> {
-        self.zones.get(zone).map(|ds| (*ds).clone())
+    pub fn ds_for(&self, zone: &Name) -> Option<PushedDs> {
+        self.zones.get(zone).map(|held| PushedDs {
+            rrset: (*held.value).clone(),
+            expires_at: held.expires_at,
+        })
     }
 
     /// Drops the DS RRset pushed for `zone`, so that the pool is asked for it instead.

@@ -28,6 +28,15 @@ pub struct MapBounds {
     pub octets: HeapBytes,
 }
 
+/// A value an [`ExpiringMap`] holds, and until when.
+#[derive(Debug)]
+pub struct Held<V> {
+    /// The value.
+    pub value: Arc<V>,
+    /// The instant from which the map no longer gives it.
+    pub expires_at: Instant,
+}
+
 /// Values keyed by zone, within [`MapBounds`], each until its own expiry.
 #[derive(Debug)]
 pub struct ExpiringMap<V, C> {
@@ -71,7 +80,7 @@ impl<V: Weighed, C: Clock> ExpiringMap<V, C> {
 
     /// The value held for `zone`, unless it has expired. Touches LRU recency.
     #[must_use]
-    pub fn get(&self, zone: &Name) -> Option<Arc<V>> {
+    pub fn get(&self, zone: &Name) -> Option<Held<V>> {
         let now = self.clock.now_monotonic();
         self.with_entries(|entries| entries.touch(zone, now))
     }
@@ -128,7 +137,7 @@ impl<V: Weighed, C: Clock> ExpiringMap<V, C> {
 }
 
 impl<V> Entries<V> {
-    fn touch(&mut self, zone: &Name, now: Instant) -> Option<Arc<V>> {
+    fn touch(&mut self, zone: &Name, now: Instant) -> Option<Held<V>> {
         let this_use = self.next_use();
         let entry = self.by_zone.get_mut(zone)?;
         if entry.expires_at <= now {
@@ -139,7 +148,10 @@ impl<V> Entries<V> {
             self.by_use.insert(this_use, name);
         }
         entry.last_use = this_use;
-        Some(Arc::clone(&entry.value))
+        Some(Held {
+            value: Arc::clone(&entry.value),
+            expires_at: entry.expires_at,
+        })
     }
 
     fn peek(&mut self, zone: &Name, now: Instant) -> Option<Arc<V>> {
@@ -220,7 +232,7 @@ mod tests {
     }
 
     fn get_u8(map: &ExpiringMap<u8, TestClock>, zone: &str) -> Option<u8> {
-        map.get(&name(zone)).as_deref().copied()
+        map.get(&name(zone)).map(|held| *held.value)
     }
 
     #[test]

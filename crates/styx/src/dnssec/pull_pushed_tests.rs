@@ -1,6 +1,8 @@
 //! What the chain source does with a DS RRset a recursor pushed: when it saves a query, and
 //! when it gives way to the pool's.
 
+use std::time::Duration;
+
 use styx_dnssec::{ChainSource, ChainSourceError, Delegation};
 use styx_proto::{DsRdata, Name, RData, RecordType, Ttl};
 use styx_testkit::ZoneScript;
@@ -26,6 +28,28 @@ async fn a_pushed_ds_rrset_saves_the_ds_query() {
         fixture.asked(),
         vec![("com.".to_string(), RecordType::DNSKEY)]
     );
+}
+
+/// A DS the parent withdrew must not go on vouching for the zone because it was first used
+/// just before its TTL ran out.
+#[tokio::test]
+async fn a_pushed_ds_used_just_before_it_expires_is_not_kept_past_its_expiry() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
+    fixture.push_ds(&root, &com, &com);
+    let asked_for_ds = || {
+        let ds_query = ("com.".to_string(), RecordType::DS);
+        fixture.asked().contains(&ds_query)
+    };
+
+    fixture.clock.advance(Duration::from_secs(299));
+    assert!(fixture.source.material_for(com.zone()).await.is_ok());
+    assert!(!asked_for_ds());
+    fixture.clock.advance(Duration::from_secs(1));
+    assert!(fixture.source.material_for(com.zone()).await.is_ok());
+
+    assert!(asked_for_ds());
 }
 
 /// A pushed DS is not authenticated. One that leaves no room for the genuine DNSKEY must not

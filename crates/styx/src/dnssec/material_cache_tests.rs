@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
+use styx_core::Clock;
 use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset, ZoneCutMaterial};
 use styx_proto::{Name, RData, RecordType, ResourceRecord, RrsigRdata, Ttl};
 
@@ -21,6 +22,12 @@ fn pulled(zone: &Name, delegation: Delegation) -> SourcedMaterial {
         material: ZoneCutMaterial::new(zone.clone(), delegation),
         ds_origin: DsOrigin::Pulled,
     }
+}
+
+/// The origin of a pushed DS that has `left` to live.
+fn pushed_for(clock: &TestClock, left: Duration) -> DsOrigin {
+    let expires_at = clock.now_monotonic().checked_add(left).unwrap();
+    DsOrigin::Pushed { expires_at }
 }
 
 /// The apex material of a fresh `com.`, every record with TTL `ttl`.
@@ -77,14 +84,15 @@ fn distrusted_material_is_gone_within_a_minute_however_often_it_is_distrusted() 
 
 #[test]
 fn distrusted_material_built_on_a_pushed_ds_is_dropped_at_once() {
-    let (_, cache) = cache();
+    let (clock, cache) = cache();
     let com = name("com.");
+    let pushed = pushed_for(&clock, Duration::from_secs(300));
     cache.keep(SourcedMaterial {
-        ds_origin: DsOrigin::Pushed,
-        ..apex(300)
+        ds_origin: pushed,
+        ..signed_delegation(300, 300)
     });
 
-    assert_eq!(cache.distrust(&com), Some(DsOrigin::Pushed));
+    assert_eq!(cache.distrust(&com), Some(pushed));
 
     assert_eq!(cache.get(&com), None);
     assert_eq!(cache.distrust(&com), None);
@@ -251,6 +259,19 @@ fn a_signed_delegation_lasts_the_shorter_of_its_ds_and_dnskey_ttls() {
     let (clock, store) = cache();
     store.keep(signed_delegation(240, 80));
     assert_lasts(&clock, &store, &name("com."), Duration::from_secs(80));
+}
+
+/// The records keep the TTLs they were pushed with, whatever is left of them.
+#[test]
+fn a_delegation_built_on_a_pushed_ds_lasts_no_longer_than_that_ds() {
+    for (ds_left, lasts) in [(10, 10), (300, 240)] {
+        let (clock, store) = cache();
+        store.keep(SourcedMaterial {
+            ds_origin: pushed_for(&clock, Duration::from_secs(ds_left)),
+            ..signed_delegation(300, 240)
+        });
+        assert_lasts(&clock, &store, &name("com."), Duration::from_secs(lasts));
+    }
 }
 
 #[test]
