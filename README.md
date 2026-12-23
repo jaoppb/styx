@@ -185,13 +185,19 @@ systemd hand the service a copy, with a drop-in (`sudo systemctl edit styx`):
 LoadCredential=privkey.pem:/etc/styx/tls/privkey.pem
 ```
 
-Then point `[tls]` at the copy, which only root and the service can read. The certificate is
-public, so `cert_path` can name a world-readable file:
+Then add a `[tls]` section that points at the copy, which only root and the service can read.
+The certificate is public, so `cert_path` can name a world-readable file:
 
 ```toml
+[tls]
+enabled = true
 cert_path = "/etc/styx/tls/fullchain.pem"
 key_path = "/run/credentials/styx.service/privkey.pem"
 ```
+
+DoT and DoH listen on the host's loopback until you set `dot_listen_addrs` and
+`doh_listen_addrs`; the [encrypted inbound guide](docs/operator/encrypted-inbound.md) covers
+them and the other `[tls]` keys.
 
 Restart the service so that both changes take effect:
 
