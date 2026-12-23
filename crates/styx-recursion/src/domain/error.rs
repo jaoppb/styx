@@ -58,7 +58,7 @@ pub enum RecursionError {
     /// Every server of a delegation answered without authority.
     #[error("lame delegation")]
     LameDelegation,
-    /// A response stayed truncated over TCP.
+    /// A response stayed truncated over TCP, or the answer it ends in would not fit there.
     #[error("response truncated over tcp")]
     Truncated,
     /// A response could not be used: undecodable, mismatched, or structurally wrong.

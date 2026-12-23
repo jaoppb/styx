@@ -6,6 +6,7 @@ use styx_core::Clock;
 use styx_proto::domain::rdata::{DnskeyRdata, DsRdata, RrsigRdata};
 use styx_proto::{Name, RData, RecordClass, RecordType, ResourceRecord};
 
+use crate::application::rrset::group_into_rrsets;
 use crate::domain::canonical::build_canonical_signed_data;
 use crate::domain::chain::SignedRrset;
 use crate::domain::policy::{AlgorithmSupport, DigestType, DnssecAlgorithm, ValidationPolicy};
@@ -160,16 +161,14 @@ impl<C: Clock> Authenticator<C> {
         let mut wildcard_claims = Vec::new();
         for rrset in rrsets {
             let SignatureMatch::Wildcard(labels) =
-                self.verify_rrset_against_keys(&rrset, &signature_list, keys, budget)?
+                self.verify_rrset_against_keys(rrset.records(), &signature_list, keys, budget)?
             else {
                 continue;
             };
-            if let Some(first) = rrset.first() {
-                wildcard_claims.push(WildcardClaim {
-                    owner: first.owner.clone(),
-                    signature_labels: labels,
-                });
-            }
+            wildcard_claims.push(WildcardClaim {
+                owner: rrset.owner().clone(),
+                signature_labels: labels,
+            });
         }
         Ok(wildcard_claims)
     }
@@ -345,20 +344,6 @@ fn is_expansion(owner: &Name, labels: u8) -> bool {
         .next()
         .is_some_and(|first| first.as_bytes() == b"*");
     !(literal_wildcard && labels.checked_add(1) == Some(owner_labels))
-}
-
-pub(crate) fn group_into_rrsets<'a>(
-    records: impl IntoIterator<Item = &'a ResourceRecord>,
-) -> Vec<Vec<&'a ResourceRecord>> {
-    let mut rrsets: HashMap<(&Name, RecordClass, RecordType), Vec<&ResourceRecord>> =
-        HashMap::new();
-    for record in records {
-        rrsets
-            .entry((&record.owner, record.rclass, record.rtype))
-            .or_default()
-            .push(record);
-    }
-    rrsets.into_values().collect()
 }
 
 #[cfg(test)]

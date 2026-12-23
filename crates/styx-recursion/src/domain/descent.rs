@@ -19,10 +19,13 @@ use crate::domain::chain_material::{ChainMaterial, SignedReferral};
 use crate::domain::classify::{classify, is_data_for, AliasKind, AliasLink, ResponseKind};
 use crate::domain::cname_chain::CnameChain;
 use crate::domain::error::RecursionError;
+use crate::domain::followed_aliases::FollowedAliases;
 use crate::domain::metrics::{MetricEvent, MinimisationVerdict};
 use crate::domain::minimisation::{BadResponse, FallbackDecision, MinimisationState};
 use crate::domain::ports::TransportError;
+use crate::domain::proof::{denial_proof, extend_rrsets, negative_proof};
 use crate::domain::topology::{Delegation, NameserverAddr, ZoneCut};
+use crate::domain::wire_size::response_fits;
 
 /// How long a `MishandlesMinimised` verdict lasts. Long enough that a broken server
 /// is not re-tested on every query, short enough that a server that gets fixed
@@ -93,7 +96,7 @@ pub struct Descent {
     cut: ZoneCut,
     minimisation: MinimisationState,
     cname_chain: CnameChain,
-    aliases: Vec<ResourceRecord>,
+    aliases: FollowedAliases,
     collected: ChainMaterial,
     events: Vec<DescentEvent>,
     outstanding: Option<Outstanding>,
@@ -112,7 +115,7 @@ impl Descent {
             original: question,
             cut,
             minimisation,
-            aliases: Vec::new(),
+            aliases: FollowedAliases::default(),
             collected: ChainMaterial::default(),
             events: Vec::new(),
             outstanding: None,
@@ -249,7 +252,7 @@ impl Descent {
                 self.on_referral(server, delegation, intermediate, budget)
             }
             ResponseKind::AuthoritativeAnswer => {
-                DescentAction::Answer(self.build_answer(message, ResponseCode::NOERROR))
+                self.answer(self.build_answer(message, ResponseCode::NOERROR))
             }
             ResponseKind::Alias(link) => self.on_alias(server, link, intermediate),
             ResponseKind::NoDataAtEmptyNonTerminal => {
@@ -324,7 +327,7 @@ impl Descent {
         if let Err(error) = self.cname_chain.push(link.target.clone()) {
             return DescentAction::Fail(error);
         }
-        self.aliases.extend(link.records);
+        self.aliases.push(&self.cut.zone, link.records, link.proof);
         self.minimisation
             .retarget(link.target.clone(), &self.cut.zone);
         DescentAction::FollowCname(link.target)
@@ -343,7 +346,7 @@ impl Descent {
                 DescentAction::Query(QueryTarget::SameServer(outstanding.server))
             }
             FallbackDecision::TryNextServer | FallbackDecision::AcceptAsGenuine => {
-                DescentAction::Answer(self.build_answer(message, ResponseCode::NXDOMAIN))
+                self.answer(self.build_answer(message, ResponseCode::NXDOMAIN))
             }
         }
     }
@@ -403,48 +406,62 @@ impl Descent {
         if !has_ds {
             return self.leave(server, Some(RecursionError::LameDelegation));
         }
-        DescentAction::Answer(self.ds_from_referral(delegation))
+        self.answer(self.ds_from_referral(delegation))
+    }
+
+    /// Ends the descent with `response`, or fails it when no message can carry the final
+    /// reply's records beside the aliases: the client then gets a SERVFAIL, not silence.
+    fn answer(&self, response: Message) -> DescentAction {
+        if response_fits(&response) {
+            return DescentAction::Answer(response);
+        }
+        tracing::debug!(zone = %self.cut.zone, "answer dropped: it does not fit one message");
+        DescentAction::Fail(RecursionError::Truncated)
     }
 
     fn ds_from_referral(&self, delegation: &Delegation) -> Message {
         let mut response = self.response_skeleton(ResponseCode::NOERROR);
-        response.answers.extend(self.aliases.iter().cloned());
-        response.answers.extend(
-            delegation
-                .ds_records()
-                .iter()
-                .filter(|record| matches!(record.rdata, RData::Ds(_)))
-                .cloned(),
-        );
+        response
+            .answers
+            .extend(self.aliases.records().iter().cloned());
+        response
+            .answers
+            .extend(delegation.ds_records().iter().cloned());
+        response
+            .authorities
+            .extend(self.aliases.proof().iter().cloned());
         response
     }
 
     /// The client's response: the alias records followed, then the records for the
-    /// final name that the answering server was entitled to give — and, only when
-    /// there are none, the negative proof (SOA, NSEC/NSEC3 and their signatures)
-    /// from its own zone. A positive answer carries no authority section: the
-    /// answer cache admits nothing else there, and nothing else is needed.
+    /// final name that the answering server was entitled to give. The authority section
+    /// carries the denial records of each alias and of the final answer, which prove a
+    /// wildcard expansion to the validator, and the SOA only when there is no final
+    /// answer. The NS set of the zone is dropped: nothing behind the recursor uses it.
     fn build_answer(&self, message: &Message, rcode: ResponseCode) -> Message {
         let target = self.target();
         let qtype = self.original.qtype;
+        let zone = &self.cut.zone;
         let mut response = self.response_skeleton(rcode);
         let records: Vec<ResourceRecord> = message
             .answers
             .iter()
             .filter(|record| record.owner == *target && is_data_for(record, qtype))
-            .filter(|record| is_in_bailiwick(&self.cut.zone, &record.owner))
+            .filter(|record| is_in_bailiwick(zone, &record.owner))
             .cloned()
             .collect();
-        if records.is_empty() {
-            response.authorities = message
-                .authorities
-                .iter()
-                .filter(|record| is_in_bailiwick(&self.cut.zone, &record.owner))
-                .filter(|record| is_negative_proof(record))
-                .cloned()
-                .collect();
-        }
-        response.answers.extend(self.aliases.iter().cloned());
+        let proof = if records.is_empty() {
+            negative_proof(zone, message)
+        } else {
+            denial_proof(zone, message)
+        };
+        response
+            .authorities
+            .extend(self.aliases.proof().iter().cloned());
+        extend_rrsets(&mut response.authorities, proof);
+        response
+            .answers
+            .extend(self.aliases.records().iter().cloned());
         response.answers.extend(records);
         response
     }
@@ -457,19 +474,6 @@ impl Descent {
         let mut response = Message::new(header);
         response.questions.push(self.original.clone());
         response
-    }
-}
-
-fn is_negative_proof(record: &ResourceRecord) -> bool {
-    let proof = |rtype| {
-        matches!(
-            rtype,
-            RecordType::SOA | RecordType::NSEC | RecordType::NSEC3
-        )
-    };
-    match &record.rdata {
-        RData::Rrsig(signature) => proof(signature.type_covered()),
-        _ => proof(record.rtype),
     }
 }
 

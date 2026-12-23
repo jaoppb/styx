@@ -58,7 +58,8 @@ this document revises.
   caller hands it to a detached task that records its own results and removes its own
   bookkeeping, and every caller waits under its own deadline. A caller that is cancelled
   or times out then strands no one, leaks no entry and cannot make a shared result count
-  once per waiter. See `styx-recursion`'s `application::single_flight`.
+  once per waiter. See `styx-core`'s `SingleFlight` (used by `styx-recursion`'s
+  `application::single_flight`).
 - **No indexing, no unchecked arithmetic.** `indexing_slicing` and `arithmetic_side_effects`
   are denied workspace-wide. Route every raw offset computation through one audited,
   bounds-checked primitive per crate — `styx-proto`'s `application::cursor::Cursor` is the
@@ -108,7 +109,7 @@ styx/
 │   │   └── src/
 │   │       ├── domain/         # Clock, Sleeper, Upstream, UpstreamId, UpstreamResponse, errors,
 │   │       │                   # toml_key (format_toml_key for config error messages)
-│   │       ├── infrastructure/ # SystemClock, SystemSleeper
+│   │       ├── infrastructure/ # SystemClock, SystemSleeper, SingleFlight
 │   │       └── test_util/      # TestClock, TestSleeper (test-support feature)
 │   ├── styx-net/               # Shared foundation: the one outbound Do53 client
 │   │   └── src/
@@ -134,7 +135,8 @@ styx/
 │   │   └── fuzz/               # cargo-fuzz targets: stream framing, DoH request extraction
 │   ├── styx-recursion/         # Iterative recursor behind the Upstream port
 │   │   ├── src/
-│   │   │   ├── domain/         # Descent, minimisation, classification, topology, ports
+│   │   │   ├── domain/         # Descent, minimisation, classification, proof (the DNSSEC
+│   │   │   │                   # records an answer keeps), topology, ports
 │   │   │   ├── application/    # Recursor, descent driver, exchange task, selection,
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
@@ -142,10 +144,12 @@ styx/
 │   ├── styx-filtering/         # Filtering & blocklist policy engine (skeleton)
 │   │   └── src/{domain, application, infrastructure}/
 │   └── styx-dnssec/            # DNSSEC validation engine and denial-of-existence verifier
+│       ├── differential/       # corpus of names with expected verdicts (6d.7)
 │       └── src/
 │           ├── domain/         # Wire canonicalization, crypto signatures, NSEC/NSEC3,
 │           │                   # chain material (Delegation), policy, verdicts
-│           ├── application/    # Validator, authenticator, descent walker, denial verifier
+│           ├── application/    # Validator, authenticator, claimed_signer, descent walker,
+│           │                   # denial verifier
 │           └── infrastructure/ # Pinned/file trust anchors, in-memory chain source
 ├── config/                     # named.root (IANA) and an example styx.toml
 └── xtask/                      # Gate tasks (deps, hickory, module-size) and the

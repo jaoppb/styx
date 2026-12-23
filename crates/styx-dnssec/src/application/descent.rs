@@ -10,8 +10,8 @@ use crate::application::authenticator::{Authenticator, VerificationBudget};
 use crate::domain::chain::{Delegation, ZoneCutMaterial};
 use crate::domain::denial::DenialProof;
 use crate::domain::ports::ChainSource;
-use crate::domain::trust_anchor::{TrustAnchor, TrustAnchors};
-use crate::domain::verdict::{ValidationOutcome, VerdictReason};
+use crate::domain::trust_anchor::TrustAnchors;
+use crate::domain::verdict::{ValidationOutcome, ValidationVerdict, VerdictReason};
 
 /// Maximum `ChainSource::material_for` calls per descent (127-label DNS name maximum).
 const MAX_DESCENT_PROBES: usize = 127;
@@ -62,14 +62,9 @@ impl AnchoredZone {
     /// The deepest anchored zone that encloses `qname`, with every anchor configured
     /// for it, so that a rollover's old and new anchors both count.
     fn closest(qname: &Name, anchors: &TrustAnchors) -> Option<Self> {
-        let anchors = anchors.as_slice();
-        let zone = anchors
-            .iter()
-            .map(TrustAnchor::owner)
-            .filter(|owner| qname.is_subdomain_of(owner))
-            .max_by_key(|owner| owner.label_count())?
-            .clone();
+        let zone = anchors.closest_zone(qname)?.clone();
         let vouchers = anchors
+            .as_slice()
             .iter()
             .filter(|anchor| anchor.owner() == &zone)
             .map(|anchor| anchor.ds().clone())
@@ -171,6 +166,7 @@ async fn authenticate_anchored_zone<C: Clock, S: ChainSource>(
         authenticator.authenticate_keys(&anchored.zone, dnskey, &anchored.vouchers, budget)
     }
     .await;
+    log_failed_cut(&anchored.zone, &result);
     cache.insert(anchored.zone.clone(), result.clone().map(CutStep::Child));
     result
 }
@@ -198,8 +194,27 @@ async fn step_cached<C: Clock, S: ChainSource>(
         )
     }
     .await;
+    log_failed_cut(next_zone, &result);
     cache.insert(next_zone.clone(), result.clone());
     result
+}
+
+/// The verdict names the question asked; only these events name the zone that ended the
+/// descent.
+fn log_failed_cut<T>(zone: &Name, step: &Result<T, ValidationOutcome>) {
+    let Err(outcome) = step else {
+        return;
+    };
+    let reason = outcome.reason;
+    match outcome.verdict {
+        ValidationVerdict::Bogus => {
+            tracing::debug!(%zone, ?reason, "DNSSEC chain broken at zone cut");
+        }
+        ValidationVerdict::Indeterminate => {
+            tracing::debug!(%zone, ?reason, "DNSSEC chain undecided at zone cut");
+        }
+        ValidationVerdict::Secure | ValidationVerdict::Insecure => {}
+    }
 }
 
 async fn fetch_material<S: ChainSource>(
@@ -207,11 +222,11 @@ async fn fetch_material<S: ChainSource>(
     zone: &Name,
 ) -> Result<ZoneCutMaterial, ValidationOutcome> {
     let material = chain_source.material_for(zone).await.map_err(|error| {
-        tracing::warn!(%zone, %error, "DNSSEC chain material unavailable");
+        tracing::debug!(%zone, %error, "DNSSEC chain material unavailable");
         ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable)
     })?;
     if !material.zone.eq_ignore_case(zone) {
-        tracing::warn!(
+        tracing::debug!(
             requested = %zone,
             described = %material.zone,
             "chain material describes another name"
@@ -311,7 +326,7 @@ fn verify_ds_denial<C: Clock>(
         authenticator.policy().nsec3_max_iterations,
     );
     result.map_err(|error| {
-        tracing::warn!(%zone, %error, "DS-absence denial proof failed verification");
+        tracing::debug!(%zone, %error, "DS-absence denial proof failed verification");
         ValidationOutcome::from(error)
     })
 }

@@ -95,4 +95,13 @@ impl TrustAnchors {
     pub fn as_slice(&self) -> &[TrustAnchor] {
         &self.anchors
     }
+
+    /// The deepest anchored zone that encloses `name`.
+    pub(crate) fn closest_zone(&self, name: &Name) -> Option<&Name> {
+        self.anchors
+            .iter()
+            .map(TrustAnchor::owner)
+            .filter(|owner| name.is_subdomain_of(owner))
+            .max_by_key(|owner| owner.label_count())
+    }
 }
