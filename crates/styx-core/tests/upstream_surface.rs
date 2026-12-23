@@ -115,6 +115,8 @@ fn the_scan_finds_a_chain_material_member() {
         "fn proofs(&self) -> Vec<Record> { Vec::new() }",
         "fn rrsigs(&self) -> Vec<Record> { Vec::new() }",
         "fn records(&self) -> Vec<RRSIG> { Vec::new() }",
+        "fn records(&self) -> Vec<RRSIGs>;",
+        "fn records(&self) -> Vec<DSs>;",
         "const DS: u16 = 43;",
         "fn nsec3s(&self) -> Vec<Record>;",
     ] {
@@ -161,7 +163,8 @@ fn code_words(source: &str) -> Vec<String> {
 }
 
 /// Splits where a capital follows a lower-case letter or digit, and before the last capital
-/// of an acronym that a word follows: `DSRecord` is `ds` and `record`, `RRSIG` is one word.
+/// of an acronym that a word follows: `DSRecord` is `ds` and `record`, `RRSIG` is one word. A
+/// lone `s` is the plural of the acronym, not a word: `RRSIGs` is `rrsigs`.
 fn camel_parts(part: &str) -> Vec<String> {
     let letters: Vec<char> = part.chars().collect();
     let mut parts = Vec::new();
@@ -170,7 +173,9 @@ fn camel_parts(part: &str) -> Vec<String> {
         let previous = index.checked_sub(1).and_then(|before| letters.get(before));
         let next = index.checked_add(1).and_then(|after| letters.get(after));
         let after_word = previous.is_some_and(|before| !before.is_ascii_uppercase());
-        let before_word = next.is_some_and(char::is_ascii_lowercase);
+        let after_next = index.checked_add(2).and_then(|after| letters.get(after));
+        let is_plural = next == Some(&'s') && !after_next.is_some_and(char::is_ascii_lowercase);
+        let before_word = next.is_some_and(char::is_ascii_lowercase) && !is_plural;
         if letter.is_ascii_uppercase() && previous.is_some() && (after_word || before_word) {
             parts.push(std::mem::take(&mut current));
         }

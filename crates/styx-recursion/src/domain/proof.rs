@@ -6,38 +6,31 @@ use std::collections::HashMap;
 use styx_proto::{Message, Name, RData, RecordType, ResourceRecord};
 
 use crate::domain::bailiwick::is_in_bailiwick;
+use crate::domain::wire_size::records_fit;
 
 /// The most proof records taken from one reply. The largest real proof, an NXDOMAIN with a
 /// SOA and three NSEC3 RRsets, takes 16 when each is signed three times over.
 pub(crate) const MAX_REPLY_PROOF: usize = 32;
 
-/// The most proof records held for the aliases of one descent. With the final reply's own,
-/// they stay well under the 64 KiB a response can carry.
-pub(crate) const MAX_ALIAS_PROOF: usize = 64;
+/// The most octets, names uncompressed, that the proof taken from one reply has: 16 records
+/// with 4096-bit RSA signatures take about half of it.
+pub(crate) const MAX_REPLY_PROOF_WIRE: usize = 16 * 1024;
 
 /// The NSEC and NSEC3 records of `message`, with their signatures, that a server for
 /// `zone` may speak for. Beside a wildcard-expanded RRset they prove that nothing closer to
 /// the asked name exists (RFC 4035 section 3.1.3.3), and without them it is Bogus.
 ///
-/// Empty when there are more than [`MAX_REPLY_PROOF`]: the server chooses how many it sends,
-/// and some of them would be a broken proof.
+/// Empty when they pass [`MAX_REPLY_PROOF`] or [`MAX_REPLY_PROOF_WIRE`]: the server chooses
+/// how much it sends, and some of it would be a broken proof.
 pub(crate) fn denial_proof(zone: &Name, message: &Message) -> Vec<ResourceRecord> {
     authorities_of(zone, message, &[RecordType::NSEC, RecordType::NSEC3])
 }
 
 /// What a negative answer rests on: its [`denial_proof`] and the SOA that times it, under
-/// the same limit.
+/// the same limits.
 pub(crate) fn negative_proof(zone: &Name, message: &Message) -> Vec<ResourceRecord> {
     let types = [RecordType::SOA, RecordType::NSEC, RecordType::NSEC3];
     authorities_of(zone, message, &types)
-}
-
-/// Adds the `proof` of one more alias to those `held`, or leaves it out whole when they could
-/// pass [`MAX_ALIAS_PROOF`] together.
-pub(crate) fn hold_alias_proof(held: &mut Vec<ResourceRecord>, proof: Vec<ResourceRecord>) {
-    if held.len().saturating_add(proof.len()) <= MAX_ALIAS_PROOF {
-        extend_rrsets(held, proof);
-    }
 }
 
 /// Appends the RRsets of `records`, all from one reply, that `kept` does not hold yet. One
@@ -55,29 +48,23 @@ pub(crate) fn extend_rrsets(kept: &mut Vec<ResourceRecord>, records: Vec<Resourc
     let replaces = |record: &ResourceRecord| {
         offered.has_signed(record) && held.contains(record) && !held.has_signed(record)
     };
-    let mut stale = kept.iter().map(replaces).collect::<Vec<_>>().into_iter();
-    let taken: Vec<bool> = records
-        .iter()
-        .map(|record| !held.contains(record) || replaces(record))
-        .collect();
-    kept.retain(|_| !stale.next().unwrap_or(false));
+    kept.retain(|record| !replaces(record));
     kept.extend(
         records
             .into_iter()
-            .zip(taken)
-            .filter_map(|(record, is_taken)| is_taken.then_some(record)),
+            .filter(|record| !held.contains(record) || replaces(record)),
     );
 }
 
 /// The RRsets of a list of records. An RRset and the signatures over it count as one set, so
 /// that neither is kept from one reply and the other appended from the next.
-struct RrsetIndex<'a> {
-    sets: HashMap<RrsetKey<'a>, RrsetParts>,
+struct RrsetIndex {
+    sets: HashMap<RrsetKey, RrsetParts>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct RrsetKey<'a> {
-    owner: &'a Name,
+struct RrsetKey {
+    owner: Name,
     covered: RecordType,
 }
 
@@ -87,9 +74,9 @@ struct RrsetParts {
     has_signature: bool,
 }
 
-impl<'a> RrsetIndex<'a> {
-    fn of(records: &'a [ResourceRecord]) -> Self {
-        let mut sets: HashMap<RrsetKey<'a>, RrsetParts> = HashMap::new();
+impl RrsetIndex {
+    fn of(records: &[ResourceRecord]) -> Self {
+        let mut sets: HashMap<RrsetKey, RrsetParts> = HashMap::new();
         for record in records {
             let parts = sets.entry(RrsetKey::of(record)).or_default();
             if matches!(record.rdata, RData::Rrsig(_)) {
@@ -114,10 +101,10 @@ impl<'a> RrsetIndex<'a> {
     }
 }
 
-impl<'a> RrsetKey<'a> {
-    fn of(record: &'a ResourceRecord) -> Self {
+impl RrsetKey {
+    fn of(record: &ResourceRecord) -> Self {
         Self {
-            owner: &record.owner,
+            owner: record.owner.clone(),
             covered: covered_type(record),
         }
     }
@@ -144,6 +131,11 @@ fn authorities_of(zone: &Name, message: &Message, types: &[RecordType]) -> Vec<R
         .take(MAX_REPLY_PROOF.saturating_add(1))
         .collect();
     if proof.len() > MAX_REPLY_PROOF {
+        tracing::debug!(%zone, limit = MAX_REPLY_PROOF, "denial proof dropped: too many records");
+        return Vec::new();
+    }
+    if !records_fit(MAX_REPLY_PROOF_WIRE, proof.iter().copied()) {
+        tracing::debug!(%zone, limit = MAX_REPLY_PROOF_WIRE, "denial proof dropped: too many octets");
         return Vec::new();
     }
     proof.into_iter().cloned().collect()

@@ -305,6 +305,7 @@ fn a_dname_link_carries_the_dname_signature_and_no_other() {
         dname.clone(),
         signature.clone(),
         rrsig("old.example.", RecordType::A),
+        rrsig("other.example.", DNAME),
         synthesized.clone(),
     ];
 

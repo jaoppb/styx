@@ -1,16 +1,13 @@
 //! DNSSEC validator walking chains of trust from anchors to responses.
 
 use styx_core::Clock;
-use styx_proto::{Message, Name, Question, RData, ResourceRecord, ResponseCode};
+use styx_proto::{Message, Name, Question, RData, ResponseCode};
 use tracing::Instrument;
 
-use crate::application::authenticator::{
-    group_into_rrsets, Authenticator, VerificationBudget, WildcardClaim,
-};
-use crate::application::denial_verifier::{
-    authenticated_denial_proof, denial_outcome, verify_denial_proofs,
-};
+use crate::application::authenticator::{Authenticator, VerificationBudget, WildcardClaim};
+use crate::application::denial_verifier::{denial_outcome, verify_denial_proofs, DenialProofs};
 use crate::application::descent::{walk_chain_descent, DescentCache, SecureZone};
+use crate::application::rrset::group_into_rrsets;
 use crate::application::subject::{SectionRrset, Subject};
 use crate::domain::answer_chain::{AnswerChain, ChainEnd, ChainLink};
 use crate::domain::denial::DenialStrength;
@@ -92,6 +89,7 @@ impl<C: Clock> Validator<C> {
             chain_source,
             budget: VerificationBudget::from_policy(self.authenticator.policy()),
             zone_cache: DescentCache::default(),
+            denial_proofs: DenialProofs::default(),
         };
         let mut combined = ValidationOutcome::secure(VerdictReason::AnchorMatched);
         // Secure is the identity of `weakest`, so the first real outcome replaces it.
@@ -150,10 +148,8 @@ impl<C: Clock> Validator<C> {
             .authorities
             .iter()
             .filter(|record| !matches!(record.rdata, RData::Rrsig(_)));
-        for records in group_into_rrsets(data) {
-            let Some(rrset) = SectionRrset::authority(records, message) else {
-                continue;
-            };
+        for rrset in group_into_rrsets(data) {
+            let rrset = SectionRrset::authority(rrset, message);
             let outcome = self.verify(&Subject::Rrset(rrset), message, state).await;
             if outcome.verdict != ValidationVerdict::Secure {
                 return Some(outcome);
@@ -196,8 +192,16 @@ impl<C: Clock> Validator<C> {
             Err(outcome) => return outcome,
         };
         match refused {
-            Some(attempt) if attempt.zone.as_ref() == Some(&zone.zone) => attempt.outcome,
-            _ => self.verify_in(&zone, subject, message, &mut state.budget),
+            Some(attempt) if attempt.zone.as_ref() == Some(&zone.zone) => {
+                tracing::debug!(
+                    zone = %zone.zone,
+                    %search,
+                    reason = ?attempt.outcome.reason,
+                    "full DNSSEC chain descent ended in the refused zone, keeping its outcome"
+                );
+                attempt.outcome
+            }
+            _ => self.verify_in(&zone, subject, message, state),
         }
     }
 
@@ -211,7 +215,7 @@ impl<C: Clock> Validator<C> {
     ) -> Attempt {
         match self.descend(name, state).await {
             Ok(zone) => Attempt {
-                outcome: self.verify_in(&zone, subject, message, &mut state.budget),
+                outcome: self.verify_in(&zone, subject, message, state),
                 zone: Some(zone.zone),
             },
             Err(outcome) => Attempt {
@@ -221,47 +225,50 @@ impl<C: Clock> Validator<C> {
         }
     }
 
-    fn verify_in(
+    fn verify_in<S>(
         &self,
         secure: &SecureZone,
         subject: &Subject<'_>,
         message: &Message,
-        budget: &mut VerificationBudget,
+        state: &mut ValidationState<'_, S>,
     ) -> ValidationOutcome {
         match subject {
-            Subject::Rrset(rrset) => self.verify_rrset_in(secure, rrset, message, budget),
+            Subject::Rrset(rrset) => self.verify_rrset_in(secure, rrset, message, state),
             Subject::Absence { target, qtype } => verify_denial_proofs(
                 &self.authenticator,
-                &secure.zone,
+                secure,
                 target,
                 *qtype,
                 message,
-                &secure.keys,
-                budget,
+                &mut state.denial_proofs,
+                &mut state.budget,
             ),
         }
     }
 
-    fn verify_rrset_in(
+    fn verify_rrset_in<S>(
         &self,
         secure: &SecureZone,
         rrset: &SectionRrset<'_>,
         message: &Message,
-        budget: &mut VerificationBudget,
+        state: &mut ValidationState<'_, S>,
     ) -> ValidationOutcome {
+        if rrset.is_authority && state.denial_proofs.hold(&secure.zone, &rrset.rrset) {
+            return ValidationOutcome::secure(VerdictReason::AnchorMatched);
+        }
         let claims = match self.authenticator.authenticate_rrsets(
-            rrset.records.iter().copied(),
+            rrset.rrset.records().iter().copied(),
             rrset.signatures(),
             &secure.keys,
-            budget,
+            &mut state.budget,
         ) {
             Ok(claims) => claims,
             Err(reason) => return ValidationOutcome::bogus(reason),
         };
-        if !claims.is_empty() && !rrset.may_be_expanded {
+        if !claims.is_empty() && rrset.is_authority {
             return ValidationOutcome::bogus(VerdictReason::NoValidRrsig);
         }
-        match self.verify_wildcard_claims(&secure.zone, &claims, message, &secure.keys, budget) {
+        match self.verify_wildcard_claims(secure, &claims, message, state) {
             Ok(DenialStrength::Proven) => ValidationOutcome::secure(VerdictReason::AnchorMatched),
             Ok(DenialStrength::OptOut) => denial_outcome(DenialStrength::OptOut),
             Err(outcome) => outcome,
@@ -285,24 +292,27 @@ impl<C: Clock> Validator<C> {
         .await
     }
 
-    fn verify_wildcard_claims(
+    fn verify_wildcard_claims<S>(
         &self,
-        zone: &Name,
+        secure: &SecureZone,
         claims: &[WildcardClaim],
         message: &Message,
-        dnskeys: &[ResourceRecord],
-        budget: &mut VerificationBudget,
+        state: &mut ValidationState<'_, S>,
     ) -> Result<DenialStrength, ValidationOutcome> {
         if claims.is_empty() {
             return Ok(DenialStrength::Proven);
         }
-        let proof =
-            authenticated_denial_proof(&self.authenticator, zone, message, dnskeys, budget)?;
+        let proof = state.denial_proofs.authenticated(
+            &self.authenticator,
+            secure,
+            message,
+            &mut state.budget,
+        )?;
         let cap = self.authenticator.policy().nsec3_max_iterations;
         let mut strength = DenialStrength::Proven;
         for claim in claims {
             let claimed = proof
-                .verify_wildcard_expansion(zone, &claim.owner, claim.signature_labels, cap)
+                .verify_wildcard_expansion(&secure.zone, &claim.owner, claim.signature_labels, cap)
                 .map_err(ValidationOutcome::from)?;
             if claimed == DenialStrength::OptOut {
                 strength = DenialStrength::OptOut;
@@ -317,6 +327,7 @@ struct ValidationState<'a, S> {
     chain_source: &'a S,
     budget: VerificationBudget,
     zone_cache: DescentCache,
+    denial_proofs: DenialProofs,
 }
 
 /// What one zone made of a subject; `zone` is `None` when the descent did not reach it.
