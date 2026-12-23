@@ -139,6 +139,30 @@ fn denial_records_without_standing_are_still_reported_as_forgeries() {
     }
 }
 
+/// The signature has standing; the denial record beside it is not what it signs.
+#[test]
+fn a_denial_record_beside_a_signature_over_another_type_is_still_reported_as_a_forgery() {
+    for denial in denials() {
+        let owner = "0.example.com.";
+        let authorities = vec![
+            record(owner, denial),
+            rrsig(owner, RecordType::A, "example.com."),
+        ];
+        let answers = vec![address("a.example.com.")];
+
+        let outcome = evaluate(&response("a.example.com.", answers, authorities));
+
+        let labelled = |reason| (owner.to_owned(), reason);
+        assert_eq!(
+            rejections(&outcome),
+            [
+                labelled(RejectReason::OutOfBailiwick),
+                labelled(RejectReason::UnstoredProof),
+            ]
+        );
+    }
+}
+
 fn assert_reported_as_forgeries(authorities: Vec<ResourceRecord>) {
     let sent = authorities.len();
     let answers = vec![address("a.example.com.")];
