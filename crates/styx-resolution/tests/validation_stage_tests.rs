@@ -17,12 +17,10 @@ use harness::validation::{
     BOGUS_WARNED, INSECURE, QUERY_TIMEOUT, RECORD_TTL, SECURE, VALIDATING,
 };
 use harness::{single_forwarder_pool, DnsClient, TestClock, TestServer};
-use styx_core::Clock;
 use styx_proto::{RData, RecordClass, RecordType, ResourceRecord, ResponseCode, Ttl};
 use styx_resolution::{
-    AllowAllFilter, AnswerCache, CacheStage, ClientId, ConditionalRoute, ConditionalRoutes,
-    DiscardObserver, MaxResponseSize, NoLocalRecords, RequestContext, ShardedAnswerCache,
-    TerminalHandler, Transport, TtlPolicy, Validation,
+    AllowAllFilter, AnswerCache, CacheStage, ConditionalRoute, ConditionalRoutes, DiscardObserver,
+    NoLocalRecords, ResolutionOutcome, ShardedAnswerCache, TerminalHandler, TtlPolicy, Validation,
 };
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
@@ -176,15 +174,7 @@ async fn a_secure_answer_to_an_uncacheable_question_carries_ad_and_is_not_admitt
 async fn the_validator_is_given_the_requests_own_deadline() {
     let validator = ScriptedValidator::new(SECURE);
     let fixture = Fixture::boot(Arc::clone(&validator), 3600).await;
-    let received_at = fixture.clock.now_monotonic();
-    let request = RequestContext::new(
-        query(VALIDATING),
-        ClientId::from_socket_addr(fixture.server.udp_addr()),
-        Transport::Udp,
-        MaxResponseSize::classic(),
-        MaxResponseSize::classic(),
-        received_at,
-    );
+    let request = fixture.request(query(VALIDATING));
     fixture.clock.advance(Duration::from_millis(700));
 
     fixture
@@ -194,8 +184,39 @@ async fn the_validator_is_given_the_requests_own_deadline() {
         .expect("answer");
 
     let deadline = *validator.deadline.lock().expect("deadline lock");
-    assert_eq!(deadline, received_at.checked_add(QUERY_TIMEOUT));
+    assert_eq!(deadline, request.received_at.checked_add(QUERY_TIMEOUT));
     fixture.shutdown().await;
+}
+
+/// The outcome is what the query log sees, so it must not call an answer cacheable that the
+/// stage kept out of the cache.
+#[tokio::test]
+async fn the_outcome_says_whether_the_answer_may_be_cached() {
+    let floor = Ttl::from_secs(6);
+    let ttl = TtlPolicy::new(floor, Ttl::from_secs(3600), Ttl::from_secs(3600)).expect("policy");
+    for (verdict, checking_disabled, expected) in [
+        (SECURE, false, true),
+        (BOGUS_REFUSED, true, false),
+        (BOGUS_WARNED, false, false),
+    ] {
+        let validator = ScriptedValidator::new(verdict);
+        let script = script_of(signed_answer(3600));
+        let fixture = Fixture::boot_with(validator, script, ttl).await;
+        let request = fixture.request(query(Asked {
+            checking_disabled,
+            ..VALIDATING
+        }));
+
+        let response = fixture.stage.handle_terminal(&request).await;
+
+        let outcome = response.expect("answer").into_parts().outcome;
+        assert!(
+            matches!(outcome, ResolutionOutcome::Resolved { cacheable, .. } if cacheable == expected),
+            "{verdict:?}: {outcome:?}"
+        );
+        assert_eq!(fixture.cache.stats().admitted, u64::from(expected));
+        fixture.shutdown().await;
+    }
 }
 
 const LOCAL: &str = "nas.lan.";
