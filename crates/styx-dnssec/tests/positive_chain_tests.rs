@@ -10,7 +10,7 @@ use styx_proto::domain::rdata::{DsRdata, NsecRdata, TypeBitmap};
 use styx_proto::{Name, RData, RecordType};
 use support::{
     a_record, clock, clock_at, mark_non_cuts, name, query, record, StaticAnchorSource, ZoneKey,
-    DIGEST_SHA256,
+    DIGEST_SHA256, EXPIRATION,
 };
 
 fn signed_root_answer(root_key: &ZoneKey) -> styx_proto::Message {
@@ -85,7 +85,7 @@ async fn test_expired_signature_fails() {
     let anchors = StaticAnchorSource::new(vec![root_key.anchor()]);
 
     let validator = Validator::new(
-        clock_at(1_700_000_500),
+        clock_at(u64::from(EXPIRATION).saturating_add(1)),
         ValidationPolicy::default(),
         anchors.anchors.clone(),
     );

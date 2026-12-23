@@ -23,6 +23,9 @@ use support::{
     a_record, base32hex_encode, clock, clock_at, name, query, record, EXPIRATION, INCEPTION,
 };
 
+/// The expiration [`RSA_1024_SIG_HEX`] was made over.
+const RSA_1024_SIG_EXPIRATION: u32 = 1_700_000_200;
+
 const RSA_1024_SIG_HEX: &str = "\
 3aa832912f48c3ca8dea227991d6894724e2cc4d45739eb3a3d6350c0ff3081570f1997ac9e1cce26bf0efe5a5e23ef\
 173959c8dfb05af8ee9935de7b6872956696876175bb65a06c9e34540dacdc0745ece8cb75e1db8f8c929a486e4f5b9\
@@ -209,7 +212,7 @@ async fn test_rsasha256_2048_and_1024_legacy_positive_and_flipped_signature() {
         DnssecAlgorithm::RSASHA256.value(),
         3,
         300,
-        EXPIRATION,
+        RSA_1024_SIG_EXPIRATION,
         INCEPTION,
         dnskey.key_tag(),
         zone.clone(),

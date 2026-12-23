@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use styx_core::test_util::TestClock;
 use styx_core::{SystemSleeper, Upstream, UpstreamId};
-use styx_dnssec::{FailureMode, ValidationPolicy};
+use styx_dnssec::{FailureMode, TrustAnchors, ValidationPolicy};
 use styx_proto::{Header, Message, Opcode, Opt, Question, RecordClass, RecordType};
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
@@ -16,7 +16,7 @@ use styx_resolution::{
 };
 use styx_testkit::{DnsClient, FakeNameServer, ZoneScript};
 
-use super::test_zone::{a_record, name, nsec, ZoneKey};
+use super::test_zone::{a_record, dnskey_answer, name, nsec, zone_key, ZoneKey};
 use super::{test_log, validator_over, DnssecValidator, PushedReferrals};
 
 /// A name [`signed_world`] answers Secure.
@@ -47,7 +47,7 @@ pub type ForwarderPool = UpstreamPool<OrderedFailover, Do53Forwarder<TestClock>,
 /// What a validating forwarder answers for a signed `com.` under `root`: the chain from the
 /// root down, a signed `www.com.`, and `bogus.com.` signed by a key nobody published.
 pub fn signed_world(root: &ZoneKey, com: &ZoneKey) -> ZoneScript {
-    let forger = ZoneKey::generate("com.");
+    let forger = zone_key("com.");
     let www = name(SIGNED);
     let bogus = name(BOGUS);
     let not_a_cut = |owner: &str| {
@@ -61,12 +61,16 @@ pub fn signed_world(root: &ZoneKey, com: &ZoneKey) -> ZoneScript {
         .origin("com.", 300)
         .denial(SIGNED, RecordType::DS, not_a_cut(SIGNED))
         .denial(BOGUS, RecordType::DS, not_a_cut(BOGUS))
-        .answer(BOGUS, RecordType::A, forger.signed(vec![a_record(&bogus)]));
+        .answer(
+            BOGUS,
+            RecordType::A,
+            forger.signed(vec![a_record(&bogus, 7)]),
+        );
     let chain = [
-        (".", RecordType::DNSKEY, root.dnskey_rrset()),
+        (".", RecordType::DNSKEY, dnskey_answer(root)),
         ("com.", RecordType::DS, root.signed(vec![com.ds_record()])),
-        ("com.", RecordType::DNSKEY, com.dnskey_rrset()),
-        (SIGNED, RecordType::A, com.signed(vec![a_record(&www)])),
+        ("com.", RecordType::DNSKEY, dnskey_answer(com)),
+        (SIGNED, RecordType::A, com.signed(vec![a_record(&www, 7)])),
     ];
     for (owner, rtype, records) in chain {
         script = script.answer(owner, rtype, records);
@@ -98,8 +102,8 @@ pub fn push_referral(pushed: &PushedReferrals<TestClock>, referral: SignedReferr
 /// The referral to `child` that `parent` signed, carrying the DS of `ds`'s key.
 pub fn referral(parent: &ZoneKey, child: &ZoneKey, ds: &ZoneKey) -> SignedReferral {
     SignedReferral {
-        parent_zone: parent.zone().clone(),
-        child_zone: child.zone().clone(),
+        parent_zone: parent.zone.clone(),
+        child_zone: child.zone.clone(),
         ds_records: parent.signed(vec![ds.ds_record()]),
     }
 }
@@ -170,7 +174,7 @@ pub async fn serve<U: Upstream + Clone + 'static>(
         pushed,
         clock,
         Duration::from_secs(1),
-        root.anchors(),
+        TrustAnchors::new(root.anchor()),
         policy,
     );
     let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(clock)));

@@ -22,7 +22,9 @@ use styx_recursion::infrastructure::sinks::DiagnosticsStore;
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::test_support::{ask, pool_of, serve, TestServer};
-use super::test_zone::{a_record, clock, lone_nsec3, name, nsec, record, ZoneKey};
+use super::test_zone::{
+    a_record, clock, dnskey_answer, lone_nsec3, name, nsec, record, zone_key, ZoneKey,
+};
 use super::{PushedReferrals, ReferralSink};
 
 const ROOT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
@@ -48,15 +50,15 @@ impl Internet {
     /// The internet `com` belongs to, and a server that recurses through it and refuses what
     /// is Bogus.
     async fn boot(com: &ZoneKey, com_script: ZoneScript) -> Self {
-        let root = ZoneKey::generate(".");
-        let org = ZoneKey::generate("org.");
+        let root = zone_key(".");
+        let org = zone_key("org.");
         let host = name("host.org.");
         let org_script = ZoneScript::new()
-            .answer("org.", RecordType::DNSKEY, org.dnskey_rrset())
+            .answer("org.", RecordType::DNSKEY, dnskey_answer(&org))
             .answer(
                 "host.org.",
                 RecordType::A,
-                org.signed(vec![a_record(&host)]),
+                org.signed(vec![a_record(&host, 7)]),
             );
         let start = |address: Ipv4Addr, port: u16, script| {
             let address = SocketAddr::from((address, port));
@@ -65,7 +67,7 @@ impl Internet {
         let root_server = start(ROOT, 0, root_script(&root, com, &org)).await.unwrap();
         // A referral carries only an address, so every server listens on one port.
         let port = root_server.udp_addr().port();
-        let com_script = com_script.answer("com.", RecordType::DNSKEY, com.dnskey_rrset());
+        let com_script = com_script.answer("com.", RecordType::DNSKEY, dnskey_answer(com));
         let zones = [
             start(COM, port, com_script).await.unwrap(),
             start(ORG, port, org_script).await.unwrap(),
@@ -92,7 +94,7 @@ fn root_script(root: &ZoneKey, com: &ZoneKey, org: &ZoneKey) -> ZoneScript {
     ZoneScript::new()
         .answer(".", RecordType::NS, vec![ns])
         .extra_glue("ns.root.", ROOT)
-        .answer(".", RecordType::DNSKEY, root.dnskey_rrset())
+        .answer(".", RecordType::DNSKEY, dnskey_answer(root))
         .refer("com.", "ns.com.", COM)
         .authority("com.", com_ds)
         .refer("org.", "ns.org.", ORG)
@@ -133,7 +135,7 @@ fn assert_secure(reply: &Message) {
 /// Two zones each sign their link of the chain, and two descents fetch them.
 #[tokio::test]
 async fn a_signed_alias_into_another_zone_is_secure() {
-    let com = ZoneKey::generate("com.");
+    let com = zone_key("com.");
     let alias = record(&name("www.com."), RData::Cname(name("host.org.")));
     let script = ZoneScript::new().answer("www.com.", RecordType::CNAME, com.signed(vec![alias]));
     let internet = Internet::boot(&com, script).await;
@@ -154,8 +156,8 @@ async fn a_signed_alias_into_another_zone_is_secure() {
 
 /// `any.wild.com.` expanded from a wildcard, beside `nothing_closer` as the proof.
 fn wildcard_script(com: &ZoneKey, nothing_closer: ResourceRecord) -> ZoneScript {
-    let expanded = a_record(&name("any.wild.com."));
-    let rrsig = com.sign_expanded(std::slice::from_ref(&expanded), &name("wild.com."));
+    let expanded = a_record(&name("any.wild.com."), 7);
+    let rrsig = com.sign_wildcard(std::slice::from_ref(&expanded), 2);
     ZoneScript::new()
         .answer("any.wild.com.", RecordType::A, vec![expanded, rrsig])
         .authority("any.wild.com.", com.signed(vec![nothing_closer]))
@@ -165,7 +167,7 @@ fn wildcard_script(com: &ZoneKey, nothing_closer: ResourceRecord) -> ZoneScript 
 /// shows that the name asked for has no records of its own.
 #[tokio::test]
 async fn a_wildcard_expanded_answer_is_secure() {
-    let com = ZoneKey::generate("com.");
+    let com = zone_key("com.");
     let nothing_closer = nsec(
         &name("*.wild.com."),
         &name("zzz.com."),
@@ -181,8 +183,8 @@ async fn a_wildcard_expanded_answer_is_secure() {
 /// Most large zones prove it with NSEC3 instead.
 #[tokio::test]
 async fn a_wildcard_expanded_answer_proved_by_nsec3_is_secure() {
-    let com = ZoneKey::generate("com.");
-    let script = wildcard_script(&com, lone_nsec3(com.zone()));
+    let com = zone_key("com.");
+    let script = wildcard_script(&com, lone_nsec3(&com.zone));
     let internet = Internet::boot(&com, script).await;
 
     let reply = internet.ask("any.wild.com.").await;
@@ -192,8 +194,8 @@ async fn a_wildcard_expanded_answer_proved_by_nsec3_is_secure() {
 
 #[tokio::test]
 async fn an_nxdomain_proved_by_nsec3_carries_ad_and_its_proof() {
-    let com = ZoneKey::generate("com.");
-    let apex = com.zone();
+    let com = zone_key("com.");
+    let apex = &com.zone;
     let soa = SoaRdata::new(name("ns.com."), name("hostmaster.com."), 1, 2, 3, 4, 300);
     let mut denial = com.signed(vec![record(apex, RData::Soa(soa))]);
     denial.extend(com.signed(vec![lone_nsec3(apex)]));
@@ -213,9 +215,9 @@ async fn an_nxdomain_proved_by_nsec3_carries_ad_and_its_proof() {
 /// answer.
 #[tokio::test]
 async fn a_wildcard_expanded_alias_is_secure() {
-    let com = ZoneKey::generate("com.");
+    let com = zone_key("com.");
     let alias = record(&name("any.alias.com."), RData::Cname(name("host.org.")));
-    let rrsig = com.sign_expanded(std::slice::from_ref(&alias), &name("alias.com."));
+    let rrsig = com.sign_wildcard(std::slice::from_ref(&alias), 2);
     let nothing_closer = nsec(
         &name("*.alias.com."),
         &name("zzz.com."),

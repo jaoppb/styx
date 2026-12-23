@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap};
+use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap, TrustAnchors};
 use styx_proto::{Name, RecordType, ResourceRecord};
 use styx_resolution::{Do53Forwarder, OrderedFailover};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
@@ -15,7 +15,9 @@ use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::pushed::PushedReferrals;
 use crate::dnssec::test_log;
 use crate::dnssec::test_support::{pool_to, push_referral, referral};
-use crate::dnssec::test_zone::{self, a_record, lone_opt_out_nsec3, name, nsec, ZoneKey};
+use crate::dnssec::test_zone::{
+    self, a_record, dnskey_answer, lone_opt_out_nsec3, name, nsec, zone_key, ZoneKey,
+};
 
 type Source = PoolChainSource<OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
 
@@ -39,7 +41,7 @@ impl Fixture {
             Arc::clone(&pushed),
             Arc::clone(&clock),
             Duration::from_secs(1),
-            &anchor.anchors(),
+            &TrustAnchors::new(anchor.anchor()),
             Nsec3IterationsCap::DEFAULT,
         );
         Self {
@@ -65,15 +67,15 @@ impl Fixture {
 
 fn delegation_script(root: &ZoneKey, com: &ZoneKey) -> ZoneScript {
     ZoneScript::new()
-        .answer(".", RecordType::DNSKEY, root.dnskey_rrset())
+        .answer(".", RecordType::DNSKEY, dnskey_answer(root))
         .answer("com.", RecordType::DS, root.signed(vec![com.ds_record()]))
-        .answer("com.", RecordType::DNSKEY, com.dnskey_rrset())
+        .answer("com.", RecordType::DNSKEY, dnskey_answer(com))
 }
 
 #[tokio::test]
 async fn an_anchored_zone_is_an_apex_with_its_signed_dnskey_rrset() {
-    let root = ZoneKey::generate(".");
-    let fixture = Fixture::boot(delegation_script(&root, &ZoneKey::generate("com.")), &root).await;
+    let root = zone_key(".");
+    let fixture = Fixture::boot(delegation_script(&root, &zone_key("com.")), &root).await;
 
     let material = fixture.source.material_for(&Name::root()).await.unwrap();
 
@@ -91,11 +93,11 @@ async fn an_anchored_zone_is_an_apex_with_its_signed_dnskey_rrset() {
 
 #[tokio::test]
 async fn a_signed_ds_rrset_makes_a_secure_delegation_with_the_child_dnskey() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
 
-    let material = fixture.source.material_for(com.zone()).await.unwrap();
+    let material = fixture.source.material_for(&com.zone).await.unwrap();
 
     let Delegation::Signed { ds, dnskey } = material.delegation else {
         panic!(
@@ -110,7 +112,7 @@ async fn a_signed_ds_rrset_makes_a_secure_delegation_with_the_child_dnskey() {
 
 #[tokio::test]
 async fn the_parents_signed_nsec_without_ds_makes_an_unsigned_delegation() {
-    let root = ZoneKey::generate(".");
+    let root = zone_key(".");
     let insecure = name("insecure.");
     let proof = root.signed(vec![nsec(
         &insecure,
@@ -136,13 +138,13 @@ async fn the_parents_signed_nsec_without_ds_makes_an_unsigned_delegation() {
 /// `com.` and most large TLDs deny a DS with NSEC3 records that opt out, not with NSEC.
 #[tokio::test]
 async fn the_parents_opt_out_nsec3_makes_an_unsigned_delegation() {
-    let com = ZoneKey::generate("com.");
+    let com = zone_key("com.");
     let nx = name("nx.com.");
-    let proof = com.signed(vec![lone_opt_out_nsec3(com.zone())]);
+    let proof = com.signed(vec![lone_opt_out_nsec3(&com.zone)]);
     let script = ZoneScript::new()
         .origin("com.", 300)
         .denial("nx.com.", RecordType::DS, proof);
-    let fixture = Fixture::boot(script, &ZoneKey::generate(".")).await;
+    let fixture = Fixture::boot(script, &zone_key(".")).await;
 
     let material = fixture.source.material_for(&nx).await.unwrap();
 
@@ -157,8 +159,8 @@ async fn the_parents_opt_out_nsec3_makes_an_unsigned_delegation() {
 
 #[tokio::test]
 async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let www = name("www.com.");
     let proof = com.signed(vec![nsec(
         &www,
@@ -166,7 +168,7 @@ async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
         &[RecordType::A, RecordType::RRSIG, RecordType::NSEC],
     )]);
     let script = ZoneScript::new()
-        .answer("www.com.", RecordType::A, vec![a_record(&www)])
+        .answer("www.com.", RecordType::A, vec![a_record(&www, 7)])
         .origin("com.", 300)
         .denial("www.com.", RecordType::DS, proof);
     let fixture = Fixture::boot(script, &root).await;
@@ -183,15 +185,15 @@ async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
 /// in the wrong place.
 #[tokio::test]
 async fn a_signed_denial_that_mixes_nsec_and_nsec3_is_unavailable_but_not_stripped() {
-    let com = ZoneKey::generate("com.");
+    let com = zone_key("com.");
     let nx = name("nx.com.");
     let types = [RecordType::A, RecordType::RRSIG, RecordType::NSEC];
     let mut mixed = com.signed(vec![nsec(&nx, &name("zzz.com."), &types)]);
-    mixed.extend(com.signed(vec![lone_opt_out_nsec3(com.zone())]));
+    mixed.extend(com.signed(vec![lone_opt_out_nsec3(&com.zone)]));
     let script = ZoneScript::new()
         .origin("com.", 300)
         .denial("nx.com.", RecordType::DS, mixed);
-    let fixture = Fixture::boot(script, &ZoneKey::generate(".")).await;
+    let fixture = Fixture::boot(script, &zone_key(".")).await;
 
     let material = fixture.source.material_for(&nx).await;
 
@@ -213,25 +215,25 @@ fn without_signatures(records: Vec<ResourceRecord>) -> Vec<ResourceRecord> {
 /// strips one reply and leaves the others whole, so that nothing else can fail the fetch.
 #[tokio::test]
 async fn a_reply_stripped_of_dnssec_records_is_an_error_not_an_unsigned_zone() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let ds = root.signed(vec![com.ds_record()]);
     let unsigned_ds = ZoneScript::new()
         .answer("com.", RecordType::DS, without_signatures(ds.clone()))
-        .answer("com.", RecordType::DNSKEY, com.dnskey_rrset());
+        .answer("com.", RecordType::DNSKEY, dnskey_answer(&com));
     let unsigned_dnskey = ZoneScript::new().answer("com.", RecordType::DS, ds).answer(
         "com.",
         RecordType::DNSKEY,
-        without_signatures(com.dnskey_rrset()),
+        without_signatures(dnskey_answer(&com)),
     );
     let unsigned_apex_dnskey = ZoneScript::new().answer(
         ".",
         RecordType::DNSKEY,
-        without_signatures(root.dnskey_rrset()),
+        without_signatures(dnskey_answer(&root)),
     );
     let nodata_without_nsec = ZoneScript::new().origin(".", 300);
     let unsigned_nsec = nsec(
-        com.zone(),
+        &com.zone,
         &name("zzz."),
         &[RecordType::NS, RecordType::RRSIG, RecordType::NSEC],
     );
@@ -241,11 +243,11 @@ async fn a_reply_stripped_of_dnssec_records_is_an_error_not_an_unsigned_zone() {
             .denial("com.", RecordType::DS, vec![unsigned_nsec]);
 
     for (case, script, zone) in [
-        ("unsigned DS", unsigned_ds, com.zone()),
-        ("unsigned DNSKEY", unsigned_dnskey, com.zone()),
-        ("unsigned apex DNSKEY", unsigned_apex_dnskey, root.zone()),
-        ("NODATA without NSEC", nodata_without_nsec, com.zone()),
-        ("unsigned NSEC", nodata_with_unsigned_nsec, com.zone()),
+        ("unsigned DS", unsigned_ds, &com.zone),
+        ("unsigned DNSKEY", unsigned_dnskey, &com.zone),
+        ("unsigned apex DNSKEY", unsigned_apex_dnskey, &root.zone),
+        ("NODATA without NSEC", nodata_without_nsec, &com.zone),
+        ("unsigned NSEC", nodata_with_unsigned_nsec, &com.zone),
     ] {
         let fixture = Fixture::boot(script, &root).await;
 
@@ -258,12 +260,12 @@ async fn a_reply_stripped_of_dnssec_records_is_an_error_not_an_unsigned_zone() {
 
 #[tokio::test]
 async fn fetched_material_is_kept_for_the_next_validation() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
 
-    let first = fixture.source.material_for(com.zone()).await.unwrap();
-    let second = fixture.source.material_for(com.zone()).await.unwrap();
+    let first = fixture.source.material_for(&com.zone).await.unwrap();
+    let second = fixture.source.material_for(&com.zone).await.unwrap();
 
     assert_eq!(first, second);
     assert_eq!(fixture.upstream.received().len(), 2);
@@ -273,15 +275,15 @@ async fn fetched_material_is_kept_for_the_next_validation() {
 /// cold zone cost one DS and one DNSKEY query.
 #[tokio::test]
 async fn concurrent_misses_for_one_zone_share_one_fetch() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
 
     let source = &fixture.source;
     let (first, second, third) = tokio::join!(
-        source.material_for(com.zone()),
-        source.material_for(com.zone()),
-        source.material_for(com.zone()),
+        source.material_for(&com.zone),
+        source.material_for(&com.zone),
+        source.material_for(&com.zone),
     );
 
     assert!(first.is_ok());
@@ -293,7 +295,7 @@ async fn concurrent_misses_for_one_zone_share_one_fetch() {
 /// A stripping or dead upstream is not asked again for every client query, but is soon.
 #[tokio::test]
 async fn a_failed_fetch_is_remembered_for_a_few_seconds() {
-    let root = ZoneKey::generate(".");
+    let root = zone_key(".");
     let fixture = Fixture::boot(ZoneScript::new().origin(".", 300), &root).await;
     let root_zone = Name::root();
 
@@ -310,15 +312,15 @@ async fn a_failed_fetch_is_remembered_for_a_few_seconds() {
 /// to an hour. What is too large is a failed fetch, remembered as one.
 #[tokio::test]
 async fn oversized_material_is_unavailable_and_remembered_as_a_failure() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.").padded(MAX_MATERIAL.get());
+    let root = zone_key(".");
+    let com = zone_key("com.").padded(MAX_MATERIAL.get());
     let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
 
-    let first = fixture.source.material_for(com.zone()).await;
+    let first = fixture.source.material_for(&com.zone).await;
     let queries = fixture.asked().len();
-    let second = fixture.source.material_for(com.zone()).await;
+    let second = fixture.source.material_for(&com.zone).await;
 
-    let unavailable = Err(ChainSourceError::Unavailable(com.zone().clone()));
+    let unavailable = Err(ChainSourceError::Unavailable(com.zone.clone()));
     assert!(test_log::logged_at_debug().contains("chain material too large"));
     assert_eq!(first, unavailable);
     assert_eq!(second, unavailable);
@@ -328,9 +330,9 @@ async fn oversized_material_is_unavailable_and_remembered_as_a_failure() {
 /// An oversized apex goes through another branch than a delegation.
 #[tokio::test]
 async fn an_oversized_apex_is_unavailable() {
-    let root = ZoneKey::generate(".").padded(MAX_MATERIAL.get());
+    let root = zone_key(".").padded(MAX_MATERIAL.get());
     let fixture = Fixture::boot(
-        delegation_script(&root, &ZoneKey::generate("com.")).truncate_udp(),
+        delegation_script(&root, &zone_key("com.")).truncate_udp(),
         &root,
     )
     .await;
@@ -344,7 +346,7 @@ async fn an_oversized_apex_is_unavailable() {
 /// The fetch runs in a task of its own: without a span its events name no validation.
 #[tokio::test]
 async fn a_fetch_logs_under_a_span_naming_its_zone() {
-    let root = ZoneKey::generate(".");
+    let root = zone_key(".");
     let fixture = Fixture::boot(ZoneScript::new().origin(".", 300), &root).await;
 
     assert!(fixture.source.material_for(&Name::root()).await.is_err());
@@ -357,8 +359,8 @@ async fn a_fetch_logs_under_a_span_naming_its_zone() {
 /// unsigned delegation as `NotACut`.
 #[tokio::test]
 async fn a_stray_denial_rrsig_listed_first_does_not_hide_an_unsigned_delegation() {
-    let root = ZoneKey::generate(".");
-    let stray = ZoneKey::generate("other.");
+    let root = zone_key(".");
+    let stray = zone_key("other.");
     let insecure = name("insecure.");
     let denial = nsec(
         &insecure,

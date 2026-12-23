@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use styx_core::test_util::TestClock;
 use styx_core::Clock;
-use styx_dnssec::{FailureMode, ValidationOutcome, ValidationPolicy, VerdictReason};
+use styx_dnssec::{FailureMode, TrustAnchors, ValidationOutcome, ValidationPolicy, VerdictReason};
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType, ResponseCode};
 use styx_resolution::{
     Disposition, Do53Forwarder, OrderedFailover, ResponseValidator, SecurityStatus, Validation,
@@ -17,7 +17,7 @@ use super::{DnssecValidator, UNSETTLED_TTL};
 use crate::dnssec::test_support::{
     pool_with_timeout, push_referral, referral, signed_world, SIGNED,
 };
-use crate::dnssec::test_zone::{a_record, clock, lone_opt_out_nsec3, name, ZoneKey};
+use crate::dnssec::test_zone::{a_record, clock, lone_opt_out_nsec3, name, zone_key, ZoneKey};
 use crate::dnssec::{test_log, validator_over, PushedReferrals};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -38,16 +38,16 @@ struct Fixture {
 impl Fixture {
     /// Over an upstream that answers for the signed world.
     async fn boot(failure_mode: FailureMode) -> Self {
-        let root = ZoneKey::generate(".");
-        let com = ZoneKey::generate("com.");
+        let root = zone_key(".");
+        let com = zone_key("com.");
         let script = signed_world(&root, &com);
         Self::over(root, com, script, failure_mode).await
     }
 
     /// Over an upstream that swallows every query.
     async fn boot_silent(failure_mode: FailureMode) -> Self {
-        let root = ZoneKey::generate(".");
-        let com = ZoneKey::generate("com.");
+        let root = zone_key(".");
+        let com = zone_key("com.");
         Self::over(root, com, ZoneScript::new().silent(), failure_mode).await
     }
 
@@ -73,7 +73,7 @@ impl Fixture {
                 Arc::clone(&pushed),
                 &clock,
                 SILENT_TIMEOUT,
-                root.anchors(),
+                TrustAnchors::new(root.anchor()),
                 policy,
             ),
             root,
@@ -88,7 +88,7 @@ impl Fixture {
     async fn judge(&self, signer: &ZoneKey, remaining: Duration) -> Validation {
         let www = name(SIGNED);
         let mut response = response_to(&www);
-        response.answers = signer.signed(vec![a_record(&www)]);
+        response.answers = signer.signed(vec![a_record(&www, 7)]);
         self.validate(&response, remaining).await
     }
 
@@ -123,12 +123,12 @@ fn response_to(qname: &Name) -> Message {
 #[tokio::test]
 async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
     let fixture = Fixture::boot(FailureMode::HardFail).await;
-    fixture.push_ds(&ZoneKey::generate("com."));
+    fixture.push_ds(&zone_key("com."));
 
     let validation = fixture.judge(&fixture.com, QUERY_TIMEOUT).await;
 
     assert_eq!(validation.status, SecurityStatus::Secure);
-    assert_eq!(fixture.pushed.ds_for(fixture.com.zone()), None);
+    assert_eq!(fixture.pushed.ds_for(&fixture.com.zone), None);
 }
 
 /// A genuinely bogus answer costs its chain once, then nothing while that is remembered:
@@ -136,12 +136,11 @@ async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
 #[tokio::test]
 async fn a_bogus_answer_does_not_fetch_the_chain_again_for_every_query() {
     let fixture = Fixture::boot(FailureMode::HardFail).await;
-    let forger = ZoneKey::generate("com.");
+    let forger = zone_key("com.");
     let key_queries = || {
         let received = fixture.upstream.received();
         let for_com = received.iter().filter(|query| {
-            query.question.qtype == RecordType::DNSKEY
-                && query.question.qname == *fixture.com.zone()
+            query.question.qtype == RecordType::DNSKEY && query.question.qname == fixture.com.zone
         });
         for_com.count()
     };
@@ -220,9 +219,9 @@ async fn an_answer_that_may_be_refused_waits_for_all_that_is_left() {
 /// denial is Insecure rather than Secure or Bogus, and one DS query settles it.
 #[tokio::test]
 async fn an_nxdomain_in_an_opt_out_span_is_insecure_after_one_ds_query() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
-    let denial = com.signed(vec![lone_opt_out_nsec3(com.zone())]);
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let denial = com.signed(vec![lone_opt_out_nsec3(&com.zone)]);
     let script = signed_world(&root, &com).denial("nx.com.", RecordType::DS, denial.clone());
     let fixture = Fixture::over(root, com, script, FailureMode::HardFail).await;
     let mut response = response_to(&name("a.b.c.nx.com."));
@@ -257,7 +256,7 @@ async fn an_unsettled_verdict_limits_the_ttl_under_warn_only() {
     let unlimited = Disposition::Admit { ttl_limit: None };
     let silent = Fixture::boot_silent(FailureMode::WarnOnly).await;
     let answering = Fixture::boot(FailureMode::WarnOnly).await;
-    let forger = ZoneKey::generate("com.");
+    let forger = zone_key("com.");
 
     let indeterminate = silent.judge(&silent.com, Duration::from_millis(50)).await;
     let bogus = answering.judge(&forger, QUERY_TIMEOUT).await;
@@ -276,7 +275,7 @@ async fn an_unsettled_verdict_limits_the_ttl_under_warn_only() {
 #[tokio::test]
 async fn the_default_level_names_no_client_question_and_warns_once_per_interval() {
     let fixture = Fixture::boot(FailureMode::HardFail).await;
-    let forger = ZoneKey::generate("com.");
+    let forger = zone_key("com.");
 
     fixture.judge(&fixture.com, QUERY_TIMEOUT).await;
     for _ in 0..5 {
@@ -329,9 +328,9 @@ async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
 /// The verdict names only the question; the zone whose keys failed is what an operator needs.
 #[tokio::test]
 async fn a_broken_zone_cut_is_named_at_debug() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
-    let script = signed_world(&root, &ZoneKey::generate("com."));
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let script = signed_world(&root, &zone_key("com."));
     let script = script_with_ds_of(script, &root, &com);
     let fixture = Fixture::over(root, com, script, FailureMode::HardFail).await;
 

@@ -17,7 +17,7 @@ use styx_resolution::Do53Forwarder;
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::test_support::{ask, pool_to, serve, signed_world, stripped, TestServer, BOGUS, SIGNED};
-use super::test_zone::{clock, ZoneKey};
+use super::test_zone::{clock, zone_key};
 use super::{test_log, PushedReferrals};
 
 struct Fixture {
@@ -28,8 +28,8 @@ struct Fixture {
 impl Fixture {
     /// Behind a forwarder that passes the signed world on as `forward` leaves it.
     async fn boot(mode: FailureMode, forward: impl Fn(ZoneScript) -> ZoneScript) -> Self {
-        let root = ZoneKey::generate(".");
-        let com = ZoneKey::generate("com.");
+        let root = zone_key(".");
+        let com = zone_key("com.");
         let script = forward(signed_world(&root, &com)).authentic_data();
         let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
             .await

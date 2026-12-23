@@ -9,7 +9,7 @@ use super::{PushedReferrals, BOUNDS};
 use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::test_log;
 use crate::dnssec::test_support::{push_referral as push, referral as referral_with_ds};
-use crate::dnssec::test_zone::{self, name, ZoneKey, INCEPTION};
+use crate::dnssec::test_zone::{self, name, zone_key, ZoneKey, INCEPTION};
 
 fn referral(parent: &ZoneKey, child: &ZoneKey) -> SignedReferral {
     referral_with_ds(parent, child, child)
@@ -23,8 +23,8 @@ fn store() -> (Arc<TestClock>, PushedReferrals<TestClock>) {
 #[test]
 fn a_parent_signed_ds_rrset_is_kept_for_its_child() {
     let (_, store) = store();
-    let com = ZoneKey::generate("com.");
-    let example = ZoneKey::generate("example.com.");
+    let com = zone_key("com.");
+    let example = zone_key("example.com.");
 
     push(&store, referral(&com, &example));
 
@@ -36,12 +36,12 @@ fn a_parent_signed_ds_rrset_is_kept_for_its_child() {
 #[test]
 fn a_child_not_below_the_referring_zone_is_dropped() {
     let (_, store) = store();
-    let org = ZoneKey::generate("org.");
-    let example = ZoneKey::generate("example.com.");
+    let org = zone_key("org.");
+    let example = zone_key("example.com.");
 
     push(&store, referral(&org, &example));
 
-    assert_eq!(store.ds_for(example.zone()), None);
+    assert_eq!(store.ds_for(&example.zone), None);
 }
 
 /// A server for `com.` cannot vouch for `example.com.`'s DS with another zone's signature,
@@ -49,39 +49,39 @@ fn a_child_not_below_the_referring_zone_is_dropped() {
 #[test]
 fn records_outside_the_parent_and_child_are_dropped() {
     let (_, store) = store();
-    let com = ZoneKey::generate("com.");
-    let other = ZoneKey::generate("other.com.");
-    let example = ZoneKey::generate("example.com.");
+    let com = zone_key("com.");
+    let other = zone_key("other.com.");
+    let example = zone_key("example.com.");
 
     push(
         &store,
         SignedReferral {
-            parent_zone: com.zone().clone(),
-            child_zone: example.zone().clone(),
+            parent_zone: com.zone.clone(),
+            child_zone: example.zone.clone(),
             ds_records: other.signed(vec![example.ds_record()]),
         },
     );
     push(
         &store,
         SignedReferral {
-            parent_zone: com.zone().clone(),
-            child_zone: example.zone().clone(),
+            parent_zone: com.zone.clone(),
+            child_zone: example.zone.clone(),
             ds_records: com.signed(vec![other.ds_record()]),
         },
     );
 
-    assert_eq!(store.ds_for(example.zone()), None);
+    assert_eq!(store.ds_for(&example.zone), None);
 }
 
 /// A zone cannot vouch for itself.
 #[test]
 fn a_referral_from_a_zone_to_itself_is_dropped() {
     let (_, store) = store();
-    let com = ZoneKey::generate("com.");
+    let com = zone_key("com.");
 
     push(&store, referral(&com, &com));
 
-    assert_eq!(store.ds_for(com.zone()), None);
+    assert_eq!(store.ds_for(&com.zone), None);
 }
 
 /// Without this the DS would be kept unsigned, for the validator to find Bogus. The operator
@@ -90,15 +90,15 @@ fn a_referral_from_a_zone_to_itself_is_dropped() {
 fn a_ds_rrset_without_a_signature_over_it_is_dropped_and_logged() {
     test_log::install();
     let (_, store) = store();
-    let com = ZoneKey::generate("com.");
-    let example = ZoneKey::generate("example.com.");
-    let other_type = com.sign(&[test_zone::a_record(example.zone())]);
+    let com = zone_key("com.");
+    let example = zone_key("example.com.");
+    let other_type = com.sign(&[test_zone::a_record(&example.zone, 7)]);
     let mut unsigned = referral(&com, &example);
     unsigned.ds_records = vec![example.ds_record(), other_type];
 
     push(&store, unsigned);
 
-    assert_eq!(store.ds_for(example.zone()), None);
+    assert_eq!(store.ds_for(&example.zone), None);
     let logged = test_log::logged_at_debug();
     assert!(logged.contains("pushed DS dropped"), "{logged}");
     assert!(logged.contains("zone=example.com."), "{logged}");
@@ -109,8 +109,8 @@ fn a_ds_rrset_without_a_signature_over_it_is_dropped_and_logged() {
 fn a_referral_without_a_ds_is_not_logged_as_dropped() {
     test_log::install();
     let (_, store) = store();
-    let com = ZoneKey::generate("com.");
-    let mut insecure = referral(&com, &ZoneKey::generate("example.com."));
+    let com = zone_key("com.");
+    let mut insecure = referral(&com, &zone_key("example.com."));
     insecure.ds_records.clear();
 
     push(&store, insecure);
@@ -121,15 +121,15 @@ fn a_referral_without_a_ds_is_not_logged_as_dropped() {
 #[test]
 fn a_pushed_ds_rrset_lasts_its_ttl() {
     let (clock, store) = store();
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     push(&store, referral(&root, &com));
 
     clock.advance(Duration::from_secs(299));
     assert!(store.ds_for(&Name::root()).is_none());
-    assert!(store.ds_for(com.zone()).is_some());
+    assert!(store.ds_for(&com.zone).is_some());
     clock.advance(Duration::from_secs(1));
-    assert!(store.ds_for(com.zone()).is_none());
+    assert!(store.ds_for(&com.zone).is_none());
 }
 
 /// The TTL on the wire is not signed: RFC 4035 §5.3.3 bounds it by the original TTL, 300 s
@@ -137,8 +137,8 @@ fn a_pushed_ds_rrset_lasts_its_ttl() {
 #[test]
 fn a_huge_wire_ttl_does_not_keep_a_pushed_ds_past_its_original_ttl() {
     let (clock, store) = store();
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let mut huge = referral(&root, &com);
     for record in &mut huge.ds_records {
         record.ttl = Ttl::from_secs(u32::MAX);
@@ -146,31 +146,31 @@ fn a_huge_wire_ttl_does_not_keep_a_pushed_ds_past_its_original_ttl() {
     push(&store, huge);
 
     clock.advance(Duration::from_secs(299));
-    assert!(store.ds_for(com.zone()).is_some());
+    assert!(store.ds_for(&com.zone).is_some());
     clock.advance(Duration::from_secs(1));
-    assert!(store.ds_for(com.zone()).is_none());
+    assert!(store.ds_for(&com.zone).is_none());
 }
 
 #[test]
 fn a_ds_rrset_whose_signature_has_expired_is_dropped_and_logged() {
     test_log::install();
     let (clock, store) = store();
-    let com = ZoneKey::generate("com.");
+    let com = zone_key("com.");
     clock.advance(Duration::from_secs(4000));
 
-    push(&store, referral(&ZoneKey::generate("."), &com));
+    push(&store, referral(&zone_key("."), &com));
 
-    assert_eq!(store.ds_for(com.zone()), None);
+    assert_eq!(store.ds_for(&com.zone), None);
     assert!(test_log::logged_at_debug().contains("pushed DS dropped: expired"));
 }
 
 /// A push that is of no use says nothing against the DS the parent signed before it.
 #[test]
 fn a_ds_rrset_already_held_outlives_an_expired_or_zero_ttl_push() {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let useless = |edit: fn(&mut ResourceRecord)| {
-        let mut later = referral_with_ds(&root, &com, &ZoneKey::generate("com."));
+        let mut later = referral_with_ds(&root, &com, &zone_key("com."));
         later.ds_records.iter_mut().for_each(edit);
         later
     };
@@ -187,7 +187,7 @@ fn a_ds_rrset_already_held_outlives_an_expired_or_zero_ttl_push() {
 
         push(&store, later);
 
-        let ds = store.ds_for(com.zone()).expect("the DS pushed first");
+        let ds = store.ds_for(&com.zone).expect("the DS pushed first");
         assert_eq!(ds.rrset.records, vec![com.ds_record()]);
     }
 }
@@ -210,8 +210,8 @@ fn expired_at_inception(signature: &RrsigRdata) -> RrsigRdata {
 #[test]
 fn an_oversized_ds_rrset_is_not_kept() {
     let (_, store) = store();
-    let com = ZoneKey::generate("com.");
-    let mut oversized = referral(&ZoneKey::generate("."), &com);
+    let com = zone_key("com.");
+    let mut oversized = referral(&zone_key("."), &com);
     let digest = vec![0; MAX_MATERIAL.get()];
     for record in &mut oversized.ds_records {
         if let RData::Ds(ds) = &record.rdata {
@@ -221,7 +221,7 @@ fn an_oversized_ds_rrset_is_not_kept() {
 
     push(&store, oversized);
 
-    assert_eq!(store.ds_for(com.zone()), None);
+    assert_eq!(store.ds_for(&com.zone), None);
 }
 
 /// A referral stream an attacker steers evicts the zones nobody validates, not the one in
@@ -229,8 +229,8 @@ fn an_oversized_ds_rrset_is_not_kept() {
 #[test]
 fn a_full_store_keeps_the_zones_in_use_and_still_refreshes_them() {
     let (clock, store) = store();
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let template = referral(&root, &com);
     let under = |child: Name| {
         let mut referral = template.clone();
@@ -244,7 +244,7 @@ fn a_full_store_keeps_the_zones_in_use_and_still_refreshes_them() {
     for index in 1..BOUNDS.zones {
         push(&store, under(name(&format!("n{index}."))));
     }
-    assert!(store.ds_for(com.zone()).is_some());
+    assert!(store.ds_for(&com.zone).is_some());
 
     push(&store, under(name("one-more.")));
     assert!(store.ds_for(&name("n1.")).is_none());
@@ -253,6 +253,6 @@ fn a_full_store_keeps_the_zones_in_use_and_still_refreshes_them() {
     clock.advance(Duration::from_secs(200));
     push(&store, template.clone());
     clock.advance(Duration::from_secs(200));
-    assert!(store.ds_for(com.zone()).is_some());
+    assert!(store.ds_for(&com.zone).is_some());
     assert!(store.ds_for(&name("one-more.")).is_none());
 }

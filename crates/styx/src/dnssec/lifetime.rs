@@ -80,7 +80,7 @@ mod tests {
             name("."),
             vec![0; 64],
         );
-        [a_record(&owner), record(&owner, RData::Rrsig(rrsig))].map(|mut record| {
+        [a_record(&owner, 7), record(&owner, RData::Rrsig(rrsig))].map(|mut record| {
             record.ttl = Ttl::from_secs(ttl);
             record
         })

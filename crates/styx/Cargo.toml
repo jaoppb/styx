@@ -36,8 +36,8 @@ anyhow.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-ring.workspace = true
 styx-core = { path = "../styx-core", features = ["test-support"] }
+styx-dnssec = { path = "../styx-dnssec", features = ["test-support"] }
 styx-testkit = { path = "../styx-testkit" }
 
 [lints]

@@ -8,7 +8,9 @@ use styx_proto::{Name, RData, RecordType, ResourceRecord, RrsigRdata, Ttl};
 
 use super::{DsOrigin, MaterialCache, SourcedMaterial, DEAD_ENDS, SIGNED_CUTS, UNSIGNED_CUTS};
 use crate::dnssec::material_size::MAX_MATERIAL;
-use crate::dnssec::test_zone::{clock, name, nsec, record, ZoneKey, EXPIRATION, INCEPTION};
+use crate::dnssec::test_zone::{
+    clock, dnskey_answer, name, nsec, record, zone_key, EXPIRATION, INCEPTION,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -32,9 +34,9 @@ fn pushed_for(clock: &TestClock, left: Duration) -> DsOrigin {
 
 /// The apex material of a fresh `com.`, every record with TTL `ttl`.
 fn apex(ttl: u32) -> SourcedMaterial {
-    let com = ZoneKey::generate("com.");
-    let dnskey = with_ttl(com.dnskey_rrset(), ttl);
-    pulled(com.zone(), Delegation::Apex { dnskey })
+    let com = zone_key("com.");
+    let dnskey = with_ttl(dnskey_answer(&com), ttl);
+    pulled(&com.zone, Delegation::Apex { dnskey })
 }
 
 fn assert_lasts(clock: &TestClock, cache: &MaterialCache<TestClock>, zone: &Name, lasts: Duration) {
@@ -146,8 +148,8 @@ fn unsigned_delegations_never_push_out_a_signed_cut() {
 fn large_material_is_evicted_long_before_the_zones_run_out() {
     let (_, cache) = cache();
     let padding = MAX_MATERIAL.get().div_euclid(2);
-    let key = ZoneKey::generate("com.").padded(padding);
-    let dnskey = with_ttl(key.dnskey_rrset(), 300);
+    let key = zone_key("com.").padded(padding);
+    let dnskey = with_ttl(dnskey_answer(&key), 300);
     let fitting = SIGNED_CUTS.octets.get().div_euclid(padding);
     assert!(fitting < SIGNED_CUTS.zones);
 
@@ -219,16 +221,16 @@ fn with_ttl(mut records: Vec<ResourceRecord>, ttl: u32) -> SignedRrset {
 }
 
 fn signed_delegation(ds_ttl: u32, dnskey_ttl: u32) -> SourcedMaterial {
-    let root = ZoneKey::generate(".");
-    let com = ZoneKey::generate("com.");
+    let root = zone_key(".");
+    let com = zone_key("com.");
     let ds = with_ttl(root.signed(vec![com.ds_record()]), ds_ttl);
-    let dnskey = with_ttl(com.dnskey_rrset(), dnskey_ttl);
-    pulled(com.zone(), Delegation::Signed { ds, dnskey })
+    let dnskey = with_ttl(dnskey_answer(&com), dnskey_ttl);
+    pulled(&com.zone, Delegation::Signed { ds, dnskey })
 }
 
 /// The proof that `insecure.` is unsigned: an NSEC of TTL `nsec_ttl` under an RRSIG of TTL 300.
 fn unsigned_delegation(nsec_ttl: u32) -> SourcedMaterial {
-    let root = ZoneKey::generate(".");
+    let root = zone_key(".");
     let insecure = name("insecure.");
     let mut proof = root.signed(vec![nsec(
         &insecure,
