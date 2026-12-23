@@ -193,7 +193,15 @@ impl<C: Clock> Validator<C> {
             Err(outcome) => return outcome,
         };
         match refused {
-            Some(attempt) if attempt.zone.as_ref() == Some(&zone.zone) => attempt.outcome,
+            Some(attempt) if attempt.zone.as_ref() == Some(&zone.zone) => {
+                tracing::debug!(
+                    zone = %zone.zone,
+                    %search,
+                    reason = ?attempt.outcome.reason,
+                    "full DNSSEC chain descent ended in the refused zone, keeping its outcome"
+                );
+                attempt.outcome
+            }
             _ => self.verify_in(&zone, subject, message, &mut state.budget),
         }
     }
