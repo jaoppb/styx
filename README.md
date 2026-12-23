@@ -195,9 +195,10 @@ cert_path = "/etc/styx/tls/fullchain.pem"
 key_path = "/run/credentials/styx.service/privkey.pem"
 ```
 
-DoT and DoH listen on the host's loopback until you set `dot_listen_addrs` and
-`doh_listen_addrs`; the [encrypted inbound guide](docs/operator/encrypted-inbound.md) covers
-them and the other `[tls]` keys.
+DoT and DoH listen on `127.0.0.1:853` and `127.0.0.1:443` until you set `dot_listen_addrs`
+and `doh_listen_addrs`. styx stops at startup if either port is taken, by a web server on 443
+for example: choose another address, or `[]` to turn that listener off. The
+[encrypted inbound guide](docs/operator/encrypted-inbound.md) covers every `[tls]` key.
 
 Restart the service so that both changes take effect:
 
