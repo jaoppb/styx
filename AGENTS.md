@@ -107,7 +107,8 @@ styx/
 │   │                           # warnings
 │   ├── styx-proto/             # Shared foundation: DNS wire codec (owned domain types)
 │   │   └── src/
-│   │       ├── domain/         # Wire types: Header, Question, Name, Record, RData, EDNS
+│   │       ├── domain/         # Wire types: Header, Question, Name, Record, RData, EDNS,
+│   │       │                   # SerialTime (the one RRSIG time arithmetic)
 │   │       ├── application/    # Cursor (bounds-checked buffer), Encoder, Decoder
 │   │       └── infrastructure/ # Transport-agnostic codec helpers
 │   ├── styx-core/              # Shared foundation: cross-resolution contracts and ports
@@ -130,7 +131,8 @@ styx/
 │   │   │   │                   # (admission, CacheCapacity: per-shard split and byte floor),
 │   │   │   │                   # tls/ ([tls] values, serving identity, SPKI pin, cert ports)
 │   │   │   ├── application/    # Pipeline, selection strategies, probe scheduler,
-│   │   │   │                   # CacheStage (validates main-pool answers), NoValidation,
+│   │   │   │                   # CacheStage (validates main-pool answers), verdict (what
+│   │   │   │                   # one does to an answer) and verdict_events, NoValidation,
 │   │   │   │                   # [cache] and [tls] config, CertificateProvisioner
 │   │   │   └── infrastructure/ # UDP/TCP listeners, client transports, port adapters,
 │   │   │                       # accept, connection_bounds, stream_query, framing
@@ -143,7 +145,8 @@ styx/
 │   ├── styx-recursion/         # Iterative recursor behind the Upstream port
 │   │   ├── src/
 │   │   │   ├── domain/         # Descent, minimisation, classification, proof (the DNSSEC
-│   │   │   │                   # records an answer keeps), topology, ports
+│   │   │   │                   # records an answer keeps), followed_aliases and wire_size
+│   │   │   │                   # (their bounds), topology, ports
 │   │   │   ├── application/    # Recursor, descent driver, exchange task, selection,
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
@@ -157,7 +160,9 @@ styx/
 │           │                   # chain material (Delegation), policy, verdicts
 │           ├── application/    # Validator, authenticator, claimed_signer, descent walker,
 │           │                   # denial verifier
-│           └── infrastructure/ # Pinned/file trust anchors, in-memory chain source
+│           ├── infrastructure/ # Pinned/file trust anchors, in-memory chain source
+│           └── test_util/      # ZoneKey, signed-zone records and NSEC3 chains
+│                               # (test-support feature)
 ├── config/                     # named.root (IANA) and an example styx.toml
 └── xtask/                      # Gate tasks (deps, hickory, module-size) and the
     └── src/main.rs             # per-phase recursion differential run

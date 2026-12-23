@@ -64,6 +64,10 @@ expiration to be bound by, so it is served without AD and not cached. Only the R
 the answer itself count: an entry may outlive a DS or DNSKEY signature of the chain above
 it, until its own TTL ends.
 
+RRSIG times are serial numbers (RFC 4034 §3.1.5), and two of them exactly 2^31 s apart
+have no order. A signature whose inception or expiration is that far from now is not
+valid, and neither is any signature while the clock is set before 1970.
+
 **An answer validation did not settle is kept for 5 s at most.** Under `WarnOnly` a
 Bogus or Indeterminate answer reaches the client, whatever the reason for its verdict.
 Keeping it for its whole TTL would keep AD off a name that is Secure again as soon as its
@@ -174,17 +178,22 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
   without AD, until the flip to `HardFail` (6d.9). Conditional routes keep that refusal.
 - Upstream answers are larger: they carry RRSIGs and denial records, and the cache stores
   the RRSIG RRsets of positive answers.
-- A recursor's answer has to carry what the validator reads. It keeps the RRSIGs of every
-  alias it followed, and the NSEC and NSEC3 records that show no closer name exists when
+- A recursor's answer has to carry what the validator reads. It keeps the RRSIGs of the
+  aliases it followed, and the NSEC and NSEC3 records that show no closer name exists when
   an address or an alias was expanded from a wildcard. It keeps one version of each RRset
   with its signatures, told apart by owner and type: the first, unless only a later reply
   signs it. The NSEC a parent holds at a delegation and the one its child holds at the
   apex share both, so an alias chain that needs the two keeps only the first signed one,
   and a correctly signed answer ends Bogus. That fails closed and takes an unusual zone: a
-  wildcard alias in the parent whose target does not exist in the child. It keeps at most
-  32 denial records of one reply and 64 of a whole alias chain, because the server that
-  sends them chooses how many. A proof past either bound is dropped whole, and an answer
-  that needed it ends Bogus too.
+  wildcard alias in the parent whose target does not exist in the child.
+- What a recursor keeps of that is bounded, because the server that sends it chooses how
+  much there is. It keeps at most 32 proof records of one reply, signatures and a denial's
+  SOA included, and 64 for the aliases of a chain, beside those of its final reply; and at
+  most 8 signatures over one alias. In octets, the proof of one reply takes 16 KiB at
+  most, and the aliases of a chain 32 KiB together with their signatures and their proof.
+  The proof of a reply or of an alias, or the signatures over an alias, are dropped whole
+  when they pass a bound, and an answer that needed them ends Bogus too. The recursor
+  fails a query whose answer still does not fit in one TCP message.
 - A validated cache miss costs extra round trips to the pool for the DS and DNSKEY RRsets
   not already held, one zone cut at a time. An unsigned delegation, and every name
   probed that is not a zone cut, costs a DNSKEY query whose reply is not used.
@@ -199,14 +208,17 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
   s.
 - Reading a verdict per name needs `RUST_LOG=info,styx_dnssec=debug`. The binary logs a
   validation that ran out of time under that target too. What the chain source did needs
-  `styx::dnssec=debug` as well. The leading `info` matters: the default level applies only
+  `styx::dnssec=debug` as well, and what a verdict did to an answer (refused it, kept it
+  out of the cache, or came too late for its query), with the upstream that gave it, needs
+  `styx_resolution=debug`. The leading `info` matters: the default level applies only
   when `RUST_LOG` is unset, so without it every other target goes silent, the throttled
   Bogus and Indeterminate warnings included.
 - Public surface: `PipelineError` gains `ValidationFailed` and becomes
   `#[non_exhaustive]`, so a match on it outside `styx-resolution` needs a catch-all arm.
   `ResponseValidator`, `Validation` and `Disposition` are new. `styx-core` exports
   `SingleFlight` for shared detached tasks. `infrastructure::warn_gate` and
-  `WARN_INTERVAL` become public, and `Arc<C>` is a `Clock` when `C` is. Two additions
+  `WARN_INTERVAL` become public, and `Arc<C>` is a `Clock` when `C` is. `styx-proto`
+  exports `SerialTime`, the one place RRSIG times are compared. Two additions
   break a caller that matches or builds the type: `RejectReason` gains `UnstoredProof`,
   and `styx_recursion::domain::classify::AliasLink` gains the public field `proof`.
 - A negative cache entry keeps the SOA and not the NSEC or NSEC3 proof, so a cached denial
