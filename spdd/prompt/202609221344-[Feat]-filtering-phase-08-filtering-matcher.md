@@ -1794,7 +1794,10 @@ immediately: it is never cached and never validated.
    DNS down for the whole house because a blocklist URL was unreachable**, which is a far
    worse outcome than not blocking for a few minutes. *(Amendment, ADR 0033: an unreachable
    or rejected list does not fail the reload, so it never leads here. The hand-written rules
-   are published before the first fetch starts, and stay in force whatever the lists do.)*
+   are published before the first fetch starts, and stay in force whatever the lists do. If
+   the reload fails after that, for example with a `BuildError` once the lists are in, log
+   at `error` and keep the published snapshot serving. The matcher is empty only if nothing
+   was published.)*
 
 #### 5.6 Create the wiring test suites
 
