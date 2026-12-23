@@ -26,7 +26,9 @@ pub mod ports;
 pub mod probe;
 pub mod refused;
 pub mod request;
+pub mod security_status;
 pub mod selection;
+pub mod signature_lifetime;
 pub mod tls;
 pub mod weight;
 

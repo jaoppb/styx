@@ -1,25 +1,9 @@
-//! DNSSEC validation metadata and security status.
+//! DNSSEC validation metadata of a cached record.
 
 use styx_proto::RrsigRdata;
 
 use crate::domain::cache::bytes::HeapBytes;
-
-/// Security validation status of a cached DNS record or response.
-///
-/// In Phase 4, validation logic is deferred to Phase 6 (DNSSEC), so every admitted
-/// entry defaults to [`SecurityStatus::Indeterminate`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SecurityStatus {
-    /// DNSSEC status cannot be determined or validation is not yet implemented.
-    #[default]
-    Indeterminate,
-    /// Authoritatively proven insecure (unsigned zone with valid NSEC/NSEC3 proof of no DS).
-    Insecure,
-    /// Cryptographically verified with a complete, valid chain of trust to a root anchor.
-    Secure,
-    /// DNSSEC validation failed (signature mismatch, expired signature, or missing proof).
-    Bogus,
-}
+pub use crate::domain::security_status::SecurityStatus;
 
 /// DNSSEC metadata capturing validation status and associated cryptographic signatures.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -95,19 +79,44 @@ impl DnssecMetadata {
     /// Returns the estimated heap size consumed by this DNSSEC metadata.
     #[must_use]
     pub fn heap_size(&self) -> HeapBytes {
-        let base = std::mem::size_of::<Self>();
-        let sig_count = match self {
-            Self::Secure { signatures } | Self::Bogus { signatures } => signatures.len(),
-            Self::Indeterminate | Self::Insecure => 0,
-        };
-        let sig_bytes = sig_count.saturating_mul(128);
-        HeapBytes::new(base.saturating_add(sig_bytes))
+        let signatures = self.signatures().unwrap_or_default();
+        let octets = signatures
+            .iter()
+            .map(|signature| {
+                std::mem::size_of_val(signature).saturating_add(signature.heap_octets())
+            })
+            .fold(std::mem::size_of::<Self>(), usize::saturating_add);
+        HeapBytes::new(octets)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use styx_proto::{Name, RecordType};
+
     use super::*;
+
+    /// A byte-bounded cache under-counts a signed entry by whatever this leaves out.
+    #[test]
+    fn heap_size_counts_every_signature_with_its_signer_and_octets() {
+        let signature = |octets| {
+            let signer = Name::from_ascii("example.").unwrap();
+            RrsigRdata::new(RecordType::A, 8, 1, 300, 2, 1, 1, signer, vec![0; octets])
+        };
+        let inline = std::mem::size_of::<DnssecMetadata>();
+        let signatures = vec![signature(256), signature(64)];
+        let held = 2 * std::mem::size_of::<RrsigRdata>() + (9 + 256) + (9 + 64);
+
+        for metadata in [
+            DnssecMetadata::secure(signatures.clone()),
+            DnssecMetadata::bogus(signatures),
+        ] {
+            assert_eq!(metadata.heap_size(), HeapBytes::new(inline + held));
+        }
+        for metadata in [DnssecMetadata::indeterminate(), DnssecMetadata::insecure()] {
+            assert_eq!(metadata.heap_size(), HeapBytes::new(inline));
+        }
+    }
 
     #[test]
     fn test_dnssec_metadata_variants_and_status() {

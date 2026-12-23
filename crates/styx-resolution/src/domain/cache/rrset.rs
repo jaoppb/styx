@@ -85,9 +85,12 @@ impl RRset {
     pub fn heap_size(&self) -> HeapBytes {
         let base = std::mem::size_of::<Self>();
         let name_bytes = self.owner.inner().wire_len();
-        let rdata_bytes = self.rdata.len().saturating_mul(16);
-        let total = base.saturating_add(name_bytes).saturating_add(rdata_bytes);
-        HeapBytes::new(total)
+        let octets = self
+            .rdata
+            .iter()
+            .map(|rdata| std::mem::size_of_val(rdata).saturating_add(rdata.heap_octets()))
+            .fold(base.saturating_add(name_bytes), usize::saturating_add);
+        HeapBytes::new(octets)
     }
 }
 
@@ -119,5 +122,32 @@ mod tests {
         assert_eq!(rrset.rclass(), RecordClass::In);
         assert_eq!(rrset.rdata(), &[ip1, ip2]);
         assert_eq!(rrset.to_resource_records(Ttl::from_secs(300)).len(), 2);
+    }
+
+    /// Every signed answer stores its RRSIGs, so an estimate that ignored how long a signature
+    /// is would let a zone with large keys take many times the cache's byte budget.
+    #[test]
+    fn test_heap_size_grows_with_the_signature() {
+        let size = |octets: usize| {
+            let signature = styx_proto::RrsigRdata::new(
+                RecordType::A,
+                8,
+                0,
+                300,
+                2,
+                1,
+                1,
+                Name::root(),
+                vec![0; octets],
+            );
+            let owner = CanonicalName::canonicalize(&Name::root());
+            let rdata = vec![RData::Rrsig(signature)];
+            RRset::new(owner, RecordType::RRSIG, RecordClass::In, rdata)
+                .expect("valid non-empty rdata")
+                .heap_size()
+                .get()
+        };
+
+        assert_eq!(size(512) - size(64), 448);
     }
 }

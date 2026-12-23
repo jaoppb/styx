@@ -23,6 +23,7 @@ pub struct Do53Forwarder<C> {
     id: UpstreamId,
     addr: SocketAddr,
     edns_buffer: EdnsBufferSize,
+    checking_disabled: bool,
     client: Do53Client<C>,
     clock: Arc<C>,
 }
@@ -33,6 +34,7 @@ impl<C> Clone for Do53Forwarder<C> {
             id: self.id.clone(),
             addr: self.addr,
             edns_buffer: self.edns_buffer,
+            checking_disabled: self.checking_disabled,
             client: self.client.clone(),
             clock: Arc::clone(&self.clock),
         }
@@ -40,7 +42,8 @@ impl<C> Clone for Do53Forwarder<C> {
 }
 
 impl<C: Clock> Do53Forwarder<C> {
-    /// Creates a new `Do53Forwarder`.
+    /// Creates a new `Do53Forwarder`, which leaves a validating upstream free to refuse data
+    /// it judges bogus.
     #[must_use]
     pub fn new(
         id: UpstreamId,
@@ -54,9 +57,19 @@ impl<C: Clock> Do53Forwarder<C> {
             id,
             addr,
             edns_buffer,
+            checking_disabled: false,
             client: Do53Client::new(udp_timeout, tcp_timeout, Arc::clone(&clock)),
             clock,
         }
+    }
+
+    /// Sets CD on every query (RFC 6840 §5.9), so a validating upstream hands over data it
+    /// judges bogus instead of a SERVFAIL. Only for a forwarder whose answers styx validates:
+    /// for any other, it drops the upstream's protection and puts nothing in its place.
+    #[must_use]
+    pub fn with_checking_disabled(mut self) -> Self {
+        self.checking_disabled = true;
+        self
     }
 
     /// Returns the configured socket address.
@@ -67,11 +80,15 @@ impl<C: Clock> Do53Forwarder<C> {
 
     /// Builds the outgoing query. Its transaction ID is a placeholder: the exchange
     /// stamps a fresh random one on every send.
+    ///
+    /// DO is always set (RFC 4035 §3.2.1) so the reply carries what styx validates, and CD
+    /// follows [`Self::with_checking_disabled`]. Neither depends on the client's own bits.
     fn build_query(&self, query: &Question) -> Message {
-        let header = Header::new_query(0, Opcode::Query, true);
+        let mut header = Header::new_query(0, Opcode::Query, true);
+        header.checking_disabled = self.checking_disabled;
         let mut msg = Message::new(header);
         msg.questions.push(query.clone());
-        msg.opt = Some(Opt::new(self.edns_buffer.octets(), 0, false, Vec::new()));
+        msg.opt = Some(Opt::new(self.edns_buffer.octets(), 0, true, Vec::new()));
         msg
     }
 
@@ -144,22 +161,29 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn built_query_roundtrips_through_decoder() {
-        let forwarder = Do53Forwarder::new(
+    fn unit_forwarder() -> Do53Forwarder<TestClock> {
+        Do53Forwarder::new(
             UpstreamId::new("unit"),
             SocketAddr::from(([127, 0, 0, 1], 53)),
             EdnsBufferSize::default(),
             Duration::from_secs(1),
             Duration::from_secs(1),
             Arc::new(TestClock::new()),
-        );
+        )
+    }
+
+    fn example_question() -> Question {
         let name = styx_proto::Name::from_ascii("example.org.").expect("name");
-        let question = Question::new(name, RecordType::A, RecordClass::In);
+        Question::new(name, RecordType::A, RecordClass::In)
+    }
+
+    #[test]
+    fn built_query_roundtrips_through_decoder() {
+        let question = example_question();
 
         let mut encoder = Encoder::new(512);
         encoder
-            .encode_message(&forwarder.build_query(&question))
+            .encode_message(&unit_forwarder().build_query(&question))
             .expect("encode");
         let message = Decoder::new(&encoder.buf).decode_message().expect("decode");
 
@@ -167,6 +191,23 @@ mod tests {
         assert_eq!(message.questions, vec![question]);
         let opt = message.opt.expect("opt record");
         assert_eq!(opt.udp_payload_size(), EdnsBufferSize::default().octets());
+        assert!(opt.dnssec_ok());
+    }
+
+    /// CD=1 takes away the refusal of a validating upstream, so only a forwarder told that
+    /// styx validates in its place may set it.
+    #[test]
+    fn only_a_forwarder_told_to_disable_checking_sets_cd() {
+        let forwarder = unit_forwarder();
+        let question = example_question();
+        let checking_disabled = |forwarder: &Do53Forwarder<TestClock>| {
+            forwarder.build_query(&question).header.checking_disabled
+        };
+
+        assert!(!checking_disabled(&forwarder));
+        assert!(checking_disabled(
+            &forwarder.with_checking_disabled().clone()
+        ));
     }
 
     /// Styx sends only EDNS version 0 and no cookie, TSIG or mode, so an upstream answering
