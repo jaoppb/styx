@@ -5,6 +5,7 @@
 
 pub mod basic;
 pub mod dnssec;
+mod heap;
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};

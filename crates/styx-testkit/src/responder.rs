@@ -8,9 +8,11 @@
 //! 4. An exact scripted answer for the question's name and type.
 //! 5. A referral, when the name is at or below a delegated zone.
 //! 6. The authoritative answer: records, then CNAME and DNAME chasing within the
-//!    script, then NODATA for a name that exists (an empty non-terminal included)
-//!    or NXDOMAIN for one that does not.
+//!    script, then a negative answer. That is NXDOMAIN for a name that does not exist or
+//!    that a scripted denial says does not, else NODATA (an empty non-terminal included).
+//!    It carries the origin's SOA and the records of the denial scripted for the question.
 //!
+//! A positive answer and a referral carry the authority records scripted for their name.
 //! Scripted extra glue is then appended to the additional section of a referral or
 //! an answer alike. Truncation is applied last, over UDP only. A silent server
 //! records the query and sends nothing.
@@ -26,7 +28,7 @@ use styx_proto::{Message, Question, ResponseCode};
 
 use crate::convert::{dname_record, hickory_name, hickory_record, hickory_type};
 use crate::error::HarnessError;
-use crate::script::{is_at_or_below, normalise, ZoneScript};
+use crate::script::{is_at_or_below, normalise, DenialKind, ZoneScript};
 
 /// TTL on records the fake synthesizes itself (referral NS and glue, SOA, DNAME).
 const SYNTHESIZED_TTL: u32 = 3600;
@@ -46,6 +48,8 @@ pub struct ReceivedQuery {
     pub via_tcp: bool,
     /// Whether it carried an OPT record with the DO bit set.
     pub dnssec_ok: bool,
+    /// Whether it had the CD bit set.
+    pub checking_disabled: bool,
 }
 
 /// A decoded query and the encoded reply to it; no reply from a silent server.
@@ -63,6 +67,7 @@ pub(crate) fn respond(bytes: &[u8], script: &ZoneScript, via_tcp: bool) -> Optio
         question: question.clone(),
         via_tcp,
         dnssec_ok,
+        checking_disabled: query.header.checking_disabled,
     };
     if script.silent {
         return Some(Exchange {
@@ -71,6 +76,7 @@ pub(crate) fn respond(bytes: &[u8], script: &ZoneScript, via_tcp: bool) -> Optio
         });
     }
     let mut reply = empty_reply(&query, &question).ok()?;
+    reply.metadata.authentic_data = script.authentic_data;
 
     if script.edns_intolerant && query.opt.is_some() {
         reply.metadata.response_code = HResponseCode::FormErr;
@@ -174,6 +180,7 @@ fn refer(reply: &mut HMessage, name: &str, script: &ZoneScript) -> Result<bool, 
             ));
         }
     }
+    attach_authority(reply, &zone, script)?;
     Ok(true)
 }
 
@@ -191,7 +198,27 @@ fn answer(
         current = next;
     }
     if reply.answers.is_empty() {
-        deny(reply, name, script)?;
+        deny(reply, name, question.qtype, script)?;
+    } else {
+        attach_authority(reply, name, script)?;
+    }
+    Ok(())
+}
+
+/// Adds the authority records scripted for a positive answer to `name`, or for a referral
+/// to the zone `name`.
+fn attach_authority(
+    reply: &mut HMessage,
+    name: &str,
+    script: &ZoneScript,
+) -> Result<(), HarnessError> {
+    let records = script
+        .authorities
+        .iter()
+        .filter(|authority| normalise(&authority.name) == name)
+        .flat_map(|authority| &authority.records);
+    for record in records {
+        reply.add_authority(hickory_record(record)?);
     }
     Ok(())
 }
@@ -245,19 +272,49 @@ fn answer_one(
     Ok(Some(synthesized))
 }
 
-/// Writes a negative answer: NODATA when `name` exists in the script — itself, as a
-/// DNAME owner, or as an empty non-terminal above scripted names — and NXDOMAIN
-/// otherwise.
-fn deny(reply: &mut HMessage, name: &str, script: &ZoneScript) -> Result<(), HarnessError> {
-    let exists = script
+/// Writes a negative answer with the proof records scripted for `name`/`rtype`: NODATA when
+/// `name` exists in the script — itself, as a DNAME owner, or as an empty non-terminal above
+/// scripted names — and NXDOMAIN otherwise.
+fn deny(
+    reply: &mut HMessage,
+    name: &str,
+    rtype: styx_proto::RecordType,
+    script: &ZoneScript,
+) -> Result<(), HarnessError> {
+    attach_soa(reply, script)?;
+    let denials: Vec<_> = script
+        .denials
+        .iter()
+        .filter(|denial| normalise(&denial.name) == name && denial.rtype == rtype)
+        .collect();
+    for record in denials.iter().flat_map(|denial| &denial.records) {
+        reply.add_authority(hickory_record(record)?);
+    }
+    let denied = denials
+        .iter()
+        .any(|denial| denial.kind == DenialKind::NameError);
+    if denied || !exists(name, script) {
+        reply.metadata.response_code = HResponseCode::NXDomain;
+    }
+    Ok(())
+}
+
+fn exists(name: &str, script: &ZoneScript) -> bool {
+    let without_data = script
+        .denials
+        .iter()
+        .filter(|denial| denial.kind == DenialKind::NoData);
+    script
         .answers
         .iter()
         .map(|answer| &answer.name)
         .chain(script.dnames.iter().map(|dname| &dname.owner))
-        .any(|owner| is_at_or_below(&normalise(owner), name));
-    if !exists {
-        reply.metadata.response_code = HResponseCode::NXDomain;
-    }
+        .chain(without_data.map(|denial| &denial.name))
+        .any(|owner| is_at_or_below(&normalise(owner), name))
+}
+
+/// Adds the SOA of the script's origin, if it has one.
+fn attach_soa(reply: &mut HMessage, script: &ZoneScript) -> Result<(), HarnessError> {
     let Some(origin) = &script.origin else {
         return Ok(());
     };

@@ -140,7 +140,8 @@ impl<C: Clock, S: BuildHasher> ShardedAnswerCache<C, S> {
 
     /// Logs and counts what admission refused. An outcome is one answer: forged
     /// records count one each, and an answer refused whole counts once and logs once,
-    /// whatever the number of records it carried.
+    /// whatever the number of records it carried. The proofs dropped from an answer log
+    /// once and are not counted.
     fn record_rejections(&self, outcome: &AdmissionOutcome) {
         for rej in outcome.rejected() {
             match rej.reason {
@@ -153,6 +154,18 @@ impl<C: Clock, S: BuildHasher> ShardedAnswerCache<C, S> {
                 }
                 _ => {}
             }
+        }
+        let proofs = outcome
+            .rejected()
+            .iter()
+            .filter(|rejected| rejected.reason == RejectReason::UnstoredProof)
+            .count();
+        if proofs > 0 {
+            tracing::debug!(
+                question = ?outcome.key(),
+                records = proofs,
+                "dropped the proofs an answer carried, signers not checked"
+            );
         }
         let Some(refusal) = outcome.refusal() else {
             return;

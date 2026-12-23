@@ -9,6 +9,7 @@ use crate::domain::cache::error::CacheError;
 use crate::domain::cache::negative_entry::NegativeEntry;
 use crate::domain::cache::positive_entry::PositiveEntry;
 use crate::domain::cache::ttl::Deadline;
+use crate::domain::client_reply::RequestedDnssec;
 
 pub use crate::domain::cache::dnssec::SecurityStatus;
 
@@ -46,13 +47,18 @@ impl CacheEntry {
         }
     }
 
-    /// Synthesizes an outgoing DNS response [`Message`] from this cached entry.
+    /// Synthesizes an outgoing DNS response [`Message`] from this cached entry, without the
+    /// DNSSEC records the client did not request.
     ///
     /// # Errors
     /// Returns [`CacheError`] if TTL recomputation or message assembly fails.
-    pub fn to_response(&self, now: Instant) -> Result<Message, CacheError> {
+    pub fn to_response(
+        &self,
+        now: Instant,
+        requested: RequestedDnssec,
+    ) -> Result<Message, CacheError> {
         match self {
-            Self::Positive(entry) => entry.to_response(now),
+            Self::Positive(entry) => entry.to_response(now, requested),
             Self::Negative(entry) => entry.to_response(now),
         }
     }

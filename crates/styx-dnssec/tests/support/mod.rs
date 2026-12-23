@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use styx_core::test_util::TestClock;
 use styx_dnssec::domain::canonical::build_canonical_signed_data;
+use styx_dnssec::domain::denial::DenialProof;
 use styx_dnssec::domain::signature::compute_dnskey_digest;
 use styx_dnssec::{
     Delegation, DigestType, InMemoryChainSource, SignedRrset, TrustAnchor, TrustAnchorSource,
@@ -247,6 +248,18 @@ impl ZoneKey {
             },
         )
     }
+}
+
+/// Material for a delegation to `child` that `parent` proves unsigned.
+pub fn unsigned_cut(parent: &ZoneKey, child: &Name) -> ZoneCutMaterial {
+    let no_ds = nsec(child, &parent.zone, &[RecordType::NS, RecordType::NSEC]);
+    ZoneCutMaterial::new(
+        child.clone(),
+        Delegation::Unsigned {
+            ds_denial: DenialProof::from_records(&[&no_ds]).expect("an NSEC record"),
+            signatures: vec![parent.sign(std::slice::from_ref(&no_ds))],
+        },
+    )
 }
 
 pub fn mark_non_cuts(source: &InMemoryChainSource, qname: &Name, authoritative_zone: &Name) {

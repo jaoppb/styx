@@ -58,7 +58,8 @@ rust-lang.org. NS
 ietf.org. NS
 mozilla.org. NS
 
-# TXT, and a signed-but-broken zone (no validator yet, so both must answer).
+# TXT, and a signed-but-broken zone (neither side validates in this run, so both must
+# answer).
 example.com. TXT
 dnssec-failed.org. NS
 

@@ -125,9 +125,8 @@ pub trait DiagnosticsSink: Send + Sync {
     fn publish(&self, snapshot: RecursionDiagnostics);
 }
 
-/// The push half of the DNSSEC validator's chain source. A no-op until the
-/// validator exists; the port exists now so that phase does not reshape the
-/// descent.
+/// The push half of the DNSSEC validator's chain source: the DS RRsets a descent's
+/// referrals carried, which the validator would otherwise ask for again.
 pub trait ChainMaterialSink: Send + Sync {
     /// Hands over the DS material one descent collected.
     fn push(&self, material: ChainMaterial);

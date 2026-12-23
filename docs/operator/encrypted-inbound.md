@@ -33,6 +33,10 @@ key_path = "/etc/styx/tls/privkey.pem"
 - Set **both** paths, or neither. One without the other is a configuration error.
 - `cert_path` holds the leaf certificate first, then any intermediates (a "fullchain").
 - `key_path` holds the private key: PKCS#8, PKCS#1 (RSA) or SEC1 (EC).
+- The user styx runs as must be able to read both files. The packaged systemd unit runs it
+  as a transient unprivileged user, so a `root:root 0600` key stops styx at startup. Keep
+  the key that way and hand the service a copy with the `LoadCredential` drop-in under
+  [Running as a service](../../README.md#running-as-a-service).
 - A path that is missing, a file that does not parse, or a key that does not belong to the
   certificate **stops styx at startup**, with the file named in the error. This is on
   purpose: styx never falls back to a self-signed certificate when the configured one

@@ -106,7 +106,8 @@ impl fmt::Display for Nsec3HashAlgorithm {
 /// Failure enforcement mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FailureMode {
-    /// Log Bogus and Indeterminate verdicts at warn level without altering client response or setting SERVFAIL.
+    /// Serve Bogus and Indeterminate answers as they are, without the AD bit. The validator
+    /// logs every verdict at `debug`; a caller that wants a warning raises its own.
     #[default]
     WarnOnly,
     /// Reject bogus responses with SERVFAIL and assert Authentic Data (AD) bit on secure ones.

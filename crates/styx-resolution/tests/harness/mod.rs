@@ -9,9 +9,12 @@
 pub mod certificates;
 pub mod encrypted;
 pub mod forwarding;
+pub mod pool;
 pub mod server;
+pub mod validation;
 
 pub use forwarding::{question, ForwardingFixture};
+pub use pool::single_forwarder_pool;
 pub use server::{ServerSettings, TestServer};
 pub use styx_testkit::{
     CommandableUpstream, DnsClient, FakeNameServer, FakeRole, HarnessError, TestClock,

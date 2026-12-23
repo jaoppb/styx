@@ -15,7 +15,7 @@
 > **This document is self-contained.** The project's decision record and per-phase specs
 > are retired. Every decision, rationale, accepted consequence, non-goal, open question
 > and risk that bears on this phase is reproduced here in full. Nothing below refers to an
-> external file, and no decision is cited by number.
+> external file, and no decision is cited by number, except in the amendments for ADR 0033.
 
 ---
 
@@ -97,6 +97,15 @@ The accepted consequence is real and must not be quietly designed around: **chan
 upstream requires SSH and a restart, and that is the thing people most want to do from the
 UI.** Everyone who touches this schema will at some point want to add an `upstreams`
 table. The answer is no, and the price was paid deliberately.
+
+*(Amendment, ADR 0033: a slice of Phase 8 lands before this phase and reads its policy from
+a `[filtering]` section of `styx.toml`. This phase removes the policy keys from that
+section: the lists, the allow and block domains, and the refresh interval, which becomes
+the `settings` key `adlist_refresh_hours`. The fetch bounds are infrastructure and stay in
+the file. The change that removes the keys also imports them into the database or ships
+another supported way to set the same policy, because the UI only arrives in Phase 11. An
+import runs once. A policy key still in the file fails loudly or warns, and is never
+silently ignored.)*
 
 **The hot path touches no I/O.**
 
@@ -403,6 +412,7 @@ class PolicySnapshot {
   +LocalRecordSet local_records
   +BlockingMode blocking_mode
   +PrivacyLevel privacy_level
+  +Option~Duration~ adlist_refresh_interval
   +lookup_client(IpAddr) GroupMask
 }
 
@@ -496,7 +506,7 @@ ClientGroupRow --> PolicySnapshot : builds client_masks
 AdlistEntryRow --> PolicySnapshot : builds matcher block masks
 RuleRow --> PolicySnapshot : builds allow and block masks
 LocalRecordRow --> PolicySnapshot : builds local_records
-SettingRow --> PolicySnapshot : blocking_mode and privacy_level
+SettingRow --> PolicySnapshot : blocking_mode, privacy_level and adlist_refresh_interval
 MigrationRow --> PolicySnapshot : applied before any snapshot build
 ```
 
@@ -505,6 +515,9 @@ MigrationRow --> PolicySnapshot : applied before any snapshot build
 **Solid lines are foreign keys with `ON DELETE CASCADE`. Dotted lines are deliberate
 non-relationships** — a shared value with no referential integrity, chosen and defended,
 not forgotten.
+
+*(Amendment, ADR 0033: `PolicySnapshot` gains `adlist_refresh_interval`, built from the
+`settings` key `adlist_refresh_hours`.)*
 
 **Cardinalities and deletion semantics, stated exactly:**
 
@@ -628,7 +641,8 @@ the resolution and filtering crates declare their own ports in their own `domain
 
 - **Boot and reload — DB → memory, once per generation.** Read every policy table, build
   the matcher masks, the client-IP-to-group-mask map, the local record set, and the
-  resolved blocking mode and privacy level; then swap the whole immutable `PolicySnapshot`
+  resolved blocking mode and privacy level *(Amendment, ADR 0033: and the adlist refresh
+  interval)*; then swap the whole immutable `PolicySnapshot`
   in via `ArcSwap`. After that swap, resolution never reads the DB again.
 - **Response path — memory → DB, asynchronously.** Rollup counters increment in memory
   synchronously via atomics and are flushed to the rollup tables by a background writer;
@@ -1023,7 +1037,9 @@ One revision at v1. Create, in this order:
 - `local_records(id INTEGER PRIMARY KEY, name TEXT NOT NULL, rtype TEXT NOT NULL CHECK (rtype IN ('A','AAAA','CNAME','PTR')), value TEXT NOT NULL, ttl INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, UNIQUE (name, rtype, value))`.
   **No DNSSEC status column and no signature column** — local answers are always Insecure
   with AD cleared, there is nothing to store, and a column would invite forging one.
-- `settings(key TEXT PRIMARY KEY CHECK (key IN ('privacy_level','blocking_mode', 'blocking_mode_ipv4','blocking_mode_ipv6','admin_password_hash','policy_generation')), value TEXT NOT NULL, updated_at INTEGER NOT NULL)`.
+- `settings(key TEXT PRIMARY KEY CHECK (key IN ('privacy_level','blocking_mode', 'blocking_mode_ipv4','blocking_mode_ipv6','admin_password_hash','policy_generation','adlist_refresh_hours')), value TEXT NOT NULL, updated_at INTEGER NOT NULL)`.
+  *(Amendment, ADR 0033: `adlist_refresh_hours` added, seeded with `24`. If the
+  file's policy keys are imported, the imported interval overwrites this seed.)*
   The `CHECK` allowlist is the boundary made mechanical. Seed `privacy_level` and
   `blocking_mode` with their defaults; **do not seed `admin_password_hash`** — its absence
   is the first-class "no credential yet" state.
@@ -1068,7 +1084,10 @@ decorative.
     `default_mask`**;
   - parse `privacy_level` and `blocking_mode` from `settings` into typed enums, failing
     with `StorageError::InvalidSetting` on an unrecognised value rather than defaulting
-    silently;
+    silently *(Amendment, ADR 0033: `adlist_refresh_hours` too, a whole number of hours,
+    into `adlist_refresh_interval`, where `0` becomes `None` and turns the scheduled refresh
+    off. The worker that calls `reload(ReloadTrigger::Scheduled)` takes the interval from
+    the current snapshot, so a changed value applies after the next reload)*;
   - bump `generation` and return the immutable snapshot for the caller to
     `ArcSwap::store`.
 - **`build` is an orchestrator, not one long function.** Each bulleted step above is its own

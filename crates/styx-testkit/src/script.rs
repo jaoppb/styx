@@ -20,6 +20,39 @@ pub struct ScriptedAnswer {
     pub records: Vec<ResourceRecord>,
 }
 
+/// What a scripted negative answer denies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenialKind {
+    /// NODATA: the name exists without the type.
+    NoData,
+    /// NXDOMAIN: the name does not exist.
+    NameError,
+}
+
+/// The authority records of a negative answer to one question: the NSEC or NSEC3
+/// records proving the denial and the RRSIGs over them (RFC 4035 §3.1.3).
+#[derive(Debug, Clone)]
+pub struct ScriptedDenial {
+    /// Whether the answer is NODATA or NXDOMAIN.
+    pub kind: DenialKind,
+    /// The question name this denial answers.
+    pub name: String,
+    /// The question type this denial answers.
+    pub rtype: RecordType,
+    /// Records added to the authority section.
+    pub records: Vec<ResourceRecord>,
+}
+
+/// Authority records attached to a positive answer or a referral: the NSEC or NSEC3
+/// proof of a wildcard expansion, or the DS RRset of a delegation, with their RRSIGs.
+#[derive(Debug, Clone)]
+pub struct ScriptedAuthority {
+    /// The question name of the answer, or the delegated zone of the referral.
+    pub name: String,
+    /// Records added to the authority section.
+    pub records: Vec<ResourceRecord>,
+}
+
 /// A delegation: an NS record for `zone`, with optional glue.
 #[derive(Debug, Clone)]
 pub struct ScriptedReferral {
@@ -52,7 +85,7 @@ pub struct ScriptedDname {
     pub target: String,
 }
 
-/// A fixed RCODE returned, with empty sections, for one question.
+/// A fixed RCODE returned for one question, with empty sections.
 #[derive(Debug, Clone)]
 pub struct ScriptedRcode {
     /// The question name this applies to.
@@ -81,6 +114,10 @@ pub struct ScriptedOrigin {
 pub struct ZoneScript {
     /// Records served authoritatively.
     pub answers: Vec<ScriptedAnswer>,
+    /// Authority records attached to negative answers to particular questions.
+    pub denials: Vec<ScriptedDenial>,
+    /// Authority records attached to particular positive answers and referrals.
+    pub authorities: Vec<ScriptedAuthority>,
     /// Delegations to child zones.
     pub referrals: Vec<ScriptedReferral>,
     /// Address records attached to every response regardless of bailiwick.
@@ -99,6 +136,8 @@ pub struct ZoneScript {
     pub lame: bool,
     /// Record every query and answer none: a server that times out.
     pub silent: bool,
+    /// Set AD on every reply, as a validating upstream does.
+    pub authentic_data: bool,
 }
 
 impl ZoneScript {
@@ -114,6 +153,46 @@ impl ZoneScript {
         self.answers.push(ScriptedAnswer {
             name: name.to_string(),
             rtype,
+            records,
+        });
+        self
+    }
+
+    /// Answers `name`/`rtype` with a NODATA that has `records` in the authority section,
+    /// beside the SOA when an [`origin`](Self::origin) is set.
+    #[must_use]
+    pub fn denial(self, name: &str, rtype: RecordType, records: Vec<ResourceRecord>) -> Self {
+        self.deny(DenialKind::NoData, name, rtype, records)
+    }
+
+    /// Answers `name`/`rtype` as [`denial`](Self::denial) does, but with NXDOMAIN.
+    #[must_use]
+    pub fn name_error(self, name: &str, rtype: RecordType, records: Vec<ResourceRecord>) -> Self {
+        self.deny(DenialKind::NameError, name, rtype, records)
+    }
+
+    fn deny(
+        mut self,
+        kind: DenialKind,
+        name: &str,
+        rtype: RecordType,
+        records: Vec<ResourceRecord>,
+    ) -> Self {
+        self.denials.push(ScriptedDenial {
+            kind,
+            name: name.to_string(),
+            rtype,
+            records,
+        });
+        self
+    }
+
+    /// Adds `records` to the authority section of every positive answer for `name` and of
+    /// every referral to the zone `name`.
+    #[must_use]
+    pub fn authority(mut self, name: &str, records: Vec<ResourceRecord>) -> Self {
+        self.authorities.push(ScriptedAuthority {
+            name: name.to_string(),
             records,
         });
         self
@@ -202,6 +281,13 @@ impl ZoneScript {
     #[must_use]
     pub fn silent(mut self) -> Self {
         self.silent = true;
+        self
+    }
+
+    /// Sets AD on every reply.
+    #[must_use]
+    pub fn authentic_data(mut self) -> Self {
+        self.authentic_data = true;
         self
     }
 

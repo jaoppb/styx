@@ -8,10 +8,15 @@ use styx_proto::{
 
 use crate::domain::bailiwick::is_in_bailiwick;
 use crate::domain::error::RecursionError;
+use crate::domain::proof::{denial_proof, signs};
 use crate::domain::topology::Delegation;
 
 /// The DNAME record type (RFC 6672), which `styx-proto` carries as unknown RDATA.
 pub const DNAME: RecordType = RecordType::DNAME;
+
+/// The most signatures kept beside one alias. An RRset signed by two providers, each with two
+/// algorithms and two keys while one is replaced, has 8.
+pub(crate) const MAX_ALIAS_SIGNATURES: usize = 8;
 
 /// Which alias produced a redirection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +37,12 @@ pub struct AliasLink {
     /// Which alias produced it.
     pub kind: AliasKind,
     /// The alias records to carry into the final answer: the CNAME, or the DNAME
-    /// followed by its synthesized CNAME.
+    /// followed by its synthesized CNAME, each with the signatures the server gave, or
+    /// none of them when it gave more than a real RRset has. A synthesized CNAME has none
+    /// (RFC 6672 section 5.3.1).
     pub records: Vec<ResourceRecord>,
+    /// The denial records beside the alias, which a wildcard-expanded one needs.
+    pub proof: Vec<ResourceRecord>,
 }
 
 /// The classification of one response.
@@ -139,9 +148,7 @@ fn has_records_for(message: &Message, sent: &Question) -> bool {
 /// or a signature covering it. An ANY question is answered by every type, which is
 /// why equality alone would turn a full ANY answer into an empty one.
 pub(crate) fn is_data_for(record: &ResourceRecord, qtype: RecordType) -> bool {
-    qtype == RecordType::ANY
-        || record.rtype == qtype
-        || matches!(&record.rdata, RData::Rrsig(signature) if signature.type_covered() == qtype)
+    qtype == RecordType::ANY || record.rtype == qtype || signs(record, qtype)
 }
 
 /// A referral in the authority section: NS records for a zone strictly below the
@@ -219,10 +226,15 @@ fn alias_at(server_zone: &Name, sent: &Question, message: &Message) -> Option<Re
         .answers
         .iter()
         .find(|record| record.owner == sent.qname && record.rtype == RecordType::CNAME)?;
-    Some(cname_link(server_zone, sent, cname))
+    Some(cname_link(server_zone, sent, cname, message))
 }
 
-fn cname_link(server_zone: &Name, sent: &Question, record: &ResourceRecord) -> ResponseKind {
+fn cname_link(
+    server_zone: &Name,
+    sent: &Question,
+    record: &ResourceRecord,
+    message: &Message,
+) -> ResponseKind {
     let RData::Cname(target) = &record.rdata else {
         return ResponseKind::Malformed;
     };
@@ -233,8 +245,26 @@ fn cname_link(server_zone: &Name, sent: &Question, record: &ResourceRecord) -> R
         owner: sent.qname.clone(),
         target: target.clone(),
         kind: AliasKind::Cname,
-        records: vec![record.clone()],
+        records: with_signatures(server_zone, record, message),
+        proof: denial_proof(server_zone, message),
     })
+}
+
+/// `alias` followed by the signatures of `message` that cover it, or alone when there are more
+/// than [`MAX_ALIAS_SIGNATURES`]: the server chooses how many it sends, and an alias without
+/// its signatures fails closed once validated.
+fn with_signatures(zone: &Name, alias: &ResourceRecord, message: &Message) -> Vec<ResourceRecord> {
+    let mut signatures: Vec<&ResourceRecord> = message
+        .answers
+        .iter()
+        .filter(|record| record.owner == alias.owner && signs(record, alias.rtype))
+        .take(MAX_ALIAS_SIGNATURES.saturating_add(1))
+        .collect();
+    if signatures.len() > MAX_ALIAS_SIGNATURES {
+        tracing::debug!(%zone, limit = MAX_ALIAS_SIGNATURES, "alias signatures dropped: too many");
+        signatures.clear();
+    }
+    std::iter::once(alias).chain(signatures).cloned().collect()
 }
 
 /// Follows a DNAME: the owner must be within the server's bailiwick, the target
@@ -275,11 +305,14 @@ fn dname_link(
                 RData::Cname(target.clone()),
             )
         });
+    let mut records = with_signatures(server_zone, dname, message);
+    records.push(synthesized);
     ResponseKind::Alias(AliasLink {
         owner: sent.qname.clone(),
         target,
         kind: AliasKind::Dname,
-        records: vec![dname.clone(), synthesized],
+        records,
+        proof: denial_proof(server_zone, message),
     })
 }
 

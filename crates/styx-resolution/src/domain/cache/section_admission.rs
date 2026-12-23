@@ -3,9 +3,10 @@
 //!
 //! The answer section is held to the [`AnswerScope`]; the authority section may carry
 //! only SOA and NS at or above the bailiwick zone, or the SOA that closes an alias
-//! chain (ADR 0020); the additional section may carry only glue for those NS. A refused
-//! answer is labelled with these same rules, so a legitimate record in it is never
-//! reported as a forgery.
+//! chain (ADR 0020), and the DNSSEC records of its [`ProofScope`] are dropped as proof the
+//! cache does not keep; the additional section may carry only glue for those NS, whose
+//! signatures are dropped as proof too. A refused answer is labelled with these same
+//! rules, so a legitimate record in it is never reported as a forgery.
 
 use std::time::Instant;
 
@@ -17,6 +18,7 @@ use crate::domain::cache::bailiwick::Bailiwick;
 use crate::domain::cache::chain_denial::{ends_in_denial, soa_closes_chain};
 use crate::domain::cache::key::CanonicalName;
 use crate::domain::cache::positive_entry::CachedRRset;
+use crate::domain::cache::proof_scope::ProofScope;
 use crate::domain::cache::rrset::RRset;
 use crate::domain::cache::ttl::{Deadline, TtlPolicy};
 
@@ -108,8 +110,13 @@ impl<'a> SectionAdmission<'a> {
         tally: &mut Tally,
     ) -> Vec<CachedRRset> {
         let denial = ends_in_denial(message, scope);
+        let proofs = ProofScope::of(scope, &message.authorities);
         let mut admitted = Vec::new();
         for mut raw in group_records(&message.authorities) {
+            if proofs.holds(&raw.owner, raw.rtype) {
+                tally.reject(raw.rejected(RejectReason::UnstoredProof));
+                continue;
+            }
             if !authority_permitted(bailiwick, scope, &raw.owner, raw.rtype, denial) {
                 tally.reject(raw.rejected(RejectReason::OutOfBailiwick));
                 continue;
@@ -148,11 +155,20 @@ impl<'a> SectionAdmission<'a> {
             .collect();
         let mut admitted = Vec::new();
         for raw in group_records(&message.additionals) {
-            if !is_glue(&raw.owner, raw.rtype, &name_servers) {
-                tally.reject(raw.rejected(RejectReason::OutOfBailiwick));
+            if is_glue(&raw.owner, raw.rtype, &name_servers) {
+                admitted.extend(self.store(raw, now, tally));
                 continue;
             }
-            admitted.extend(self.store(raw, now, tally));
+            let signs_glue = raw
+                .rdata
+                .iter()
+                .all(|rdata| signs_glue(&raw.owner, rdata, &name_servers));
+            let reason = if signs_glue {
+                RejectReason::UnstoredProof
+            } else {
+                RejectReason::OutOfBailiwick
+            };
+            tally.reject(raw.rejected(reason));
         }
         admitted
     }
@@ -241,10 +257,20 @@ fn is_glue(owner: &CanonicalName, rtype: RecordType, name_servers: &[CanonicalNa
             .any(|server| owner.is_subdomain_of(server))
 }
 
+/// Whether an additional record is a signature over glue, made by a zone that encloses it.
+/// As in a [`ProofScope`], the signer is only claimed.
+fn signs_glue(owner: &CanonicalName, rdata: &RData, name_servers: &[CanonicalName]) -> bool {
+    let RData::Rrsig(signature) = rdata else {
+        return false;
+    };
+    let signer = CanonicalName::canonicalize(signature.signer_name());
+    is_glue(owner, signature.type_covered(), name_servers) && owner.is_subdomain_of(&signer)
+}
+
 /// Every record of an answer refused whole, labelled by the rule of its own section:
 /// a record the answer had no standing to carry is out of bailiwick, as it would be
-/// in any other answer, so a forgery stays visible; the rest are refused only because
-/// the answer they belong to is.
+/// in any other answer, so a forgery stays visible; a signature over glue is a proof the
+/// cache never keeps; the rest are refused only because the answer they belong to is.
 pub(crate) fn label_refused(
     bailiwick: &Bailiwick,
     scope: &AnswerScope,
@@ -265,10 +291,12 @@ pub(crate) fn label_refused(
         let standing = scope.permits(&owner, record.rtype);
         labelled.push(label(owner, record.rtype, standing));
     }
+    let proofs = ProofScope::of(scope, &message.authorities);
     let mut name_servers = Vec::new();
     for record in &message.authorities {
         let owner = CanonicalName::canonicalize(&record.owner);
-        let standing = authority_permitted(bailiwick, scope, &owner, record.rtype, denial);
+        let standing = authority_permitted(bailiwick, scope, &owner, record.rtype, denial)
+            || proofs.holds(&owner, record.rtype);
         if standing && record.rtype == RecordType::NS {
             name_servers.push(owner.clone());
         }
@@ -276,6 +304,11 @@ pub(crate) fn label_refused(
     }
     for record in &message.additionals {
         let owner = CanonicalName::canonicalize(&record.owner);
+        if signs_glue(&owner, &record.rdata, &name_servers) {
+            let reason = RejectReason::UnstoredProof;
+            labelled.push(RejectedRecord::new(owner, record.rtype, reason));
+            continue;
+        }
         let standing = is_glue(&owner, record.rtype, &name_servers);
         labelled.push(label(owner, record.rtype, standing));
     }

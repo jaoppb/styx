@@ -30,7 +30,8 @@ pub enum VerdictReason {
     /// The denial rests on an NSEC3 Opt-Out span, which may hide an unsigned delegation,
     /// so it cannot be Secure (RFC 5155 §9.2).
     Nsec3OptOut,
-    /// No trust anchor path or missing intermediate zone cut material.
+    /// No configured trust anchor encloses the name. Chain records that should exist but
+    /// could not be had are [`Self::ChainMaterialUnavailable`].
     NoPathToAnchor,
     /// Chain descent exceeded the configured maximum number of zone cuts.
     MaxZoneCutsExceeded,
@@ -100,35 +101,32 @@ impl ValidationOutcome {
         Self::new(ValidationVerdict::Indeterminate, reason)
     }
 
-    /// Applies the validation outcome to the response's AD bit and, under
-    /// [`FailureMode::HardFail`], turns `Bogus` and below-anchor `Indeterminate`
-    /// responses (every `Indeterminate` other than `NoPathToAnchor`) into SERVFAIL.
+    /// Whether `mode` answers this outcome with SERVFAIL instead of the data: under
+    /// [`FailureMode::HardFail`], every `Bogus` and every below-anchor `Indeterminate` (all
+    /// but `NoPathToAnchor`, which no configured anchor covers). Never under `WarnOnly`.
+    #[must_use]
+    pub fn refuses_under(&self, mode: FailureMode) -> bool {
+        mode == FailureMode::HardFail
+            && match self.verdict {
+                ValidationVerdict::Bogus => true,
+                ValidationVerdict::Indeterminate => self.reason != VerdictReason::NoPathToAnchor,
+                ValidationVerdict::Secure | ValidationVerdict::Insecure => false,
+            }
+    }
+
+    /// Applies the validation outcome to the response's AD bit and, when
+    /// [`Self::refuses_under`] `mode`, turns the response into SERVFAIL.
+    ///
+    /// For a caller that holds the whole response and serves one client. It does not read the
+    /// client's CD bit, so a caller that honours CD (RFC 4035 section 3.2.2) uses
+    /// [`Self::refuses_under`] and decides per query, as styx's cache stage does.
     pub fn apply_to_message(&self, message: &mut Message, mode: FailureMode) {
-        match self.verdict {
-            ValidationVerdict::Secure => {
-                message.header.authentic_data = true;
-            }
-            ValidationVerdict::Insecure => {
-                message.header.authentic_data = false;
-            }
-            ValidationVerdict::Indeterminate => {
-                message.header.authentic_data = false;
-                if mode == FailureMode::HardFail && self.reason != VerdictReason::NoPathToAnchor {
-                    message.header.rcode = ResponseCode::SERVFAIL;
-                    message.answers.clear();
-                    message.authorities.clear();
-                    message.additionals.clear();
-                }
-            }
-            ValidationVerdict::Bogus => {
-                message.header.authentic_data = false;
-                if mode == FailureMode::HardFail {
-                    message.header.rcode = ResponseCode::SERVFAIL;
-                    message.answers.clear();
-                    message.authorities.clear();
-                    message.additionals.clear();
-                }
-            }
+        message.header.authentic_data = self.verdict == ValidationVerdict::Secure;
+        if self.refuses_under(mode) {
+            message.header.rcode = ResponseCode::SERVFAIL;
+            message.answers.clear();
+            message.authorities.clear();
+            message.additionals.clear();
         }
     }
 }
@@ -145,6 +143,42 @@ impl From<DenialError> for ValidationOutcome {
             DenialError::DenialProofIncomplete | DenialError::NotCovered => {
                 Self::bogus(VerdictReason::DenialProofIncomplete)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_hard_fail_refuses_and_only_bogus_or_below_anchor_indeterminate() {
+        let cases = [
+            (
+                ValidationOutcome::secure(VerdictReason::AnchorMatched),
+                false,
+            ),
+            (
+                ValidationOutcome::insecure(VerdictReason::ProvenUnsignedDelegation),
+                false,
+            ),
+            (ValidationOutcome::bogus(VerdictReason::NoValidRrsig), true),
+            (
+                ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable),
+                true,
+            ),
+            (
+                ValidationOutcome::indeterminate(VerdictReason::NoPathToAnchor),
+                false,
+            ),
+        ];
+        for (outcome, refused) in cases {
+            assert_eq!(
+                outcome.refuses_under(FailureMode::HardFail),
+                refused,
+                "{outcome:?}"
+            );
+            assert!(!outcome.refuses_under(FailureMode::WarnOnly), "{outcome:?}");
         }
     }
 }

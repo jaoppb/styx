@@ -3,6 +3,7 @@
 use styx_proto::application::Encoder;
 use styx_proto::{EncodeError, Message, Opt, ResponseCode, MAX_TCP_MESSAGE_LEN};
 
+use crate::domain::client_reply::asks_for_dnssec;
 use crate::domain::request::{MaxResponseSize, RequestContext, Transport};
 
 /// Serializes DNS response messages and manages transport-specific truncation.
@@ -102,10 +103,14 @@ impl ResponseWriter {
             return message;
         }
         let server_size = ctx.server_payload_size.as_u16();
-        match message.opt.as_mut() {
-            Some(opt) => opt.set_udp_payload_size(server_size),
-            None => message.opt = Some(Opt::new(server_size, 0, false, Vec::new())),
-        }
+        // RFC 6840 §5.6: the response's DO bit is the query's, never the upstream's.
+        let dnssec_ok = asks_for_dnssec(&ctx.query);
+        message.opt = Some(match message.opt.take() {
+            Some(opt) => opt
+                .with_udp_payload_size(server_size)
+                .with_dnssec_ok(dnssec_ok),
+            None => Opt::new(server_size, 0, dnssec_ok, Vec::new()),
+        });
         message
     }
 
@@ -144,7 +149,7 @@ mod tests {
     use std::time::Instant;
 
     use styx_proto::application::Decoder;
-    use styx_proto::{Header, Opcode};
+    use styx_proto::{EdnsOption, Header, Opcode};
 
     use super::*;
     use crate::domain::request::ClientId;
@@ -196,6 +201,41 @@ mod tests {
 
         let opt = decoded.opt.expect("opt present");
         assert_eq!(opt.udp_payload_size(), 1232);
+    }
+
+    /// Every upstream query sets DO, so an upstream reply carries DO=1; the client must see
+    /// its own bit back (RFC 6840 §5.6), not the one styx asked the upstream with. A response
+    /// from the cache has no OPT, and carries the client's bit too.
+    #[test]
+    fn response_opt_carries_the_query_do_bit_not_the_upstream_one() {
+        for client_do in [false, true] {
+            let mut query = Message::new(Header::new_query(1, Opcode::Query, true));
+            query.opt = Some(Opt::new(4096, 0, client_do, Vec::new()));
+            let client = ClientId::from_socket_addr(SocketAddr::from(([127, 0, 0, 1], 5353)));
+            let server_payload = MaxResponseSize::from_edns_advertised(1232);
+            let ctx = RequestContext::new(
+                query,
+                client,
+                Transport::Udp,
+                server_payload,
+                server_payload,
+                Instant::now(),
+            );
+            let mut response = Message::new(Header::new_query(1, Opcode::Query, false));
+            let without_opt = ResponseWriter::normalize_opt(response.clone(), &ctx);
+            assert!(without_opt
+                .opt
+                .is_some_and(|opt| opt.dnssec_ok() == client_do));
+            let options = vec![EdnsOption::new(15, vec![0, 6])];
+            response.opt = Some(Opt::new(4096, 1, !client_do, options.clone()));
+
+            let shaped = ResponseWriter::normalize_opt(response, &ctx);
+
+            let opt = shaped.opt.expect("opt present");
+            assert_eq!(opt.dnssec_ok(), client_do);
+            assert_eq!(opt.version(), 1);
+            assert_eq!(opt.options(), options);
+        }
     }
 
     #[test]

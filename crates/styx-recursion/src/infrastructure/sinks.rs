@@ -9,7 +9,7 @@ use crate::domain::chain_material::ChainMaterial;
 use crate::domain::diagnostics::RecursionDiagnostics;
 use crate::domain::ports::{ChainMaterialSink, DiagnosticsSink};
 
-/// Discards chain material. Wired until the DNSSEC validator replaces it.
+/// Discards chain material, for a recursor with no validator behind it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DiscardChainMaterial;
 

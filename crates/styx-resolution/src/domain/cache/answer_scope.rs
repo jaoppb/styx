@@ -21,10 +21,11 @@ struct DnameRecord {
 
 /// The owner names an answer section may carry: the bailiwick zone's subtree, each
 /// exact target reached from the qname through CNAME links, and each DNAME whose
-/// synthesized CNAME is one of those links.
+/// synthesized CNAME is one of those links, with its signatures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AnswerScope {
     zone: CanonicalName,
+    qname: CanonicalName,
     chain_end: CanonicalName,
     alias_targets: HashSet<CanonicalName>,
     dname_owners: HashSet<CanonicalName>,
@@ -46,6 +47,7 @@ impl AnswerScope {
         let dnames = dname_records(answers);
         let mut scope = Self {
             zone,
+            qname: qname.clone(),
             chain_end: qname.clone(),
             alias_targets: HashSet::new(),
             dname_owners: HashSet::new(),
@@ -104,7 +106,14 @@ impl AnswerScope {
         if owner.is_subdomain_of(&self.zone) || self.alias_targets.contains(owner) {
             return true;
         }
-        rtype == RecordType::DNAME && self.dname_owners.contains(owner)
+        matches!(rtype, RecordType::DNAME | RecordType::RRSIG) && self.dname_owners.contains(owner)
+    }
+
+    /// Whether `zone` encloses the qname or a name its alias chain leads through.
+    pub(crate) fn passes_through(&self, zone: &CanonicalName) -> bool {
+        std::iter::once(&self.qname)
+            .chain(&self.alias_targets)
+            .any(|name| name.is_subdomain_of(zone))
     }
 }
 
