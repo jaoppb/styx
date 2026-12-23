@@ -5,24 +5,17 @@
 // The helpers below sit outside `#[test]` functions, where clippy's allowances stop.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+mod common;
 
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::SystemTime;
+
+use common::{run_to_exit, scratch, text, RunningStyx};
 use styx_resolution::domain::tls::SelfSignedStore;
 use styx_resolution::infrastructure::cert_fs::{
     SelfSignedGenerator, SELF_SIGNED_CERT_FILE, SELF_SIGNED_KEY_FILE,
 };
-
-fn scratch() -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "styx-startup-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
-}
 
 async fn write_config(dir: &Path, tls: &str) -> PathBuf {
     write_config_with_section(
@@ -48,35 +41,10 @@ async fn write_config_with_section(dir: &Path, tls_section: &str) -> PathBuf {
     path
 }
 
-/// Every case here exits on its own; one that keeps running (say, because it fell back to
-/// self-signed and started serving) is killed and failed instead of hanging CI.
-const RUN_BUDGET: Duration = Duration::from_secs(30);
-
 async fn styx(args: Vec<String>) -> Output {
-    tokio::task::spawn_blocking(move || {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_styx"))
-            .args(args)
-            .env("RUST_LOG", "warn")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        while child.try_wait().unwrap().is_none() {
-            if started.elapsed() >= RUN_BUDGET {
-                let _ = child.kill();
-                panic!("styx did not exit within {RUN_BUDGET:?}");
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        child.wait_with_output().unwrap()
-    })
-    .await
-    .unwrap()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    tokio::task::spawn_blocking(move || run_to_exit(&args))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -161,43 +129,12 @@ async fn a_configured_certificate_that_cannot_load_stops_startup_naming_the_file
     );
 }
 
-fn read_until_active(stdout: std::process::ChildStdout) -> Vec<String> {
-    use std::io::{BufRead, BufReader};
-
-    let mut lines = Vec::new();
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        let active = line.contains("DNS-over-TLS listener active");
-        lines.push(line);
-        if active {
-            break;
-        }
-    }
-    lines
-}
-
 async fn boot_until_active(config: &Path) -> String {
     let config = config.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_styx"))
-            .arg(&config)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            let _ = tx.send(read_until_active(stdout));
-        });
-        let lines = rx.recv_timeout(RUN_BUDGET).unwrap_or_else(|_| {
-            let _ = child.kill();
-            panic!("styx did not start DoT listener within {RUN_BUDGET:?}");
-        });
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = reader.join();
-        lines.join("\n")
+        RunningStyx::start_until_logged(&config, "DNS-over-TLS listener active")
+            .log()
+            .to_owned()
     })
     .await
     .unwrap()

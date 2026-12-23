@@ -101,6 +101,8 @@ styx/
 │   │                           # pools.rs: the main and conditional upstream pools;
 │   │                           # recursion_wiring.rs: recursor settings and root hints;
 │   │                           # encrypted.rs: certificate, TLS setup and `styx pin`;
+│   │                           # health.rs: `styx health`, the container healthcheck;
+│   │                           # command.rs: the subcommands' names, usage and argument parsing;
 │   │                           # dnssec/: the ResponseValidator adapter over styx-dnssec,
 │   │                           # pushed DS store, pool chain source (one shared fetch per
 │   │                           # zone), material cache (bounded in octets), throttled
@@ -164,6 +166,8 @@ styx/
 │           └── test_util/      # ZoneKey, signed-zone records and NSEC3 chains
 │                               # (test-support feature)
 ├── config/                     # named.root (IANA) and an example styx.toml
+├── packaging/                  # docker/Dockerfile (the release image), systemd/styx.service,
+│                               # styx.toml (the default config both start from)
 └── xtask/                      # Gate tasks (deps, hickory, module-size) and the
     └── src/main.rs             # per-phase recursion differential run
 ```
