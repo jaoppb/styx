@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_dnssec::{ChainSource, ChainSourceError, Delegation, Nsec3IterationsCap, TrustAnchors};
+use styx_dnssec::{ChainSourceError, Delegation, Nsec3IterationsCap, TrustAnchors};
 use styx_proto::{Name, RecordType, ResourceRecord};
 use styx_resolution::{Do53Forwarder, OrderedFailover};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
@@ -77,7 +77,12 @@ async fn an_anchored_zone_is_an_apex_with_its_signed_dnskey_rrset() {
     let root = zone_key(".");
     let fixture = Fixture::boot(delegation_script(&root, &zone_key("com.")), &root).await;
 
-    let material = fixture.source.material_for(&Name::root()).await.unwrap();
+    let material = fixture
+        .source
+        .material_for(&Name::root())
+        .await
+        .unwrap()
+        .material;
 
     let Delegation::Apex { dnskey } = material.delegation else {
         panic!("expected an apex, got {:?}", material.delegation);
@@ -97,7 +102,12 @@ async fn a_signed_ds_rrset_makes_a_secure_delegation_with_the_child_dnskey() {
     let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
 
-    let material = fixture.source.material_for(&com.zone).await.unwrap();
+    let material = fixture
+        .source
+        .material_for(&com.zone)
+        .await
+        .unwrap()
+        .material;
 
     let Delegation::Signed { ds, dnskey } = material.delegation else {
         panic!(
@@ -124,7 +134,12 @@ async fn the_parents_signed_nsec_without_ds_makes_an_unsigned_delegation() {
         .denial("insecure.", RecordType::DS, proof);
     let fixture = Fixture::boot(script, &root).await;
 
-    let material = fixture.source.material_for(&insecure).await.unwrap();
+    let material = fixture
+        .source
+        .material_for(&insecure)
+        .await
+        .unwrap()
+        .material;
 
     let Delegation::Unsigned { signatures, .. } = material.delegation else {
         panic!(
@@ -146,7 +161,7 @@ async fn the_parents_opt_out_nsec3_makes_an_unsigned_delegation() {
         .denial("nx.com.", RecordType::DS, proof);
     let fixture = Fixture::boot(script, &zone_key(".")).await;
 
-    let material = fixture.source.material_for(&nx).await.unwrap();
+    let material = fixture.source.material_for(&nx).await.unwrap().material;
 
     let Delegation::Unsigned { signatures, .. } = material.delegation else {
         panic!(
@@ -173,7 +188,7 @@ async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
         .denial("www.com.", RecordType::DS, proof);
     let fixture = Fixture::boot(script, &root).await;
 
-    let material = fixture.source.material_for(&www).await.unwrap();
+    let material = fixture.source.material_for(&www).await.unwrap().material;
 
     assert_eq!(material.delegation, Delegation::NotACut);
     let logged = test_log::logged_at_debug();
@@ -377,7 +392,12 @@ async fn a_stray_denial_rrsig_listed_first_does_not_hide_an_unsigned_delegation(
         .denial("insecure.", RecordType::DS, authority);
     let fixture = Fixture::boot(script, &root).await;
 
-    let material = fixture.source.material_for(&insecure).await.unwrap();
+    let material = fixture
+        .source
+        .material_for(&insecure)
+        .await
+        .unwrap()
+        .material;
 
     assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
 }

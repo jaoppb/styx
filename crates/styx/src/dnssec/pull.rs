@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use styx_core::{Clock, Upstream};
 use styx_dnssec::{
-    ChainSource, ChainSourceError, Delegation, DenialProof, Nsec3IterationsCap, SignedRrset,
-    TrustAnchors, ZoneCutMaterial,
+    ChainSourceError, Delegation, DenialProof, Nsec3IterationsCap, SignedRrset, TrustAnchors,
+    ZoneCutMaterial,
 };
 use styx_proto::{Message, Name, Question, RData, RecordClass, RecordType, ResourceRecord};
 use styx_resolution::{SelectionStrategy, UpstreamPool};
@@ -37,6 +37,15 @@ pub struct PoolChainSource<S, U, C> {
     flights: ZoneFlights<C>,
 }
 
+/// A zone whose material a validation used, and where the DS RRset in it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsultedZone {
+    /// The zone.
+    pub zone: Name,
+    /// The origin of the material's DS RRset.
+    pub ds_origin: DsOrigin,
+}
+
 struct Fetcher<S, U, C> {
     pool: Arc<UpstreamPool<S, U, C>>,
     pushed: Arc<PushedReferrals<C>>,
@@ -49,7 +58,7 @@ struct Fetcher<S, U, C> {
 
 impl<S, U, C> PoolChainSource<S, U, C>
 where
-    S: SelectionStrategy,
+    S: SelectionStrategy + 'static,
     U: Upstream + Clone + 'static,
     C: Clock,
 {
@@ -82,33 +91,8 @@ where
         }
     }
 
-    /// Trusts the material of `zones` less, after a validation that used it ended Bogus: it
-    /// expires soon, and a pushed DS is dropped. Returns whether one was, so that asking
-    /// again may find other material.
-    ///
-    /// Material too short-lived to be held leaves no origin to look at, so a DS still pushed
-    /// for such a zone is taken for the one it was built on.
-    pub fn distrust(&self, zones: &[Name]) -> bool {
-        let mut dropped = false;
-        for zone in zones {
-            if self.fetcher.cache.distrust(zone) != Some(DsOrigin::Pulled)
-                && self.fetcher.pushed.forget(zone)
-            {
-                tracing::debug!(%zone, "pushed DS dropped: a validation that used it ended Bogus");
-                dropped = true;
-            }
-        }
-        dropped
-    }
-}
-
-impl<S, U, C> ChainSource for PoolChainSource<S, U, C>
-where
-    S: SelectionStrategy + 'static,
-    U: Upstream + Clone + 'static,
-    C: Clock,
-{
-    async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
+    /// What the chain needs of `zone`: held already, or fetched now.
+    pub async fn material_for(&self, zone: &Name) -> Fetched {
         if let Some(fetched) = self.fetcher.cache.get(zone) {
             return fetched;
         }
@@ -121,6 +105,27 @@ where
                 async move { fetcher.fetch_once(&wanted).await }.instrument(span)
             })
             .await
+    }
+
+    /// Trusts what a validation `consulted` less, after it ended Bogus: that material expires
+    /// soon, and a pushed DS is dropped. Returns whether the validation used a pushed DS, so
+    /// that asking again may find other material.
+    ///
+    /// Validations share material, so another may have dropped that DS already. This one was
+    /// misled by it all the same.
+    pub fn distrust(&self, consulted: &[ConsultedZone]) -> bool {
+        let mut used_pushed_ds = false;
+        for ConsultedZone { zone, ds_origin } in consulted {
+            self.fetcher.cache.distrust(zone, *ds_origin);
+            if *ds_origin == DsOrigin::Pulled {
+                continue;
+            }
+            used_pushed_ds = true;
+            if self.fetcher.pushed.forget(zone) {
+                tracing::debug!(%zone, "pushed DS dropped: a validation that used it ended Bogus");
+            }
+        }
+        used_pushed_ds
     }
 }
 
@@ -139,7 +144,7 @@ where
         match self.fetch(zone).await {
             Ok(found) => {
                 self.cache.keep(found.clone());
-                Ok(found.material)
+                Ok(found)
             }
             Err(error) => {
                 self.cache.keep_failure(zone, error.clone());
@@ -149,20 +154,16 @@ where
     }
 
     async fn fetch(&self, zone: &Name) -> Result<SourcedMaterial, ChainSourceError> {
-        let pulled = |delegation| SourcedMaterial {
-            material: ZoneCutMaterial::new(zone.clone(), delegation),
-            ds_origin: DsOrigin::Pulled,
-        };
         if self.anchored.contains(zone) {
             let dnskey = self.dnskey(zone).await?;
             let apex = within_limit(zone, Delegation::Apex { dnskey })?;
-            return Ok(pulled(apex));
+            return Ok(SourcedMaterial::pulled(zone, apex));
         }
         if let Some(pushed) = self.pushed_material(zone).await? {
             return Ok(pushed);
         }
         let delegation = within_limit(zone, self.pulled_delegation(zone).await?)?;
-        Ok(pulled(delegation))
+        Ok(SourcedMaterial::pulled(zone, delegation))
     }
 
     /// The secure delegation a pushed DS RRset, if there is one, makes with the zone's

@@ -14,7 +14,7 @@ use styx_resolution::{
 };
 
 use crate::dnssec::material_cache::FAILURE_TTL;
-use crate::dnssec::pull::PoolChainSource;
+use crate::dnssec::pull::{ConsultedZone, PoolChainSource};
 use crate::dnssec::verdict_warning::VerdictWarning;
 
 /// The longest TTL of an answer served although validation did not settle it: as long as a
@@ -104,7 +104,7 @@ fn log_out_of_time(response: &Message) {
 
 struct Judged {
     outcome: ValidationOutcome,
-    /// Whether a pushed DS was dropped, so that validating again may end otherwise.
+    /// Whether the verdict is Bogus and rests on a pushed DS, dropped by now, so that validating again may end otherwise.
     may_differ: bool,
 }
 
@@ -147,35 +147,44 @@ where
     }
 }
 
-/// A chain source that remembers which zones one validation asked it about, so that a Bogus
-/// verdict can be held against the material it rests on.
-struct ConsultedZones<'a, T> {
-    source: &'a T,
-    zones: Mutex<Vec<Name>>,
+/// The chain source of one validation, which remembers the material it gave, so that a Bogus
+/// verdict can be held against what it rests on.
+struct ConsultedZones<'a, S, U, C> {
+    source: &'a PoolChainSource<S, U, C>,
+    zones: Mutex<Vec<ConsultedZone>>,
 }
 
-impl<'a, T> ConsultedZones<'a, T> {
-    fn new(source: &'a T) -> Self {
+impl<'a, S, U, C> ConsultedZones<'a, S, U, C> {
+    fn new(source: &'a PoolChainSource<S, U, C>) -> Self {
         Self {
             source,
             zones: Mutex::new(Vec::new()),
         }
     }
 
-    fn into_zones(self) -> Vec<Name> {
+    fn into_zones(self) -> Vec<ConsultedZone> {
         self.zones
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl<T: ChainSource> ChainSource for ConsultedZones<'_, T> {
+impl<S, U, C> ChainSource for ConsultedZones<'_, S, U, C>
+where
+    S: SelectionStrategy + 'static,
+    U: Upstream + Clone + 'static,
+    C: Clock,
+{
     async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
+        let found = self.source.material_for(zone).await?;
         self.zones
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(zone.clone());
-        self.source.material_for(zone).await
+            .push(ConsultedZone {
+                zone: zone.clone(),
+                ds_origin: found.ds_origin,
+            });
+        Ok(found.material)
     }
 }
 

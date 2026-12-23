@@ -88,9 +88,10 @@ mod tests {
     use std::time::Duration;
 
     use styx_core::test_util::TestClock;
-    use styx_dnssec::{Delegation, ZoneCutMaterial};
+    use styx_dnssec::Delegation;
 
     use super::*;
+    use crate::dnssec::material_cache::SourcedMaterial;
     use crate::dnssec::test_log;
     use crate::dnssec::test_zone::{clock, name};
 
@@ -100,7 +101,7 @@ mod tests {
     }
 
     fn not_a_cut(zone: &Name) -> Fetched {
-        Ok(ZoneCutMaterial::new(zone.clone(), Delegation::NotACut))
+        Ok(SourcedMaterial::pulled(zone, Delegation::NotACut))
     }
 
     #[tokio::test]

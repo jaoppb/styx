@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use styx_core::test_util::TestClock;
 use styx_core::Clock;
-use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset, ZoneCutMaterial};
+use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset};
 use styx_proto::{Name, RData, RecordType, ResourceRecord, RrsigRdata, Ttl};
 
 use super::{DsOrigin, MaterialCache, SourcedMaterial, DEAD_ENDS, SIGNED_CUTS, UNSIGNED_CUTS};
@@ -19,13 +19,6 @@ fn cache() -> (Arc<TestClock>, MaterialCache<TestClock>) {
     (Arc::clone(&clock), MaterialCache::new(clock))
 }
 
-fn pulled(zone: &Name, delegation: Delegation) -> SourcedMaterial {
-    SourcedMaterial {
-        material: ZoneCutMaterial::new(zone.clone(), delegation),
-        ds_origin: DsOrigin::Pulled,
-    }
-}
-
 /// The origin of a pushed DS that has `left` to live.
 fn pushed_for(clock: &TestClock, left: Duration) -> DsOrigin {
     let expires_at = clock.now_monotonic().checked_add(left).unwrap();
@@ -36,7 +29,7 @@ fn pushed_for(clock: &TestClock, left: Duration) -> DsOrigin {
 fn apex(ttl: u32) -> SourcedMaterial {
     let com = zone_key("com.");
     let dnskey = with_ttl(dnskey_answer(&com), ttl);
-    pulled(&com.zone, Delegation::Apex { dnskey })
+    SourcedMaterial::pulled(&com.zone, Delegation::Apex { dnskey })
 }
 
 fn assert_lasts(clock: &TestClock, cache: &MaterialCache<TestClock>, zone: &Name, lasts: Duration) {
@@ -77,9 +70,9 @@ fn distrusted_material_is_gone_within_a_minute_however_often_it_is_distrusted() 
     let com = name("com.");
     cache.keep(apex(300));
 
-    assert_eq!(cache.distrust(&com), Some(DsOrigin::Pulled));
+    cache.distrust(&com, DsOrigin::Pulled);
     clock.advance(Duration::from_secs(30));
-    assert_eq!(cache.distrust(&com), Some(DsOrigin::Pulled));
+    cache.distrust(&com, DsOrigin::Pulled);
 
     assert_lasts(&clock, &cache, &com, Duration::from_secs(30));
 }
@@ -94,17 +87,37 @@ fn distrusted_material_built_on_a_pushed_ds_is_dropped_at_once() {
         ..signed_delegation(300, 300)
     });
 
-    assert_eq!(cache.distrust(&com), Some(pushed));
+    cache.distrust(&com, pushed);
 
     assert_eq!(cache.get(&com), None);
-    assert_eq!(cache.distrust(&com), None);
+}
+
+/// Several validations may use one zone's material and end Bogus after another has replaced
+/// it. Their verdict says nothing about the new material.
+#[test]
+fn distrust_leaves_alone_material_from_another_origin_than_the_distrusted_one() {
+    let (clock, cache) = cache();
+    let com = name("com.");
+    let pushed = pushed_for(&clock, Duration::from_secs(300));
+
+    cache.keep(signed_delegation(300, 300));
+    cache.distrust(&com, pushed);
+    assert_lasts(&clock, &cache, &com, Duration::from_secs(300));
+
+    let pushed = pushed_for(&clock, Duration::from_secs(300));
+    cache.keep(SourcedMaterial {
+        ds_origin: pushed,
+        ..signed_delegation(300, 300)
+    });
+    cache.distrust(&com, DsOrigin::Pulled);
+    assert_lasts(&clock, &cache, &com, Duration::from_secs(300));
 }
 
 #[test]
 fn a_name_that_is_not_a_cut_lasts_a_minute_and_a_failure_five_seconds() {
     let (clock, cache) = cache();
     let www = name("www.com.");
-    cache.keep(pulled(&www, Delegation::NotACut));
+    cache.keep(SourcedMaterial::pulled(&www, Delegation::NotACut));
     assert_lasts(&clock, &cache, &www, Duration::from_secs(60));
 
     let error = ChainSourceError::Unavailable(www.clone());
@@ -121,7 +134,7 @@ fn names_that_are_no_cut_never_push_out_a_zone_cut() {
 
     for index in 0..=SIGNED_CUTS.zones.max(DEAD_ENDS.zones) {
         let random = name(&format!("n{index}.com."));
-        cache.keep(pulled(&random, Delegation::NotACut));
+        cache.keep(SourcedMaterial::pulled(&random, Delegation::NotACut));
     }
 
     assert!(cache.get(&name("com.")).is_some());
@@ -136,7 +149,10 @@ fn unsigned_delegations_never_push_out_a_signed_cut() {
     let proof = unsigned_delegation(300).material.delegation;
 
     for index in 0..=SIGNED_CUTS.zones.max(UNSIGNED_CUTS.zones) {
-        cache.keep(pulled(&name(&format!("n{index}.com.")), proof.clone()));
+        cache.keep(SourcedMaterial::pulled(
+            &name(&format!("n{index}.com.")),
+            proof.clone(),
+        ));
     }
 
     assert!(cache.get(&name("com.")).is_some());
@@ -156,7 +172,7 @@ fn large_material_is_evicted_long_before_the_zones_run_out() {
     for index in 0..=fitting {
         let zone = name(&format!("n{index}.com."));
         let dnskey = dnskey.clone();
-        cache.keep(pulled(&zone, Delegation::Apex { dnskey }));
+        cache.keep(SourcedMaterial::pulled(&zone, Delegation::Apex { dnskey }));
     }
 
     assert!(cache.get(&name("n0.com.")).is_none());
@@ -177,7 +193,7 @@ fn large_unsigned_proofs_are_evicted_long_before_the_zones_run_out() {
 
     for index in 0..=fitting {
         let zone = name(&format!("n{index}.com."));
-        cache.keep(pulled(&zone, delegation.clone()));
+        cache.keep(SourcedMaterial::pulled(&zone, delegation.clone()));
     }
 
     assert!(cache.get(&name("n0.com.")).is_none());
@@ -207,7 +223,7 @@ fn a_distrusted_unsigned_delegation_is_gone_within_a_minute() {
     let insecure = name("insecure.");
     cache.keep(unsigned_delegation(300));
 
-    assert_eq!(cache.distrust(&insecure), Some(DsOrigin::Pulled));
+    cache.distrust(&insecure, DsOrigin::Pulled);
 
     assert_lasts(&clock, &cache, &insecure, Duration::from_secs(60));
 }
@@ -225,7 +241,7 @@ fn signed_delegation(ds_ttl: u32, dnskey_ttl: u32) -> SourcedMaterial {
     let com = zone_key("com.");
     let ds = with_ttl(root.signed(vec![com.ds_record()]), ds_ttl);
     let dnskey = with_ttl(dnskey_answer(&com), dnskey_ttl);
-    pulled(&com.zone, Delegation::Signed { ds, dnskey })
+    SourcedMaterial::pulled(&com.zone, Delegation::Signed { ds, dnskey })
 }
 
 /// The proof that `insecure.` is unsigned: an NSEC of TTL `nsec_ttl` under an RRSIG of TTL 300.
@@ -243,7 +259,7 @@ fn unsigned_delegation(nsec_ttl: u32) -> SourcedMaterial {
     }
     let refs: Vec<&ResourceRecord> = proof.iter().collect();
     let ds_denial = DenialProof::from_records(&refs).unwrap();
-    pulled(
+    SourcedMaterial::pulled(
         &insecure,
         Delegation::Unsigned {
             ds_denial,
@@ -302,9 +318,9 @@ fn an_unsigned_delegation_with_an_expired_signature_gets_the_sixty_second_floor(
 fn distrust_shortens_not_a_cut_entries_in_dead_ends_to_failure_lifetime() {
     let (clock, store) = cache();
     let zone = name("www.com.");
-    store.keep(pulled(&zone, Delegation::NotACut));
+    store.keep(SourcedMaterial::pulled(&zone, Delegation::NotACut));
     assert!(store.get(&zone).is_some());
 
-    assert_eq!(store.distrust(&zone), None);
+    store.distrust(&zone, DsOrigin::Pulled);
     assert_lasts(&clock, &store, &zone, Duration::from_secs(5));
 }

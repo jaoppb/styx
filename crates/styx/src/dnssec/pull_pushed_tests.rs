@@ -3,12 +3,14 @@
 
 use std::time::Duration;
 
-use styx_dnssec::{ChainSource, ChainSourceError, Delegation};
-use styx_proto::{DsRdata, Name, RData, RecordType, Ttl};
+use styx_dnssec::{ChainSourceError, Delegation};
+use styx_proto::{DsRdata, RData, RecordType, Ttl};
 use styx_testkit::ZoneScript;
 
 use super::{delegation_script, Fixture};
+use crate::dnssec::material_cache::SourcedMaterial;
 use crate::dnssec::material_size::MAX_MATERIAL;
+use crate::dnssec::pull::ConsultedZone;
 use crate::dnssec::test_log;
 use crate::dnssec::test_support::{push_referral, referral};
 use crate::dnssec::test_zone::{dnskey_answer, name, nsec, zone_key};
@@ -21,7 +23,12 @@ async fn a_pushed_ds_rrset_saves_the_ds_query() {
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
     fixture.push_ds(&root, &com, &com);
 
-    let material = fixture.source.material_for(&com.zone).await.unwrap();
+    let material = fixture
+        .source
+        .material_for(&com.zone)
+        .await
+        .unwrap()
+        .material;
 
     assert!(matches!(material.delegation, Delegation::Signed { .. }));
     assert_eq!(
@@ -69,12 +76,25 @@ async fn a_pushed_ds_that_leaves_no_room_for_the_dnskey_gives_way_to_the_pools()
     push_referral(&fixture.pushed, oversized);
     assert!(fixture.pushed.ds_for(&com.zone).is_some());
 
-    let pulled = fixture.source.material_for(&com.zone).await.unwrap();
+    let pulled = fixture
+        .source
+        .material_for(&com.zone)
+        .await
+        .unwrap()
+        .material;
 
     let Delegation::Signed { ds, .. } = pulled.delegation else {
         panic!("expected a signed delegation, got {:?}", pulled.delegation);
     };
     assert_eq!(ds.records, vec![com.ds_record()]);
+}
+
+/// What a validation remembers of the `found` material it used.
+fn consulted_zone(found: &SourcedMaterial) -> ConsultedZone {
+    ConsultedZone {
+        zone: found.material.zone.clone(),
+        ds_origin: found.ds_origin,
+    }
 }
 
 /// Once a validation that used it ends Bogus, a pushed DS gives way to the pool's.
@@ -89,16 +109,17 @@ async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
         Delegation::Signed { ds, .. } => ds.records,
         other => panic!("expected a signed delegation, got {other:?}"),
     };
-    let zones = [Name::root(), com.zone.clone()];
 
     let pushed = fixture.source.material_for(&com.zone).await.unwrap();
-    assert_eq!(ds_of(pushed.delegation), vec![stale.ds_record()]);
-    assert!(fixture.source.distrust(&zones));
+    let consulted = [consulted_zone(&pushed)];
+    assert_eq!(ds_of(pushed.material.delegation), vec![stale.ds_record()]);
+    assert!(fixture.source.distrust(&consulted));
     assert!(test_log::logged_at_debug().contains("a validation that used it ended Bogus"));
 
     let pulled = fixture.source.material_for(&com.zone).await.unwrap();
-    assert_eq!(ds_of(pulled.delegation), vec![com.ds_record()]);
-    assert!(!fixture.source.distrust(&zones));
+    let consulted = [consulted_zone(&pulled)];
+    assert_eq!(ds_of(pulled.material.delegation), vec![com.ds_record()]);
+    assert!(!fixture.source.distrust(&consulted));
 }
 
 /// Material the pool itself gave says nothing against a DS pushed since.
@@ -107,10 +128,10 @@ async fn distrusting_pulled_material_keeps_a_ds_pushed_later() {
     let root = zone_key(".");
     let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
-    assert!(fixture.source.material_for(&com.zone).await.is_ok());
+    let pulled = fixture.source.material_for(&com.zone).await.unwrap();
     fixture.push_ds(&root, &com, &com);
 
-    assert!(!fixture.source.distrust(std::slice::from_ref(&com.zone)));
+    assert!(!fixture.source.distrust(&[consulted_zone(&pulled)]));
 
     assert!(fixture.pushed.ds_for(&com.zone).is_some());
 }
@@ -151,14 +172,18 @@ async fn a_pushed_ds_without_a_dnskey_gives_way_to_the_parents_denial() {
     let fixture = Fixture::boot(script, &root).await;
     fixture.push_ds(&root, &insecure, &insecure);
 
-    let material = fixture.source.material_for(&insecure.zone).await.unwrap();
+    let material = fixture
+        .source
+        .material_for(&insecure.zone)
+        .await
+        .unwrap()
+        .material;
 
     assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
     assert_eq!(fixture.pushed.ds_for(&insecure.zone), None);
 }
 
-/// Material with a zero TTL is never held, so its origin is unknown; the pushed DS it was
-/// built on must still give way.
+/// Material with a zero TTL is never held; the pushed DS it was built on must still give way.
 #[tokio::test]
 async fn a_distrusted_pushed_ds_is_dropped_even_when_its_material_was_not_held() {
     let root = zone_key(".");
@@ -170,9 +195,9 @@ async fn a_distrusted_pushed_ds_is_dropped_even_when_its_material_was_not_held()
     let script = ZoneScript::new().answer("com.", RecordType::DNSKEY, dnskey);
     let fixture = Fixture::boot(script, &root).await;
     fixture.push_ds(&root, &com, &zone_key("com."));
-    assert!(fixture.source.material_for(&com.zone).await.is_ok());
+    let unheld = fixture.source.material_for(&com.zone).await.unwrap();
 
-    assert!(fixture.source.distrust(std::slice::from_ref(&com.zone)));
+    assert!(fixture.source.distrust(&[consulted_zone(&unheld)]));
 
     assert_eq!(fixture.pushed.ds_for(&com.zone), None);
 }

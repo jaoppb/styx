@@ -61,7 +61,7 @@ const REJECTED_LIFETIME: Duration = Duration::from_secs(60);
 pub const FAILURE_TTL: Ttl = Ttl::from_secs(5);
 
 /// What fetching one zone's material ended with.
-pub type Fetched = Result<ZoneCutMaterial, ChainSourceError>;
+pub type Fetched = Result<SourcedMaterial, ChainSourceError>;
 
 /// Where a secure delegation's DS RRset came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +84,17 @@ pub struct SourcedMaterial {
     pub ds_origin: DsOrigin,
 }
 
+impl SourcedMaterial {
+    /// `zone`'s `delegation`, for which the pool gave everything there is.
+    #[must_use]
+    pub fn pulled(zone: &Name, delegation: Delegation) -> Self {
+        Self {
+            material: ZoneCutMaterial::new(zone.clone(), delegation),
+            ds_origin: DsOrigin::Pulled,
+        }
+    }
+}
+
 impl Weighed for SourcedMaterial {
     fn octets(&self) -> HeapBytes {
         self.material.octets()
@@ -101,7 +112,7 @@ impl Weighed for Fetched {
 pub struct MaterialCache<C> {
     clock: Arc<C>,
     signed_cuts: ExpiringMap<SourcedMaterial, C>,
-    unsigned_cuts: ExpiringMap<ZoneCutMaterial, C>,
+    unsigned_cuts: ExpiringMap<SourcedMaterial, C>,
     dead_ends: ExpiringMap<Fetched, C>,
 }
 
@@ -120,11 +131,10 @@ impl<C: Clock> MaterialCache<C> {
     /// What the last fetch for `zone` ended with, unless it has expired.
     #[must_use]
     pub fn get(&self, zone: &Name) -> Option<Fetched> {
-        if let Some(kept) = self.signed_cuts.get(zone) {
-            return Some(Ok(kept.value.material.clone()));
-        }
-        if let Some(kept) = self.unsigned_cuts.get(zone) {
-            return Some(Ok((*kept.value).clone()));
+        for cuts in [&self.signed_cuts, &self.unsigned_cuts] {
+            if let Some(kept) = cuts.get(zone) {
+                return Some(Ok((*kept.value).clone()));
+            }
         }
         self.dead_ends.get(zone).map(|kept| (*kept.value).clone())
     }
@@ -135,11 +145,10 @@ impl<C: Clock> MaterialCache<C> {
         let lifetime = self.lifetime(&found);
         match found.material.delegation {
             Delegation::NotACut => {
-                self.dead_ends
-                    .insert(&zone, Ok(found.material), NOT_A_CUT_LIFETIME);
+                self.dead_ends.insert(&zone, Ok(found), NOT_A_CUT_LIFETIME);
             }
             Delegation::Unsigned { .. } => {
-                self.unsigned_cuts.insert(&zone, found.material, lifetime);
+                self.unsigned_cuts.insert(&zone, found, lifetime);
             }
             Delegation::Apex { .. } | Delegation::Signed { .. } => {
                 self.signed_cuts.insert(&zone, found, lifetime);
@@ -153,25 +162,30 @@ impl<C: Clock> MaterialCache<C> {
             .insert(zone, Err(error), FAILURE_TTL.as_duration());
     }
 
-    /// Trusts `zone`'s material less, after a validation that used it ended Bogus. Any
-    /// `dead_ends` entry (`NotACut`) is shortened to [`FAILURE_TTL`] rather than dropped
-    /// at once so a genuinely bogus leaf is not refetched on every query; cut material built
-    /// on a pushed DS is dropped, since the pool may give another DS; anything else lives
-    /// [`REJECTED_LIFETIME`] more at most. Returns the origin of a cut that was held.
-    pub fn distrust(&self, zone: &Name) -> Option<DsOrigin> {
-        self.dead_ends.shorten(zone, FAILURE_TTL.as_duration());
-        if self.unsigned_cuts.peek(zone).is_some() {
-            self.unsigned_cuts.shorten(zone, REJECTED_LIFETIME);
-            return Some(DsOrigin::Pulled);
-        }
-        let origin = self.signed_cuts.peek(zone)?.ds_origin;
-        match origin {
-            DsOrigin::Pushed { .. } => {
+    /// Trusts `zone`'s material less, after a validation that used some with a DS RRset from
+    /// `ds_origin` ended Bogus. A cut still held that was built on a pushed DS is dropped,
+    /// since the pool may give another DS. Of material from the pool, a `dead_ends` entry
+    /// (`NotACut`) is shortened to [`FAILURE_TTL`] rather than dropped at once so a genuinely
+    /// bogus leaf is not refetched on every query; anything else lives [`REJECTED_LIFETIME`]
+    /// more at most.
+    ///
+    /// Another validation may have replaced the material since, and what this one did not use
+    /// is left alone.
+    pub fn distrust(&self, zone: &Name, ds_origin: DsOrigin) {
+        let held = self.signed_cuts.peek(zone).map(|cut| cut.ds_origin);
+        match (ds_origin, held) {
+            (DsOrigin::Pushed { .. }, Some(DsOrigin::Pushed { .. })) => {
                 self.signed_cuts.remove(zone);
             }
-            DsOrigin::Pulled => self.signed_cuts.shorten(zone, REJECTED_LIFETIME),
+            (DsOrigin::Pushed { .. }, _) => {}
+            (DsOrigin::Pulled, held) => {
+                self.dead_ends.shorten(zone, FAILURE_TTL.as_duration());
+                self.unsigned_cuts.shorten(zone, REJECTED_LIFETIME);
+                if held == Some(DsOrigin::Pulled) {
+                    self.signed_cuts.shorten(zone, REJECTED_LIFETIME);
+                }
+            }
         }
-        Some(origin)
     }
 
     /// How long a zone cut's material is kept.

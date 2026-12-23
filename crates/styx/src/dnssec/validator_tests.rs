@@ -131,6 +131,23 @@ async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
     assert_eq!(fixture.pushed.ds_for(&fixture.com.zone), None);
 }
 
+/// A browser asks for A, AAAA and HTTPS at once. Whichever validation drops the DS they share,
+/// all of them were misled by it.
+#[tokio::test]
+async fn every_validation_a_pushed_ds_misled_is_retried_with_the_pools() {
+    let fixture = Fixture::boot(FailureMode::HardFail).await;
+    fixture.push_ds(&zone_key("com."));
+
+    let (first, second, third) = tokio::join!(
+        fixture.judge(&fixture.com, QUERY_TIMEOUT),
+        fixture.judge(&fixture.com, QUERY_TIMEOUT),
+        fixture.judge(&fixture.com, QUERY_TIMEOUT),
+    );
+
+    let statuses = [first, second, third].map(|validation| validation.status);
+    assert_eq!(statuses, [SecurityStatus::Secure; 3]);
+}
+
 /// The pool's DS is a second opinion on the pushed one, not a pardon for the answer.
 #[tokio::test]
 async fn an_answer_bogus_under_the_pools_ds_too_stays_bogus_and_drops_the_pushed_one() {

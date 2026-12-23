@@ -63,7 +63,7 @@ async fn a_dnskey_answered_before_the_ds_still_makes_a_secure_delegation() {
         Nsec3IterationsCap::DEFAULT,
     );
 
-    let material = source.material_for(&com.zone).await.unwrap();
+    let material = source.material_for(&com.zone).await.unwrap().material;
 
     let expected = Delegation::Signed {
         ds: SignedRrset::new(vec![com.ds_record()], vec![root.sign(&[com.ds_record()])]),
