@@ -20,8 +20,9 @@ pub(crate) enum Subject<'m> {
 pub(crate) struct SectionRrset<'m> {
     pub(crate) rrset: Rrset<'m>,
     pub(crate) section: &'m [ResourceRecord],
-    /// Whether it may be a wildcard expansion, which the response then has to prove.
-    pub(crate) may_be_expanded: bool,
+    /// Whether that is the authority section. Only an answer may be a wildcard expansion,
+    /// which the response then has to prove.
+    pub(crate) is_authority: bool,
     search: Name,
 }
 
@@ -32,7 +33,7 @@ impl<'m> SectionRrset<'m> {
             search: signer_search_name(owner, rrset.rtype()),
             rrset,
             section: &message.answers,
-            may_be_expanded: true,
+            is_authority: false,
         }
     }
 
@@ -42,7 +43,7 @@ impl<'m> SectionRrset<'m> {
             search: authority_signer_search_name(&rrset),
             rrset,
             section: &message.authorities,
-            may_be_expanded: false,
+            is_authority: true,
         }
     }
 
