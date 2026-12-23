@@ -412,6 +412,7 @@ class PolicySnapshot {
   +LocalRecordSet local_records
   +BlockingMode blocking_mode
   +PrivacyLevel privacy_level
+  +Option~Duration~ adlist_refresh_interval
   +lookup_client(IpAddr) GroupMask
 }
 
@@ -505,7 +506,7 @@ ClientGroupRow --> PolicySnapshot : builds client_masks
 AdlistEntryRow --> PolicySnapshot : builds matcher block masks
 RuleRow --> PolicySnapshot : builds allow and block masks
 LocalRecordRow --> PolicySnapshot : builds local_records
-SettingRow --> PolicySnapshot : blocking_mode and privacy_level
+SettingRow --> PolicySnapshot : blocking_mode, privacy_level and adlist_refresh_interval
 MigrationRow --> PolicySnapshot : applied before any snapshot build
 ```
 
@@ -514,6 +515,9 @@ MigrationRow --> PolicySnapshot : applied before any snapshot build
 **Solid lines are foreign keys with `ON DELETE CASCADE`. Dotted lines are deliberate
 non-relationships** — a shared value with no referential integrity, chosen and defended,
 not forgotten.
+
+*(Amendment, ADR 0033: `PolicySnapshot` gains `adlist_refresh_interval`, built from the
+`settings` key `adlist_refresh_hours`.)*
 
 **Cardinalities and deletion semantics, stated exactly:**
 
@@ -637,7 +641,8 @@ the resolution and filtering crates declare their own ports in their own `domain
 
 - **Boot and reload — DB → memory, once per generation.** Read every policy table, build
   the matcher masks, the client-IP-to-group-mask map, the local record set, and the
-  resolved blocking mode and privacy level; then swap the whole immutable `PolicySnapshot`
+  resolved blocking mode and privacy level *(Amendment, ADR 0033: and the adlist refresh
+  interval)*; then swap the whole immutable `PolicySnapshot`
   in via `ArcSwap`. After that swap, resolution never reads the DB again.
 - **Response path — memory → DB, asynchronously.** Rollup counters increment in memory
   synchronously via atomics and are flushed to the rollup tables by a background writer;
@@ -1078,8 +1083,10 @@ decorative.
     `default_mask`**;
   - parse `privacy_level` and `blocking_mode` from `settings` into typed enums, failing
     with `StorageError::InvalidSetting` on an unrecognised value rather than defaulting
-    silently *(Amendment, ADR 0033: `adlist_refresh_hours` too, into a whole number of
-    hours where 0 turns the scheduled refresh off)*;
+    silently *(Amendment, ADR 0033: `adlist_refresh_hours` too, a whole number of hours,
+    into `adlist_refresh_interval`, where `0` becomes `None` and turns the scheduled refresh
+    off. The worker that calls `reload(ReloadTrigger::Scheduled)` takes the interval from
+    the current snapshot, so a changed value applies after the next reload)*;
   - bump `generation` and return the immutable snapshot for the caller to
     `ArcSwap::store`.
 - **`build` is an orchestrator, not one long function.** Each bulleted step above is its own
