@@ -14,9 +14,9 @@ use crate::domain::topology::Delegation;
 /// The DNAME record type (RFC 6672), which `styx-proto` carries as unknown RDATA.
 pub const DNAME: RecordType = RecordType::DNAME;
 
-/// The most signatures kept beside one alias. An RRset signed with two algorithms, each with
-/// two keys while one is replaced, has 4.
-pub(crate) const MAX_ALIAS_SIGNATURES: usize = 4;
+/// The most signatures kept beside one alias. An RRset signed by two providers, each with two
+/// algorithms and two keys while one is replaced, has 8.
+pub(crate) const MAX_ALIAS_SIGNATURES: usize = 8;
 
 /// Which alias produced a redirection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

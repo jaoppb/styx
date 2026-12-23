@@ -186,7 +186,7 @@ fn assert_encodes(response: &Message) {
 }
 
 /// Together these are under the octets a descent may hold, but no real RRset has so many. All
-/// of a link's are left out: the validator refuses the alias, as it would with a part of them.
+/// of a link's are left out, and the validator then refuses the alias.
 #[test]
 fn many_small_signatures_beside_every_alias_are_not_held() {
     let flood = |link: usize| {

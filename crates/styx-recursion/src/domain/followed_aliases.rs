@@ -15,7 +15,7 @@ pub(crate) const MAX_ALIAS_WIRE: usize = 32 * 1024;
 
 /// The aliases one descent followed. The servers choose how much they send beside each, so
 /// the signatures and the proof of an alias are held only while they fit, and left out whole
-/// when they do not: part of either would not validate anyway.
+/// when they do not, which fails closed once validated.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FollowedAliases {
     records: Vec<ResourceRecord>,
