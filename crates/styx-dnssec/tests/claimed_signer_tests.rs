@@ -450,6 +450,71 @@ async fn a_claim_refused_in_the_zone_the_full_descent_finds_is_not_verified_twic
     assert!(zones.asked().contains(&host));
 }
 
+/// Nothing is known about the zone the response names, so nothing is accepted through it. The
+/// full descent meets the same gap, and does not ask the source about it again.
+#[tokio::test]
+async fn a_claimed_signer_without_material_leaves_the_answer_indeterminate() {
+    let root = ZoneKey::generate(&Name::root());
+    let inner = InMemoryChainSource::new();
+    inner.insert_cut(root.apex_cut());
+    let zones = Signed {
+        root,
+        example: ZoneKey::generate(&name("example.")),
+        source: RecordingSource {
+            inner,
+            asked: Mutex::new(Vec::new()),
+        },
+    };
+    let host = name("www.example.");
+    let answer = a_record(&host, 1);
+    let mut message = query(&host, RecordType::A);
+    message
+        .answers
+        .push(zones.example.sign(std::slice::from_ref(&answer)));
+    message.answers.push(answer);
+
+    let outcome = zones.validate(&message).await;
+
+    assert_eq!(
+        outcome,
+        ValidationOutcome::indeterminate(VerdictReason::ChainMaterialUnavailable)
+    );
+    assert_eq!(zones.asked(), vec![Name::root(), name("example.")]);
+}
+
+/// The claim and the full descent draw on one budget. A response that names a signer to burn
+/// it on must not be given a second one for the zone below.
+#[tokio::test]
+async fn a_claim_that_exhausts_the_budget_leaves_none_for_the_full_descent() {
+    const CHAIN_TO_EXAMPLE: u16 = 3;
+    let zones = Signed::new();
+    let sub = ZoneKey::generate(&name("sub.example."));
+    zones
+        .source
+        .inner
+        .insert_cut(sub.signed_cut(&zones.example));
+    let host = name("www.sub.example.");
+    zones.source.inner.record_not_a_cut(host.clone());
+    let mut message = query(&host, RecordType::A);
+    for other_data in [1, 2] {
+        let signature = zones.example.sign(&[a_record(&host, other_data)]);
+        message.answers.push(signature);
+    }
+    message.answers.push(a_record(&host, 3));
+    let one_beyond_the_chain = ValidationPolicy {
+        max_signature_verifications: CHAIN_TO_EXAMPLE + 1,
+        ..ValidationPolicy::default()
+    };
+
+    let outcome = zones.validate_under(one_beyond_the_chain, &message).await;
+
+    assert_eq!(
+        outcome,
+        ValidationOutcome::bogus(VerdictReason::SignatureBudgetExceeded)
+    );
+    assert!(zones.asked().contains(&sub.zone));
+}
+
 /// A wildcard proves what it expands to in an answer, never in the authority section: there a
 /// server puts data at its own owner. The NSEC beside it is the one that would let an answer
 /// through.
