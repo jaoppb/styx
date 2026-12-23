@@ -180,6 +180,21 @@ async fn a_scripted_denial_carries_its_soa_and_proof_under_either_rcode() {
     }
 }
 
+/// A scripted NXDOMAIN wins over the rest of the script, which here says the name exists.
+#[tokio::test]
+async fn a_name_error_is_nxdomain_even_when_the_script_has_data_below_the_name() {
+    let owner = "nx.example.com.";
+    let below = "a.nx.example.com.";
+    let script = ZoneScript::new()
+        .answer(below, RecordType::A, vec![address(below)])
+        .name_error(owner, RecordType::A, vec![nsec(owner)]);
+
+    let reply = reply_from(script, &query(owner, RecordType::A)).await;
+
+    assert_eq!(reply.header.rcode, ResponseCode::NXDOMAIN);
+    assert!(reply.answers.is_empty());
+}
+
 #[tokio::test]
 async fn the_cd_bit_of_a_query_is_recorded() {
     let server = FakeNameServer::start(FakeRole::Authoritative, ZoneScript::new())
