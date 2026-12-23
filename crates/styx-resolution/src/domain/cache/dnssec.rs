@@ -92,7 +92,31 @@ impl DnssecMetadata {
 
 #[cfg(test)]
 mod tests {
+    use styx_proto::{Name, RecordType};
+
     use super::*;
+
+    /// A byte-bounded cache under-counts a signed entry by whatever this leaves out.
+    #[test]
+    fn heap_size_counts_every_signature_with_its_signer_and_octets() {
+        let signature = |octets| {
+            let signer = Name::from_ascii("example.").unwrap();
+            RrsigRdata::new(RecordType::A, 8, 1, 300, 2, 1, 1, signer, vec![0; octets])
+        };
+        let inline = std::mem::size_of::<DnssecMetadata>();
+        let signatures = vec![signature(256), signature(64)];
+        let held = 2 * std::mem::size_of::<RrsigRdata>() + (9 + 256) + (9 + 64);
+
+        for metadata in [
+            DnssecMetadata::secure(signatures.clone()),
+            DnssecMetadata::bogus(signatures),
+        ] {
+            assert_eq!(metadata.heap_size(), HeapBytes::new(inline + held));
+        }
+        for metadata in [DnssecMetadata::indeterminate(), DnssecMetadata::insecure()] {
+            assert_eq!(metadata.heap_size(), HeapBytes::new(inline));
+        }
+    }
 
     #[test]
     fn test_dnssec_metadata_variants_and_status() {

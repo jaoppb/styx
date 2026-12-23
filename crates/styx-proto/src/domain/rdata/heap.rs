@@ -47,16 +47,25 @@ fn sum(octets: &[usize]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     use super::*;
     use crate::domain::name::Name;
-    use crate::domain::rdata::{NsecRdata, TypeBitmap};
+    use crate::domain::rdata::{
+        CharacterString, DnskeyRdata, DsRdata, MxRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata,
+        SoaRdata, SrvRdata, TxtRdata, TypeBitmap, UnknownRdata,
+    };
     use crate::domain::record::RecordType;
 
     #[test]
     fn heap_octets_count_what_the_variant_points_at() {
-        let signer = Name::from_ascii("example.").unwrap();
+        let short = Name::from_ascii("example.").unwrap();
+        let long = Name::from_ascii("www.example.").unwrap();
+        let types = TypeBitmap::new(vec![0, 1, 0x40]);
+        let string = |octets| CharacterString::new(vec![b'x'; octets]);
+        let inline_string = std::mem::size_of::<CharacterString>();
+        let soa = SoaRdata::new(short.clone(), long.clone(), 1, 2, 3, 4, 5);
+        let txt = TxtRdata::new(vec![string(5), string(7)]);
         let signature = RrsigRdata::new(
             RecordType::A,
             8,
@@ -65,13 +74,36 @@ mod tests {
             2,
             1,
             1,
-            signer.clone(),
+            short.clone(),
             vec![0; 256],
         );
-        let nsec = NsecRdata::new(signer, TypeBitmap::new(vec![0, 1, 0x40]));
+        let nsec3 = Nsec3Rdata::new(1, 0, 0, vec![0; 4], vec![0; 20], types.clone());
 
-        assert_eq!(RData::A(Ipv4Addr::LOCALHOST).heap_octets(), 0);
-        assert_eq!(RData::Rrsig(signature).heap_octets(), 9 + 256);
-        assert_eq!(RData::Nsec(nsec).heap_octets(), 9 + 3);
+        for (rdata, octets) in [
+            (RData::A(Ipv4Addr::LOCALHOST), 0),
+            (RData::Aaaa(Ipv6Addr::LOCALHOST), 0),
+            (RData::Cname(short.clone()), 9),
+            (RData::Ns(short.clone()), 9),
+            (RData::Ptr(short.clone()), 9),
+            (RData::Soa(soa), 9 + 13),
+            (RData::Mx(MxRdata::new(10, long.clone())), 13),
+            (RData::Txt(txt), 2 * inline_string + 5 + 7),
+            (RData::Srv(SrvRdata::new(1, 2, 53, long)), 13),
+            (RData::Dnskey(DnskeyRdata::new(257, 3, 13, vec![0; 64])), 64),
+            (RData::Ds(DsRdata::new(1, 13, 2, vec![0; 32])), 32),
+            (RData::Rrsig(signature), 9 + 256),
+            (RData::Nsec(NsecRdata::new(short, types)), 9 + 3),
+            (RData::Nsec3(nsec3), 4 + 20 + 3),
+            (
+                RData::Nsec3Param(Nsec3ParamRdata::new(1, 0, 0, vec![0; 8])),
+                8,
+            ),
+            (
+                RData::Unknown(UnknownRdata::new(RecordType::DNAME, vec![0; 17])),
+                17,
+            ),
+        ] {
+            assert_eq!(rdata.heap_octets(), octets, "{rdata:?}");
+        }
     }
 }
