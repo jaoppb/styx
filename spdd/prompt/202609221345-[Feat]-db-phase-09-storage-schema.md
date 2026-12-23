@@ -1038,7 +1038,8 @@ One revision at v1. Create, in this order:
   **No DNSSEC status column and no signature column** — local answers are always Insecure
   with AD cleared, there is nothing to store, and a column would invite forging one.
 - `settings(key TEXT PRIMARY KEY CHECK (key IN ('privacy_level','blocking_mode', 'blocking_mode_ipv4','blocking_mode_ipv6','admin_password_hash','policy_generation','adlist_refresh_hours')), value TEXT NOT NULL, updated_at INTEGER NOT NULL)`.
-  *(Amendment, ADR 0033: `adlist_refresh_hours` added, seeded with `24`.)*
+  *(Amendment, ADR 0033: `adlist_refresh_hours` added, seeded with `24`. If the
+  file's policy keys are imported, the imported interval overwrites this seed.)*
   The `CHECK` allowlist is the boundary made mechanical. Seed `privacy_level` and
   `blocking_mode` with their defaults; **do not seed `admin_password_hash`** — its absence
   is the first-class "no credential yet" state.
