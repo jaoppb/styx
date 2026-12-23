@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness::validation::{
-    name, rrsig, script_of, signed_answer, Fixture, ScriptedValidator, BOGUS_WARNED,
-    INDETERMINATE_WARNED, QNAME, RECORD_TTL, SECURE, SHORT,
+    name, rrsig, script_of, signed_answer, signed_answer_of, Fixture, ScriptedValidator,
+    BOGUS_WARNED, INDETERMINATE_WARNED, QNAME, RECORD_TTL, SECURE, SHORT,
 };
 use styx_proto::{
     Message, NsecRdata, RData, RecordClass, RecordType, ResourceRecord, ResponseCode, SoaRdata,
@@ -151,16 +151,7 @@ async fn an_answer_signed_for_less_than_the_ttl_floor_is_not_cached() {
 async fn an_answer_signed_with_a_ttl_under_the_floor_is_cached() {
     let ttl = TtlPolicy::default();
     let under_the_floor = ttl.floor().seconds() - 1;
-    let mut answer = signed_answer(3600);
-    answer.truncate(1);
-    let signature = rrsig(RecordType::A, under_the_floor, 3600);
-    answer.push(ResourceRecord::new(
-        name(QNAME),
-        RecordType::RRSIG,
-        RecordClass::In,
-        Ttl::from_secs(RECORD_TTL),
-        RData::Rrsig(signature),
-    ));
+    let answer = signed_answer_of(under_the_floor, 3600);
     let validator = ScriptedValidator::new(SECURE);
     let fixture = Fixture::boot_with(validator, script_of(answer), ttl).await;
 

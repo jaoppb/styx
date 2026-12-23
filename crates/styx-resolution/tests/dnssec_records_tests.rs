@@ -4,70 +4,27 @@
 //! signed zone returns reach a DO=1 client; a DO=0 client never sees them, live or from a
 //! cache entry a DO=1 query filled.
 
-// The helpers below sit outside `#[test]` functions, where clippy's expect allowance stops.
-#![allow(clippy::expect_used)]
-
 mod harness;
 
-use std::net::Ipv4Addr;
-use std::sync::Arc;
-use std::time::Duration;
+use harness::validation::{query, Asked, Fixture, ScriptedValidator, VALIDATING};
+use styx_proto::{Message, RecordType};
+use styx_resolution::{AnswerCache, Validation};
 
-use harness::{single_forwarder_pool, DnsClient, TestClock, TestServer};
-use styx_proto::{
-    Header, Message, Name, Opcode, Opt, Question, RData, RecordClass, RecordType, ResourceRecord,
-    RrsigRdata, Ttl,
-};
-use styx_resolution::{
-    AllowAllFilter, AnswerCache, CacheStage, DiscardObserver, Do53Forwarder, NoLocalRecords,
-    OrderedFailover, ShardedAnswerCache,
-};
-use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
-
-const SIGNED: &str = "www.example.com.";
-
-fn name(text: &str) -> Name {
-    Name::from_ascii(text).unwrap_or_else(|_| Name::root())
+/// A query with the DO bit `dnssec_ok`, or without an OPT record.
+fn asking(dnssec_ok: Option<bool>) -> Message {
+    let mut message = query(Asked {
+        dnssec_ok: dnssec_ok == Some(true),
+        ..VALIDATING
+    });
+    if dnssec_ok.is_none() {
+        message.opt = None;
+    }
+    message
 }
 
-fn signed_answer() -> Vec<ResourceRecord> {
-    let owner = name(SIGNED);
-    let rrsig = RrsigRdata::new(
-        RecordType::A,
-        15,
-        3,
-        300,
-        1_700_000_200,
-        1_700_000_000,
-        4242,
-        name("example.com."),
-        vec![7; 64],
-    );
-    vec![
-        ResourceRecord::new(
-            owner.clone(),
-            RecordType::A,
-            RecordClass::In,
-            Ttl::from_secs(300),
-            RData::A(Ipv4Addr::new(192, 0, 2, 1)),
-        ),
-        ResourceRecord::new(
-            owner,
-            RecordType::RRSIG,
-            RecordClass::In,
-            Ttl::from_secs(300),
-            RData::Rrsig(rrsig),
-        ),
-    ]
-}
-
-fn query(dnssec_ok: Option<bool>) -> Message {
-    let mut message = Message::new(Header::new_query(0x2468, Opcode::Query, true));
-    message
-        .questions
-        .push(Question::new(name(SIGNED), RecordType::A, RecordClass::In));
-    message.opt = dnssec_ok.map(|bit| Opt::new(1232, 0, bit, Vec::new()));
-    message
+/// Serves a signed answer that nothing validates.
+async fn unvalidated() -> Fixture {
+    Fixture::boot(ScriptedValidator::new(Validation::UNVALIDATED), 3600).await
 }
 
 fn rrsig_count(message: &Message) -> usize {
@@ -80,64 +37,11 @@ fn rrsig_count(message: &Message) -> usize {
         .count()
 }
 
-type Stage =
-    CacheStage<ShardedAnswerCache<TestClock>, OrderedFailover, Do53Forwarder<TestClock>, TestClock>;
-
-struct Fixture {
-    upstream: FakeNameServer,
-    cache: Arc<ShardedAnswerCache<TestClock>>,
-    server: TestServer<NoLocalRecords, AllowAllFilter, DiscardObserver, TestClock, Stage>,
-}
-
-impl Fixture {
-    async fn boot() -> Self {
-        let script = ZoneScript::new().answer(SIGNED, RecordType::A, signed_answer());
-        let upstream = FakeNameServer::start(FakeRole::Authoritative, script)
-            .await
-            .expect("fake upstream");
-        let clock = Arc::new(TestClock::new());
-        let pool = single_forwarder_pool(upstream.udp_addr(), &clock);
-        let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock)));
-        let stage = Arc::new(CacheStage::new(
-            Arc::clone(&cache),
-            pool,
-            Arc::clone(&clock),
-            Duration::from_secs(2),
-        ));
-        let server = TestServer::boot_with_terminal_and_clock(
-            Arc::new(NoLocalRecords::new()),
-            Arc::new(AllowAllFilter::new()),
-            Arc::new(DiscardObserver::new()),
-            stage,
-            clock,
-        )
-        .await
-        .expect("boot server");
-        Self {
-            upstream,
-            cache,
-            server,
-        }
-    }
-
-    async fn ask(&self, dnssec_ok: Option<bool>) -> Message {
-        DnsClient::new()
-            .query_udp(self.server.udp_addr(), &query(dnssec_ok))
-            .await
-            .expect("reply")
-    }
-
-    async fn shutdown(mut self) {
-        self.server.shutdown().await.expect("shutdown");
-        self.upstream.shutdown();
-    }
-}
-
 #[tokio::test]
 async fn a_do1_query_reaches_the_upstream_with_do1_and_its_rrsigs_reach_the_client() {
-    let fixture = Fixture::boot().await;
+    let fixture = unvalidated().await;
 
-    let reply = fixture.ask(Some(true)).await;
+    let reply = fixture.send(&asking(Some(true))).await;
 
     let received = fixture.upstream.received();
     assert_eq!(received.len(), 1);
@@ -152,9 +56,9 @@ async fn a_do1_query_reaches_the_upstream_with_do1_and_its_rrsigs_reach_the_clie
 #[tokio::test]
 async fn a_do0_client_gets_no_rrsig_although_the_upstream_was_asked_with_do1() {
     for client_do in [None, Some(false)] {
-        let fixture = Fixture::boot().await;
+        let fixture = unvalidated().await;
 
-        let reply = fixture.ask(client_do).await;
+        let reply = fixture.send(&asking(client_do)).await;
 
         assert!(fixture
             .upstream
@@ -169,10 +73,10 @@ async fn a_do0_client_gets_no_rrsig_although_the_upstream_was_asked_with_do1() {
 
 #[tokio::test]
 async fn a_do0_client_gets_no_rrsig_from_an_entry_a_do1_query_filled() {
-    let fixture = Fixture::boot().await;
-    assert_eq!(rrsig_count(&fixture.ask(Some(true)).await), 1);
+    let fixture = unvalidated().await;
+    assert_eq!(rrsig_count(&fixture.send(&asking(Some(true))).await), 1);
 
-    let from_cache = fixture.ask(Some(false)).await;
+    let from_cache = fixture.send(&asking(Some(false))).await;
 
     assert_eq!(fixture.cache.stats().hits, 1);
     assert_eq!(fixture.upstream.received().len(), 1);

@@ -9,14 +9,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use styx_core::Clock;
 use styx_proto::{
     Header, Message, Name, Opcode, Opt, Question, RData, RecordClass, RecordType, ResourceRecord,
     RrsigRdata, Ttl,
 };
 use styx_resolution::{
-    Admission, AllowAllFilter, AnswerCache, CacheStage, DiscardObserver, Disposition,
-    Do53Forwarder, NoLocalRecords, OrderedFailover, ResponseValidator, SecurityStatus,
-    ShardedAnswerCache, TtlPolicy, Validation,
+    Admission, AllowAllFilter, AnswerCache, CacheStage, ClientId, DiscardObserver, Disposition,
+    Do53Forwarder, MaxResponseSize, NoLocalRecords, OrderedFailover, RequestContext,
+    ResponseValidator, SecurityStatus, ShardedAnswerCache, Transport, TtlPolicy, Validation,
 };
 use styx_testkit::{FakeNameServer, FakeRole, TestClock, ZoneScript};
 
@@ -49,8 +50,13 @@ pub fn rrsig(covered: RecordType, original_ttl: u32, signed_for: u32) -> RrsigRd
 
 /// An A record and an RRSIG over it that expires `signed_for` seconds after [`NOW`].
 pub fn signed_answer(signed_for: u32) -> Vec<ResourceRecord> {
+    signed_answer_of(RECORD_TTL, signed_for)
+}
+
+/// [`signed_answer`] whose zone signed its A record with `original_ttl`.
+pub fn signed_answer_of(original_ttl: u32, signed_for: u32) -> Vec<ResourceRecord> {
     let owner = name(QNAME);
-    let rrsig = rrsig(RecordType::A, RECORD_TTL, signed_for);
+    let rrsig = rrsig(RecordType::A, original_ttl, signed_for);
     let record = |rtype, rdata| {
         ResourceRecord::new(
             owner.clone(),
@@ -230,8 +236,12 @@ impl Fixture {
     }
 
     pub async fn ask_as(&self, asked: Asked) -> Message {
+        self.send(&query(asked)).await
+    }
+
+    pub async fn send(&self, asked: &Message) -> Message {
         DnsClient::new()
-            .query_udp(self.server.udp_addr(), &query(asked))
+            .query_udp(self.server.udp_addr(), asked)
             .await
             .expect("reply")
     }
@@ -242,10 +252,19 @@ impl Fixture {
         if let Some(question) = asked.questions.first_mut() {
             question.qtype = RecordType::ANY;
         }
-        DnsClient::new()
-            .query_udp(self.server.udp_addr(), &asked)
-            .await
-            .expect("reply")
+        self.send(&asked).await
+    }
+
+    /// The request `asked` as the stage receives it, arriving now.
+    pub fn request(&self, asked: Message) -> RequestContext {
+        RequestContext::new(
+            asked,
+            ClientId::from_socket_addr(self.server.udp_addr()),
+            Transport::Udp,
+            MaxResponseSize::classic(),
+            MaxResponseSize::classic(),
+            self.clock.now_monotonic(),
+        )
     }
 
     pub fn upstream_queries(&self) -> usize {
