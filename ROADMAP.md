@@ -35,7 +35,9 @@ That order is only safe because the hot path touches no I/O: matcher state is in
 memory, built at boot and on reload, and the resolver never needs the database to
 exist.
 
-Taking the phases out of order is how this stalls.
+Taking the phases out of order is how this stalls. One exception is decided: a slice of
+phase 8, configured from `styx.toml`, lands before phase 9
+([ADR 0033](docs/adr/0033-filtering-mvp-slice.md)).
 
 ---
 

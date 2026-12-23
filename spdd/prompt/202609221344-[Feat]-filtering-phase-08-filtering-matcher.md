@@ -59,7 +59,11 @@ in the `styx` binary.
   records and per-zone overrides are resolution and filtering concerns, not a zone file.
 - It **owns no persistence.** Adlist definitions, rules, groups, list-to-group assignment
   and the blocking mode are database-owned and arrive through ports. The storage
-  implementation is **Phase 9 — Storage**.
+  implementation is **Phase 9 — Storage**. *(Amendment, ADR 0033: a first slice lands
+  before Phase 9. Until then the `styx` binary implements `RuleStore` and `IngestJournal`
+  in memory from a `[filtering]` section of `styx.toml`, with every client in one implicit
+  group. The storage adapters replace that in-memory implementation and never run beside
+  it.)*
 - It implements **no** query-log pipeline. It emits a verdict rich enough to feed one;
   **Phase 10 — Query log pipeline** consumes it.
 
@@ -1274,8 +1278,9 @@ immediately: it is never cached and never validated.
    needed to act (which rule, which list, which limit, what the value was).
 2. **`BuildError`** — regex compile failure, group index out of mask width, rule parse
    failure, trie insertion limit exceeded.
-3. **`ReloadError`** — store unavailable, every list rejected on first ingest with no
-   last-known-good, build failed.
+3. **`ReloadError`** — store unavailable, build failed. *(Amendment, ADR 0033: every list
+   rejected on first ingest with no last-known-good is no longer a `ReloadError`. The
+   reload still publishes the hand-written rules and returns a `ReloadReport`.)*
 4. **`MatchError`** — only the canonicalisation failure, and **the hot path converts it to
    `Decision::Allowed` with provenance rather than propagating it.** See Norms: query time
    fails open.
@@ -1715,7 +1720,10 @@ immediately: it is never cached and never validated.
    - Acquire the **rebuild mutex** — held only by builders, **never by readers**, so two
      overlapping reloads **serialise** rather than racing to publish. This is not a
      hot-path lock and readers never touch it.
-   - `IngestService::ingest_all()`.
+   - `IngestService::ingest_all()`. *(Amendment, ADR 0033: on `Boot`, first build and
+     publish what needs no network: the hand-written rules, plus any last-known-good copy
+     `RuleStore` already holds, which is none in the first slice. This step and the ones
+     below then run as on any other trigger, and publish again with the ingested lists.)*
    - Gather rules: accepted ingests, plus last-known-good copies for rejected lists, plus
      hand-written rules from `RuleStore` (which **do not** pass through the staging path —
      they come from the database, not the network, so the sanity checks are meaningless
@@ -1725,6 +1733,11 @@ immediately: it is never cached and never validated.
    - Build a `ReloadReport`: accepted ingests, stale markers, published stats, build
      duration, and `matcher_is_empty`.
    - Log at `info` with counts and duration; log at `error` when `matcher_is_empty`.
+     *(Amendment, ADR 0033: also log at `error` when lists are configured and none has a
+     good copy, even if hand-written rules keep the matcher from being empty. The `error`
+     names the lists that failed. Otherwise log at `warn` when any list is stale, naming
+     the stale ones. Both apply only when filtering is configured, and only once the boot
+     ingest has ended.)*
 3. **`ReloadTrigger`** — `Boot` | `Manual` | `Scheduled` | `RuleEdit`.
    **The trigger surface is undefined by the phase specification** — "explicit reload" is
    settled, but whether a UI action, a scheduled ingest, a signal or a CLI subcommand
@@ -1772,11 +1785,18 @@ immediately: it is never cached and never validated.
 4. **Wiring at boot**: construct the ports (`HttpAdlistFetcher`, the storage-backed
    `RuleStore` and `IngestJournal`, the `Clock`), construct `FilteringPolicy`, run
    `reload(Boot)`, and install the adapter into the server loop in place of the no-op
-   `FilterPolicy` that **Phase 2 — Server loop and test harness** installed.
+   `FilterPolicy` that **Phase 2 — Server loop and test harness** installed. *(Amendment,
+   ADR 0033: installing the adapter and starting to serve do not wait for `reload(Boot)` to
+   return. They follow its first publish, while the ingest goes on in the background.)*
 5. **Boot failure posture**: if the boot reload fails, start with an **empty matcher**,
    log at `error`, and set the visible empty-matcher state. **Refusing to start would take
    DNS down for the whole house because a blocklist URL was unreachable**, which is a far
-   worse outcome than not blocking for a few minutes.
+   worse outcome than not blocking for a few minutes. *(Amendment, ADR 0033: an unreachable
+   or rejected list does not fail the reload, so it never leads here. The hand-written rules
+   are published before the first fetch starts, and stay in force whatever the lists do. If
+   the reload fails after that, for example with a `BuildError` once the lists are in, log
+   at `error` and keep the published snapshot serving. The matcher is empty only if nothing
+   was published.)*
 
 #### 5.6 Create the wiring test suites
 
