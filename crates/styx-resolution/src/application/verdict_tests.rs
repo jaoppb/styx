@@ -162,3 +162,22 @@ fn a_validators_limit_under_the_floor_forbids_caching() {
         assert_eq!(ttls(&message), [limit, limit]);
     }
 }
+
+/// A signature that outlives the floor does not lift the validator's own limit.
+#[test]
+fn a_secure_answer_is_not_cached_under_a_floor_above_the_validators_limit() {
+    let mut message = signed(300, 3600);
+    let limit = FLOOR - 1;
+    let ttl_limit = Some(Ttl::from_secs(limit));
+    let validation = Validation {
+        status: SecurityStatus::Secure,
+        disposition: Disposition::Admit { ttl_limit },
+    };
+
+    let decided = apply_verdict(&mut message, validation, terms(false)).unwrap();
+
+    let reason = NotCached::LimitUnderTtlFloor;
+    assert_eq!(decided, Caching::Forbidden(reason));
+    assert!(message.header.authentic_data);
+    assert_eq!(ttls(&message), [limit, limit]);
+}
