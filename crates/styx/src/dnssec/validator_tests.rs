@@ -297,7 +297,7 @@ async fn the_default_level_names_no_client_question_and_warns_once_per_interval(
 #[tokio::test]
 async fn the_warnings_held_back_are_counted_when_the_interval_closes() {
     let fixture = Fixture::boot(FailureMode::HardFail).await;
-    let bogus = |reason| ValidationOutcome::bogus(reason);
+    let bogus = ValidationOutcome::bogus;
     let warning = &fixture.validator.warning;
     let held_back = || {
         let logged = test_log::logged();

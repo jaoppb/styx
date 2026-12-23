@@ -139,9 +139,7 @@ fn large_material_is_evicted_long_before_the_zones_run_out() {
     let (_, cache) = cache();
     let padding = MAX_MATERIAL.get().div_euclid(2);
     let key = ZoneKey::generate("com.").padded(padding);
-    let mut records = key.dnskey_rrset();
-    let signatures = records.split_off(1);
-    let dnskey = SignedRrset::new(records, signatures);
+    let dnskey = with_ttl(key.dnskey_rrset(), 300);
     let fitting = SIGNED_CUTS.octets.get().div_euclid(padding);
     assert!(fitting < SIGNED_CUTS.zones);
 

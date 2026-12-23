@@ -3,7 +3,6 @@
 
 use styx_dnssec::{ChainSource, ChainSourceError, Delegation};
 use styx_proto::{DsRdata, Name, RData, RecordType, Ttl};
-use styx_recursion::domain::chain_material::SignedReferral;
 use styx_testkit::ZoneScript;
 
 use super::{delegation_script, Fixture};
@@ -36,17 +35,13 @@ async fn a_pushed_ds_that_leaves_no_room_for_the_dnskey_gives_way_to_the_pools()
     let root = ZoneKey::generate(".");
     let com = ZoneKey::generate("com.").padded(MAX_MATERIAL.get().div_euclid(2));
     let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
-    let mut ds_records = referral(&root, &com, &com).ds_records;
+    let mut oversized = referral(&root, &com, &com);
     let digest = vec![0; MAX_MATERIAL.get().div_euclid(2)];
-    for record in &mut ds_records {
+    for record in &mut oversized.ds_records {
         if matches!(record.rdata, RData::Ds(_)) {
             record.rdata = RData::Ds(DsRdata::new(1, 15, 2, digest.clone()));
         }
     }
-    let oversized = SignedReferral {
-        ds_records,
-        ..referral(&root, &com, &com)
-    };
     push_referral(&fixture.pushed, oversized);
     assert!(fixture.pushed.ds_for(com.zone()).is_some());
 
