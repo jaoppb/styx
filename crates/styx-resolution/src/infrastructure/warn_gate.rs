@@ -60,6 +60,7 @@ pub struct WarnGate {
 
 impl WarnGate {
     /// Records one occurrence at `now`.
+    #[must_use = "an unused flush plan leaves the suppressed count unreported"]
     pub fn record(&self, now: Instant) -> Verdict {
         let Ok(mut state) = self.state.lock() else {
             return Verdict::Suppressed { flush: None };
@@ -95,6 +96,7 @@ impl WarnGate {
     ///
     /// Returns `None` when a later line already reported it, or when nothing was suppressed.
     /// Otherwise the report is itself a line, so it opens the next interval.
+    #[must_use = "the count is taken from the gate, so dropping it loses it"]
     pub fn flush(&self, epoch: Instant, now: Instant) -> Option<u64> {
         let mut state = self.state.lock().ok()?;
         if state.last_emitted != Some(epoch) {
@@ -134,7 +136,7 @@ mod tests {
     fn only_the_first_suppression_of_an_interval_plans_a_flush() {
         let gate = WarnGate::default();
         let start = Instant::now();
-        gate.record(start);
+        let _ = gate.record(start);
 
         let first = plan(gate.record(after(start, 100)));
         assert_eq!(first.after(), Duration::from_millis(900));
@@ -149,9 +151,9 @@ mod tests {
     fn flush_reports_the_count_and_opens_the_next_interval() {
         let gate = WarnGate::default();
         let start = Instant::now();
-        gate.record(start);
+        let _ = gate.record(start);
         let flush = plan(gate.record(after(start, 100)));
-        gate.record(after(start, 200));
+        let _ = gate.record(after(start, 200));
 
         let closed = after(start, 1000);
         assert_eq!(gate.flush(flush.epoch(), closed), Some(2));
@@ -170,7 +172,7 @@ mod tests {
     fn later_line_takes_the_count_and_supersedes_the_plan() {
         let gate = WarnGate::default();
         let start = Instant::now();
-        gate.record(start);
+        let _ = gate.record(start);
         let stale = plan(gate.record(after(start, 100)));
 
         assert_eq!(
@@ -184,9 +186,9 @@ mod tests {
     fn superseded_plan_cannot_flush_a_newer_interval() {
         let gate = WarnGate::default();
         let start = Instant::now();
-        gate.record(start);
+        let _ = gate.record(start);
         let stale = plan(gate.record(after(start, 100)));
-        gate.record(after(start, 1000));
+        let _ = gate.record(after(start, 1000));
         let current = plan(gate.record(after(start, 1100)));
 
         assert_eq!(gate.flush(stale.epoch(), after(start, 1100)), None);
