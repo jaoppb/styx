@@ -4,13 +4,12 @@ use styx_core::Clock;
 use styx_proto::{Message, Name, Question, RData, ResourceRecord, ResponseCode};
 use tracing::Instrument;
 
-use crate::application::authenticator::{
-    group_into_rrsets, Authenticator, VerificationBudget, WildcardClaim,
-};
+use crate::application::authenticator::{Authenticator, VerificationBudget, WildcardClaim};
 use crate::application::denial_verifier::{
     authenticated_denial_proof, denial_outcome, verify_denial_proofs,
 };
 use crate::application::descent::{walk_chain_descent, DescentCache, SecureZone};
+use crate::application::rrset::group_into_rrsets;
 use crate::application::subject::{SectionRrset, Subject};
 use crate::domain::answer_chain::{AnswerChain, ChainEnd, ChainLink};
 use crate::domain::denial::DenialStrength;
@@ -150,10 +149,8 @@ impl<C: Clock> Validator<C> {
             .authorities
             .iter()
             .filter(|record| !matches!(record.rdata, RData::Rrsig(_)));
-        for records in group_into_rrsets(data) {
-            let Some(rrset) = SectionRrset::authority(records, message) else {
-                continue;
-            };
+        for rrset in group_into_rrsets(data) {
+            let rrset = SectionRrset::authority(rrset, message);
             let outcome = self.verify(&Subject::Rrset(rrset), message, state).await;
             if outcome.verdict != ValidationVerdict::Secure {
                 return Some(outcome);
@@ -250,7 +247,7 @@ impl<C: Clock> Validator<C> {
         budget: &mut VerificationBudget,
     ) -> ValidationOutcome {
         let claims = match self.authenticator.authenticate_rrsets(
-            rrset.records.iter().copied(),
+            rrset.rrset.records().iter().copied(),
             rrset.signatures(),
             &secure.keys,
             budget,
