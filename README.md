@@ -133,8 +133,9 @@ healthcheck:
   test: ["CMD", "/styx", "health", "[::1]:53"]
 ```
 
-If you set `allow_networks` or `deny_networks`, keep `127.0.0.1` admitted: styx drops a
-refused client's query, so the check fails on a working resolver.
+If you set `allow_networks` or `deny_networks`, keep the address the healthcheck queries
+from admitted, `127.0.0.1`, or `::1` with the override above: styx drops a refused client's
+query, so the check fails on a working resolver.
 
 DoT and DoH listen on the container's own loopback by default, where no client reaches them.
 When you enable `[tls]`, set `dot_listen_addrs = ["0.0.0.0:853"]` and
