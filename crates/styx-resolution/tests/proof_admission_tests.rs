@@ -195,3 +195,72 @@ fn the_signature_of_a_dname_above_the_qname_is_stored_with_it() {
     assert_eq!(rejections(&outcome), []);
     assert_eq!(outcome.admitted().len(), 1);
 }
+
+const NAME_SERVER: &str = "ns1.example.com.";
+
+/// The answer `answers` to `a.example.com.` with the NS of its zone, its address and
+/// `signatures` beside that address.
+fn with_glue(answers: Vec<ResourceRecord>, signatures: &[ResourceRecord]) -> Message {
+    let delegation = record("example.com.", RData::Ns(name(NAME_SERVER)));
+    let mut message = response("a.example.com.", answers, vec![delegation]);
+    message.additionals = vec![address(NAME_SERVER)];
+    message.additionals.extend_from_slice(signatures);
+    message
+}
+
+/// Every upstream query sets DO, so an ordinary signed zone sends its glue with signatures.
+#[test]
+fn the_signatures_of_glue_are_not_reported_as_forgeries() {
+    let signatures = [
+        rrsig(NAME_SERVER, RecordType::A, "example.com."),
+        rrsig(NAME_SERVER, RecordType::AAAA, "example.com."),
+    ];
+
+    let outcome = evaluate(&with_glue(vec![address("a.example.com.")], &signatures));
+
+    assert_eq!(outcome.admitted().len(), 1);
+    let unstored = (NAME_SERVER.to_owned(), RejectReason::UnstoredProof);
+    assert_eq!(rejections(&outcome), [unstored]);
+}
+
+#[test]
+fn an_additional_signature_that_covers_no_glue_is_still_reported_as_a_forgery() {
+    let genuine = rrsig(NAME_SERVER, RecordType::A, "example.com.");
+    let elsewhere = rrsig("www.bank.com.", RecordType::A, "bank.com.");
+    let not_an_address = rrsig(NAME_SERVER, RecordType::MX, "example.com.");
+    let signer_not_enclosing_the_owner = rrsig(NAME_SERVER, RecordType::A, "bank.com.");
+    for (signatures, owner) in [
+        (vec![elsewhere], "www.bank.com."),
+        (vec![not_an_address.clone()], NAME_SERVER),
+        (vec![signer_not_enclosing_the_owner], NAME_SERVER),
+        (vec![genuine, not_an_address], NAME_SERVER),
+    ] {
+        let outcome = evaluate(&with_glue(vec![address("a.example.com.")], &signatures));
+
+        let forged = (owner.to_owned(), RejectReason::OutOfBailiwick);
+        assert_eq!(rejections(&outcome), [forged], "{signatures:?}");
+    }
+}
+
+#[test]
+fn a_refused_chain_does_not_report_the_signature_of_its_glue_as_a_forgery() {
+    let alias = record("a.example.com.", RData::Cname(name("b.cdn.net.")));
+    let signatures = [
+        rrsig(NAME_SERVER, RecordType::A, "example.com."),
+        rrsig(NAME_SERVER, RecordType::MX, "example.com."),
+    ];
+
+    let outcome = evaluate(&with_glue(vec![alias], &signatures));
+
+    let labelled = |owner: &str, reason| (owner.to_owned(), reason);
+    assert_eq!(
+        rejections(&outcome),
+        [
+            labelled("a.example.com.", RejectReason::IncompleteChain),
+            labelled("example.com.", RejectReason::IncompleteChain),
+            labelled(NAME_SERVER, RejectReason::IncompleteChain),
+            labelled(NAME_SERVER, RejectReason::UnstoredProof),
+            labelled(NAME_SERVER, RejectReason::OutOfBailiwick),
+        ]
+    );
+}

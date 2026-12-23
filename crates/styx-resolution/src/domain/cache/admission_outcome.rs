@@ -39,8 +39,9 @@ pub enum RejectReason {
     /// Response carried an error rcode (SERVFAIL, REFUSED, FORMERR, ...), which speaks
     /// for no question and caches nothing.
     ErrorResponse,
-    /// NSEC, NSEC3 or RRSIG record that proves something about the answer. Validation has
-    /// read it already, and the cache keeps no authority proof.
+    /// NSEC, NSEC3 or RRSIG record that proves something about the answer, or the RRSIG of
+    /// its glue. Validation has read it already, and the cache keeps no proof outside the
+    /// answer section.
     UnstoredProof,
 }
 
