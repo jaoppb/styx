@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 use harness::TestClock;
 use styx_core::{Clock, Upstream, UpstreamError, UpstreamId, UpstreamKind, UpstreamResponse};
 use styx_proto::{
-    Header, Message, Name, Opcode, Question, RData, RecordClass, RecordType, ResourceRecord,
+    Header, Message, Name, Opcode, Opt, Question, RData, RecordClass, RecordType, ResourceRecord,
     ResponseCode, SoaRdata, Ttl,
 };
 use styx_resolution::{
     AllowAllFilter, AnswerCache, CacheStage, CanaryConfig, CircuitConfig, ClientId,
     DiscardObserver, MaxResponseSize, NoLocalRecords, OrderedFailover, Pipeline, PipelineError,
-    PoolMember, PoolTerminal, ProbeConfig, ProbePolicy, RequestContext, ShardedAnswerCache,
-    TerminalHandler, Transport, UpstreamPool, Weight,
+    PoolMember, PoolTerminal, ProbeConfig, ProbePolicy, RequestContext, ResolutionOutcome,
+    ShardedAnswerCache, TerminalHandler, Transport, UpstreamPool, Weight,
 };
 
 const MIXED_CASE: &str = "WwW.ExAmPlE.CoM.";
@@ -310,4 +310,36 @@ async fn test_the_pool_terminal_answers_with_the_clients_flags_and_question() {
     assert!(header.checking_disabled);
     assert!(!header.authoritative);
     assert_eq!(asked(&response), vec![MIXED_CASE.to_string()]);
+}
+
+/// RFC 4035 §4.6: this terminal validates nothing, so an upstream's AD is not its to pass on.
+/// The query sets DO, or the pipeline exit would clear AD whatever the terminal did.
+#[tokio::test]
+async fn the_pool_terminal_never_passes_on_an_upstreams_ad() {
+    let mut reply = authoritative_reply(ResponseCode::NOERROR, true);
+    reply.header.authentic_data = true;
+    let fixture = fixture(reply);
+    let mut ctx = fixture.context(true, false);
+    ctx.query.opt = Some(Opt::new(1232, 0, true, Vec::new()));
+    let terminal = PoolTerminal::new(
+        Arc::clone(&fixture.pool),
+        Arc::clone(&fixture.clock),
+        Duration::from_secs(2),
+    );
+
+    let resolved = terminal.handle_terminal(&ctx).await.expect("resolved");
+    let response = pipeline_over(&fixture, terminal)
+        .handle(&ctx)
+        .await
+        .expect("answer");
+
+    assert!(matches!(
+        resolved.into_parts().outcome,
+        ResolutionOutcome::Resolved {
+            authentic_data: false,
+            ..
+        }
+    ));
+    assert_eq!(response.answers.len(), 1);
+    assert!(!response.header.authentic_data);
 }
