@@ -34,7 +34,7 @@ use styx_core::{Clock, SystemClock, Upstream};
 use styx_dnssec::{PinnedRootAnchor, TrustAnchorSource, TrustAnchors, ValidationPolicy};
 use styx_resolution::{ConfiguredStrategy, SelectionStrategy, UpstreamPool};
 
-pub use pull::PoolChainSource;
+use pull::PoolChainSource;
 pub use pushed::{PushedReferrals, ReferralSink};
 pub use validator::DnssecValidator;
 
