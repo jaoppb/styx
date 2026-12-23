@@ -19,11 +19,13 @@ use crate::domain::chain_material::{ChainMaterial, SignedReferral};
 use crate::domain::classify::{classify, is_data_for, AliasKind, AliasLink, ResponseKind};
 use crate::domain::cname_chain::CnameChain;
 use crate::domain::error::RecursionError;
+use crate::domain::followed_aliases::FollowedAliases;
 use crate::domain::metrics::{MetricEvent, MinimisationVerdict};
 use crate::domain::minimisation::{BadResponse, FallbackDecision, MinimisationState};
 use crate::domain::ports::TransportError;
-use crate::domain::proof::{denial_proof, extend_rrsets, hold_alias_proof, negative_proof};
+use crate::domain::proof::{denial_proof, extend_rrsets, negative_proof};
 use crate::domain::topology::{Delegation, NameserverAddr, ZoneCut};
+use crate::domain::wire_size::response_fits;
 
 /// How long a `MishandlesMinimised` verdict lasts. Long enough that a broken server
 /// is not re-tested on every query, short enough that a server that gets fixed
@@ -94,8 +96,7 @@ pub struct Descent {
     cut: ZoneCut,
     minimisation: MinimisationState,
     cname_chain: CnameChain,
-    aliases: Vec<ResourceRecord>,
-    alias_proof: Vec<ResourceRecord>,
+    aliases: FollowedAliases,
     collected: ChainMaterial,
     events: Vec<DescentEvent>,
     outstanding: Option<Outstanding>,
@@ -114,8 +115,7 @@ impl Descent {
             original: question,
             cut,
             minimisation,
-            aliases: Vec::new(),
-            alias_proof: Vec::new(),
+            aliases: FollowedAliases::default(),
             collected: ChainMaterial::default(),
             events: Vec::new(),
             outstanding: None,
@@ -252,7 +252,7 @@ impl Descent {
                 self.on_referral(server, delegation, intermediate, budget)
             }
             ResponseKind::AuthoritativeAnswer => {
-                DescentAction::Answer(self.build_answer(message, ResponseCode::NOERROR))
+                self.answer(self.build_answer(message, ResponseCode::NOERROR))
             }
             ResponseKind::Alias(link) => self.on_alias(server, link, intermediate),
             ResponseKind::NoDataAtEmptyNonTerminal => {
@@ -327,8 +327,7 @@ impl Descent {
         if let Err(error) = self.cname_chain.push(link.target.clone()) {
             return DescentAction::Fail(error);
         }
-        extend_rrsets(&mut self.aliases, link.records);
-        hold_alias_proof(&mut self.alias_proof, link.proof);
+        self.aliases.push(&self.cut.zone, link.records, link.proof);
         self.minimisation
             .retarget(link.target.clone(), &self.cut.zone);
         DescentAction::FollowCname(link.target)
@@ -347,7 +346,7 @@ impl Descent {
                 DescentAction::Query(QueryTarget::SameServer(outstanding.server))
             }
             FallbackDecision::TryNextServer | FallbackDecision::AcceptAsGenuine => {
-                DescentAction::Answer(self.build_answer(message, ResponseCode::NXDOMAIN))
+                self.answer(self.build_answer(message, ResponseCode::NXDOMAIN))
             }
         }
     }
@@ -407,18 +406,30 @@ impl Descent {
         if !has_ds {
             return self.leave(server, Some(RecursionError::LameDelegation));
         }
-        DescentAction::Answer(self.ds_from_referral(delegation))
+        self.answer(self.ds_from_referral(delegation))
+    }
+
+    /// Ends the descent with `response`, or fails it when no message can carry the final
+    /// reply's records beside the aliases: the client then gets a SERVFAIL, not silence.
+    fn answer(&self, response: Message) -> DescentAction {
+        if response_fits(&response) {
+            return DescentAction::Answer(response);
+        }
+        tracing::debug!(zone = %self.cut.zone, "answer dropped: it does not fit one message");
+        DescentAction::Fail(RecursionError::Truncated)
     }
 
     fn ds_from_referral(&self, delegation: &Delegation) -> Message {
         let mut response = self.response_skeleton(ResponseCode::NOERROR);
-        response.answers.extend(self.aliases.iter().cloned());
+        response
+            .answers
+            .extend(self.aliases.records().iter().cloned());
         response
             .answers
             .extend(delegation.ds_records().iter().cloned());
         response
             .authorities
-            .extend(self.alias_proof.iter().cloned());
+            .extend(self.aliases.proof().iter().cloned());
         response
     }
 
@@ -446,9 +457,11 @@ impl Descent {
         };
         response
             .authorities
-            .extend(self.alias_proof.iter().cloned());
+            .extend(self.aliases.proof().iter().cloned());
         extend_rrsets(&mut response.authorities, proof);
-        response.answers.extend(self.aliases.iter().cloned());
+        response
+            .answers
+            .extend(self.aliases.records().iter().cloned());
         response.answers.extend(records);
         response
     }

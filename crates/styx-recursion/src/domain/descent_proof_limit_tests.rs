@@ -1,8 +1,13 @@
-//! How many proof records a hostile server can make one descent hold and merge.
+//! How much a hostile server can make one descent hold, merge and send.
+
+use styx_proto::application::Encoder;
+use styx_proto::{CharacterString, RrsigRdata, TxtRdata, MAX_TCP_MESSAGE_LEN};
 
 use super::proof_tests::{nsec, rrsig, soa};
 use super::*;
-use crate::domain::proof::{hold_alias_proof, negative_proof, MAX_ALIAS_PROOF, MAX_REPLY_PROOF};
+use crate::domain::classify::MAX_ALIAS_SIGNATURES;
+use crate::domain::followed_aliases::MAX_ALIAS_PROOF;
+use crate::domain::proof::{negative_proof, MAX_REPLY_PROOF, MAX_REPLY_PROOF_WIRE};
 
 fn distinct_nsecs(count: usize) -> Vec<ResourceRecord> {
     (0..count)
@@ -127,13 +132,162 @@ fn a_descent_holds_the_alias_proofs_that_fit_and_the_final_one() {
 /// A proof cut short is a broken one, so the alias that does not fit is left out whole.
 #[test]
 fn an_alias_proof_that_does_not_fit_leaves_the_held_ones_as_they_were() {
+    let zone = name("example.com.");
     let full = distinct_nsecs(MAX_ALIAS_PROOF - 1);
-    let mut held = full.clone();
+    let mut held = FollowedAliases::default();
+    held.push(&zone, vec![cname(0)], full.clone());
 
-    hold_alias_proof(&mut held, signed_nsec("example.com.").to_vec());
-    assert_eq!(held, full);
+    held.push(&zone, vec![cname(1)], signed_nsec("example.com.").to_vec());
+    assert_eq!(held.proof(), full);
 
     let last = nsec("last.example.com.", "z.example.com.");
-    hold_alias_proof(&mut held, vec![last.clone()]);
-    assert_eq!(held, [full, vec![last]].concat());
+    held.push(&zone, vec![cname(2)], vec![last.clone()]);
+    assert_eq!(held.proof(), [full, vec![last]].concat());
+    assert_eq!(held.records(), [cname(0), cname(1), cname(2)]);
+}
+
+/// A signature of `octets`, which nothing but the message that carries it limits.
+fn large_rrsig(owner: &str, covered: RecordType, octets: usize) -> ResourceRecord {
+    let signer = name("example.com.");
+    let rdata = RrsigRdata::new(covered, 13, 2, 300, 1000, 0, 7, signer, vec![0xCD; octets]);
+    record(owner, RData::Rrsig(rdata))
+}
+
+/// Resolves a chain of eight aliases, each with what `sent_by` gives for its signatures and
+/// its proof, to a TXT RRset of `octets`.
+fn resolve_eight_aliases(
+    sent_by: impl Fn(usize) -> (Vec<ResourceRecord>, Vec<ResourceRecord>),
+    octets: usize,
+) -> DescentAction {
+    let start = cut("example.com.", &[3]);
+    let mut harness = Harness::new("a0.example.com.", RecordType::TXT, start);
+    for link in 0..8 {
+        let (signatures, proof) = sent_by(link);
+        follow_alias(&mut harness, link, signatures, proof);
+    }
+    let sent = harness.send(addr(3));
+    let mut last = reply(&sent, ResponseCode::NOERROR, true);
+    last.answers.push(text(octets));
+    harness.observe(Observation::Reply(last))
+}
+
+fn text(octets: usize) -> ResourceRecord {
+    let strings = vec![CharacterString::new(vec![b'x'; 255]); octets / 256];
+    record("a8.example.com.", RData::Txt(TxtRdata::new(strings)))
+}
+
+fn assert_encodes(response: &Message) {
+    let encoded = Encoder::new(MAX_TCP_MESSAGE_LEN).encode_message(response);
+    assert!(encoded.is_ok(), "{encoded:?}");
+}
+
+/// Together these are under the octets a descent may hold, but no real RRset has so many. All
+/// of a link's are left out: the validator refuses the alias, as it would with a part of them.
+#[test]
+fn many_small_signatures_beside_every_alias_are_not_held() {
+    let flood = |link: usize| {
+        let owner = format!("a{link}.example.com.");
+        let signature = rrsig(&owner, RecordType::CNAME, "example.com.");
+        (vec![signature; 20], Vec::new())
+    };
+
+    let DescentAction::Answer(response) = resolve_eight_aliases(flood, 256) else {
+        panic!("expected an answer");
+    };
+
+    let mut expected: Vec<ResourceRecord> = (0..8).map(cname).collect();
+    expected.push(text(256));
+    assert_eq!(response.answers, expected);
+}
+
+/// Few signatures can still fill a reply each. Two links' fit what a descent may hold, and the
+/// answer still encodes with the largest final reply there is room left for.
+#[test]
+fn oversized_signatures_on_every_alias_leave_an_answer_that_encodes() {
+    let signatures = |link: usize| {
+        let owner = format!("a{link}.example.com.");
+        vec![large_rrsig(&owner, RecordType::CNAME, 7_000); 2]
+    };
+    let final_octets = 32 * 1024;
+
+    let action = resolve_eight_aliases(|link| (signatures(link), Vec::new()), final_octets);
+    let DescentAction::Answer(response) = action else {
+        panic!("expected an answer");
+    };
+
+    let mut expected = Vec::new();
+    for link in 0..8 {
+        expected.push(cname(link));
+        if link < 2 {
+            expected.extend(signatures(link));
+        }
+    }
+    expected.push(text(final_octets));
+    assert_eq!(response.answers, expected);
+    assert_encodes(&response);
+}
+
+/// The proofs share the aliases' octets, however few records they have.
+#[test]
+fn oversized_proofs_on_every_alias_leave_an_answer_that_encodes() {
+    let proof = |link: usize| {
+        let owner = format!("n{link}.example.com.");
+        vec![
+            nsec(&owner, "z.example.com."),
+            large_rrsig(&owner, RecordType::NSEC, 12_000),
+        ]
+    };
+    let final_octets = 32 * 1024;
+
+    let action = resolve_eight_aliases(|link| (Vec::new(), proof(link)), final_octets);
+    let DescentAction::Answer(response) = action else {
+        panic!("expected an answer");
+    };
+
+    assert_eq!(response.authorities, [proof(0), proof(1)].concat());
+    assert_encodes(&response);
+}
+
+/// Nothing limits the final reply but its own message, so the two together may still pass 64
+/// KiB. A response that cannot be encoded would leave the client without any reply.
+#[test]
+fn a_final_reply_with_no_room_beside_the_aliases_fails_the_descent() {
+    let signatures = |link: usize| {
+        let owner = format!("a{link}.example.com.");
+        vec![large_rrsig(&owner, RecordType::CNAME, 7_000); 2]
+    };
+
+    let action = resolve_eight_aliases(|link| (signatures(link), Vec::new()), 60 * 1024);
+
+    assert_eq!(action, DescentAction::Fail(RecursionError::Truncated));
+}
+
+#[test]
+fn a_reply_proof_with_too_many_octets_is_left_out_whole() {
+    let sent = Question::new(name("a.example.com."), RecordType::A, RecordClass::In);
+    let proof_with = |octets: usize| {
+        let mut message = reply(&sent, ResponseCode::NXDOMAIN, true);
+        message.authorities.extend([
+            nsec("example.com.", "z.example.com."),
+            large_rrsig("example.com.", RecordType::NSEC, octets),
+        ]);
+        negative_proof(&name("example.com."), &message)
+    };
+
+    assert_eq!(proof_with(MAX_REPLY_PROOF_WIRE - 512).len(), 2);
+    assert!(proof_with(MAX_REPLY_PROOF_WIRE).is_empty());
+}
+
+#[test]
+fn an_alias_keeps_as_many_signatures_as_the_limit_and_none_past_it() {
+    let answers_with = |count: usize| {
+        let signature = rrsig("a0.example.com.", RecordType::CNAME, "example.com.");
+        let signatures = vec![signature; count];
+        let mut harness = Harness::new("a0.example.com.", RecordType::A, cut("example.com.", &[3]));
+        follow_alias(&mut harness, 0, signatures, Vec::new());
+        harness.descent.aliases.records().len()
+    };
+
+    assert_eq!(answers_with(MAX_ALIAS_SIGNATURES), MAX_ALIAS_SIGNATURES + 1);
+    assert_eq!(answers_with(MAX_ALIAS_SIGNATURES + 1), 1);
 }

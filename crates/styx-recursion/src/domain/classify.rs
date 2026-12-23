@@ -14,6 +14,10 @@ use crate::domain::topology::Delegation;
 /// The DNAME record type (RFC 6672), which `styx-proto` carries as unknown RDATA.
 pub const DNAME: RecordType = RecordType::DNAME;
 
+/// The most signatures kept beside one alias. An RRset signed with two algorithms, each with
+/// two keys while one is replaced, has 4.
+pub(crate) const MAX_ALIAS_SIGNATURES: usize = 4;
+
 /// Which alias produced a redirection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AliasKind {
@@ -33,8 +37,9 @@ pub struct AliasLink {
     /// Which alias produced it.
     pub kind: AliasKind,
     /// The alias records to carry into the final answer: the CNAME, or the DNAME
-    /// followed by its synthesized CNAME, each with the signatures the server gave. A
-    /// synthesized CNAME has none (RFC 6672 section 5.3.1).
+    /// followed by its synthesized CNAME, each with the signatures the server gave, or
+    /// none of them when it gave more than a real RRset has. A synthesized CNAME has none
+    /// (RFC 6672 section 5.3.1).
     pub records: Vec<ResourceRecord>,
     /// The denial records beside the alias, which a wildcard-expanded one needs.
     pub proof: Vec<ResourceRecord>,
@@ -240,17 +245,25 @@ fn cname_link(
         owner: sent.qname.clone(),
         target: target.clone(),
         kind: AliasKind::Cname,
-        records: with_signatures(record, message),
+        records: with_signatures(server_zone, record, message),
         proof: denial_proof(server_zone, message),
     })
 }
 
-/// `alias` followed by the signatures of `message` that cover it.
-fn with_signatures(alias: &ResourceRecord, message: &Message) -> Vec<ResourceRecord> {
-    let signatures = message
+/// `alias` followed by the signatures of `message` that cover it, or alone when there are more
+/// than [`MAX_ALIAS_SIGNATURES`]: the server chooses how many it sends, and an alias without
+/// its signatures fails closed once validated.
+fn with_signatures(zone: &Name, alias: &ResourceRecord, message: &Message) -> Vec<ResourceRecord> {
+    let mut signatures: Vec<&ResourceRecord> = message
         .answers
         .iter()
-        .filter(|record| record.owner == alias.owner && signs(record, alias.rtype));
+        .filter(|record| record.owner == alias.owner && signs(record, alias.rtype))
+        .take(MAX_ALIAS_SIGNATURES.saturating_add(1))
+        .collect();
+    if signatures.len() > MAX_ALIAS_SIGNATURES {
+        tracing::debug!(%zone, limit = MAX_ALIAS_SIGNATURES, "alias signatures dropped: too many");
+        signatures.clear();
+    }
     std::iter::once(alias).chain(signatures).cloned().collect()
 }
 
@@ -292,7 +305,7 @@ fn dname_link(
                 RData::Cname(target.clone()),
             )
         });
-    let mut records = with_signatures(dname, message);
+    let mut records = with_signatures(server_zone, dname, message);
     records.push(synthesized);
     ResponseKind::Alias(AliasLink {
         owner: sent.qname.clone(),
