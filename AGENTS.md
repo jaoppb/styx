@@ -99,6 +99,7 @@ styx/
 │   ├── styx/                   # Composition root binary (startup, CLI, wiring)
 │   │   └── src/                # main.rs; upstream.rs: the pool's forwarder/recursor enum;
 │   │                           # pools.rs: the main and conditional upstream pools;
+│   │                           # recursion_wiring.rs: recursor settings and root hints;
 │   │                           # encrypted.rs: certificate, TLS setup and `styx pin`;
 │   │                           # dnssec/: the ResponseValidator adapter over styx-dnssec,
 │   │                           # pushed DS store, pool chain source (one shared fetch per

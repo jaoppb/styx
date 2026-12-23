@@ -96,7 +96,7 @@ async fn the_built_pipeline_sends_a_conditional_name_to_its_forwarder_only() {
         &config,
         cache,
         &cache_config,
-        recursion.chain_material,
+        recursion.chain_material(),
     );
 
     pipeline

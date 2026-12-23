@@ -11,8 +11,8 @@ use styx_resolution::{
     UpstreamPool,
 };
 
+use crate::recursion_wiring::RecursionWiring;
 use crate::upstream::PoolUpstream;
-use crate::RecursionWiring;
 
 pub type ConcretePool = UpstreamPool<ConfiguredStrategy, PoolUpstream, SystemClock>;
 
