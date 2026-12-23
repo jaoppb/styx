@@ -38,11 +38,12 @@ short-circuits like the stages before it.
 
 **The answers.**
 
-- The 33 zones of RFC 6303 §4 are empty zones: a name below the apex is NXDOMAIN; at the
-  apex, SOA and NS are answered and every other type is NODATA. A negative reply carries
-  the zone's SOA in its authority section, as RFC 6303 §3 recommends it: MNAME and the NS
-  target are the zone, RNAME is `nobody.invalid.`, and the serial, refresh, retry and
-  expire timers are the RFC's example's. The negative TTL is not: it is 60 seconds, below.
+- The 33 zones of RFC 6303 §4 are empty zones: a name below the apex is NXDOMAIN, unless a
+  conditional domain lies below it (see below); at the apex, SOA and NS are answered and
+  every other type is NODATA. A negative reply carries the zone's SOA in its authority
+  section, as RFC 6303 §3 recommends it: MNAME and the NS target are the zone, RNAME is
+  `nobody.invalid.`, and the serial, refresh, retry and expire timers are the RFC's
+  example's. The negative TTL is not: it is 60 seconds, below.
 - `localhost.` and every name below it answer A with `127.0.0.1`, AAAA with `::1`, and any
   other type with NODATA (RFC 6761 §6.3).
 - `invalid.` and every name below it are NXDOMAIN for every type (RFC 6761 §6.4).
@@ -55,12 +56,16 @@ and admission refuses `AnswerSource::LocallyServed` as a forged answer.
 
 **A conditional domain wins over an RFC 6303 zone.** `ServerConfig::locally_served` passes
 every `[[upstream.conditional]]` domain to the table, and a name under one of them is not
-answered as an empty zone, so the cache stage routes it to that entry's forwarders
-(ADR 0029). The carve-out works both ways: `1.168.192.in-addr.arpa` sends only the
-router's reverse names to it while the rest of `168.192.in-addr.arpa` stays local, and
-`in-addr.arpa` hands every IPv4 reverse zone over. The special-use names and the canary
-never yield: `localhost` and `invalid` are never delegated (RFC 6761), and an entry for
-`net` must not turn the canary off as a side effect.
+answered as an empty zone, so the cache stage routes it to that entry's forwarders (ADR
+0029). The carve-out works both ways: `1.168.192.in-addr.arpa` sends only the router's
+reverse names to it while the rest of `168.192.in-addr.arpa` stays local, and
+`in-addr.arpa` hands every IPv4 reverse zone over. A name between a zone's apex and a
+conditional domain is NODATA for every type, not NXDOMAIN: with `1.0.10.in-addr.arpa`
+conditional, `0.10.in-addr.arpa` is an empty non-terminal (RFC 4592 §2.2.2, RFC 8020
+§3.1), and NXDOMAIN would tell a resolver that nothing exists below it, the conditional
+domain included (RFC 8020 §2). The special-use names and the canary never yield:
+`localhost` and `invalid` are never delegated (RFC 6761), and an entry for `net` must not
+turn the canary off as a side effect.
 
 **Every locally served record has a 60-second TTL, and the SOA's negative TTL is the
 same.** RFC 6303 §3 asks only that the two match and lets the rest be chosen; its example
