@@ -105,8 +105,9 @@ refetches); and if one of its DS RRsets had been pushed, that DS is dropped and 
 is validated once more, with the DS of the pool. A failed fetch is remembered for 5 s (RFC
 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. A pushed DS with no DNSKEY
 RRset to match it is dropped at once, and the pool is asked for the DS. When the DNSKEY
-query gets no reply at all, the pushed DS is kept and the zone counts as a failed fetch:
-silence says nothing against the DS.
+query gets no usable reply (none at all, or only a SERVFAIL, REFUSED or malformed one),
+the pushed DS is kept and the zone counts as a failed fetch: that says nothing against the
+DS.
 
 **The stores are bounded in octets as well as in zones.** They evict the zone used least
 recently. Whoever runs a signed zone chooses how large its DS and DNSKEY RRsets are, and a
@@ -185,8 +186,8 @@ outcome of every name, is in `crates/styx-dnssec/differential/corpus.txt`.
   sends them chooses how many. A proof past either bound is dropped whole, and an answer
   that needed it ends Bogus too.
 - A validated cache miss costs extra round trips to the pool for the DS and DNSKEY RRsets
-  not already held, one zone cut at a time. A zone with no DS costs a DNSKEY query whose
-  reply is not used.
+  not already held, one zone cut at a time. An unsigned delegation, and every name
+  probed that is not a zone cut, costs a DNSKEY query whose reply is not used.
 - An opt-out denial proves nothing Secure, so it goes through the full descent after the
   signer it names was tried: one more DS query, and the DNSKEY query beside it, for the
   first name under the span. If that query fails, a denial already proven Insecure ends

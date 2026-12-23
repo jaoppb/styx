@@ -170,8 +170,9 @@ where
     ///
     /// A pushed DS is not authenticated yet, and a forged one for an unsigned zone has no
     /// DNSKEY RRset to go with it, or none that fits beside it: it is dropped, so that the
-    /// pool's answer decides. A DNSKEY query that got no reply says nothing about the DS, and
-    /// asking the same upstreams for more would only wait for them twice: it is an error.
+    /// pool's answer decides. A DNSKEY query that got no usable reply (none at all, or only a
+    /// SERVFAIL, REFUSED or malformed one) says nothing about the DS, and asking the same
+    /// upstreams for more would only wait for them twice: it is an error.
     async fn pushed_material(
         &self,
         zone: &Name,
