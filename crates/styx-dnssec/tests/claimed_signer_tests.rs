@@ -12,7 +12,7 @@ use styx_dnssec::{
     ChainSource, ChainSourceError, InMemoryChainSource, TrustAnchors, ValidationOutcome,
     ValidationPolicy, ValidationVerdict, Validator, VerdictReason, ZoneCutMaterial,
 };
-use styx_proto::{Message, Name, RData, RecordType, ResponseCode};
+use styx_proto::{CharacterString, Message, Name, RData, RecordType, ResponseCode, TxtRdata};
 use support::{
     a_record, clock, mark_non_cuts, name, nsec, nsec3_chain, query, record, unsigned_cut, ZoneKey,
 };
@@ -448,4 +448,47 @@ async fn a_claim_refused_in_the_zone_the_full_descent_finds_is_not_verified_twic
         ValidationOutcome::bogus(VerdictReason::NoValidRrsig)
     );
     assert!(zones.asked().contains(&host));
+}
+
+/// A wildcard proves what it expands to in an answer, never in the authority section: there a
+/// server puts data at its own owner. The NSEC beside it is the one that would let an answer
+/// through.
+#[tokio::test]
+async fn a_wildcard_expansion_in_the_authority_section_is_bogus() {
+    let zones = Signed::new();
+    let answer = a_record(&name("www.example."), 1);
+    let expanded_owner = name("x.example.");
+    zones.source.inner.record_not_a_cut(expanded_owner.clone());
+    let expanded = record(
+        &expanded_owner,
+        RecordType::TXT,
+        RData::Txt(TxtRdata::new(vec![CharacterString::new(b"moved".to_vec())])),
+    );
+    let covering = nsec(
+        &name("example."),
+        &name("z.example."),
+        &[RecordType::NS, RecordType::SOA, RecordType::NSEC],
+    );
+    let mut message = query(&name("www.example."), RecordType::A);
+    message
+        .answers
+        .push(zones.example.sign(std::slice::from_ref(&answer)));
+    message.answers.push(answer);
+    message.authorities.push(
+        zones
+            .example
+            .sign_wildcard(std::slice::from_ref(&expanded), 1),
+    );
+    message.authorities.push(expanded);
+    message
+        .authorities
+        .push(zones.example.sign(std::slice::from_ref(&covering)));
+    message.authorities.push(covering);
+
+    let outcome = zones.validate(&message).await;
+
+    assert_eq!(
+        outcome,
+        ValidationOutcome::bogus(VerdictReason::NoValidRrsig)
+    );
 }
