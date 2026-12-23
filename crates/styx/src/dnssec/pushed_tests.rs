@@ -2,14 +2,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::test_util::TestClock;
-use styx_proto::{DsRdata, Name, RData, Ttl};
+use styx_proto::{DsRdata, Name, RData, ResourceRecord, RrsigRdata, Ttl};
 use styx_recursion::domain::chain_material::SignedReferral;
 
 use super::{PushedReferrals, BOUNDS};
 use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::test_log;
 use crate::dnssec::test_support::{push_referral as push, referral as referral_with_ds};
-use crate::dnssec::test_zone::{self, name, ZoneKey};
+use crate::dnssec::test_zone::{self, name, ZoneKey, INCEPTION};
 
 fn referral(parent: &ZoneKey, child: &ZoneKey) -> SignedReferral {
     referral_with_ds(parent, child, child)
@@ -162,6 +162,48 @@ fn a_ds_rrset_whose_signature_has_expired_is_dropped_and_logged() {
 
     assert_eq!(store.ds_for(com.zone()), None);
     assert!(test_log::logged_at_debug().contains("pushed DS dropped: expired"));
+}
+
+/// A push that is of no use says nothing against the DS the parent signed before it.
+#[test]
+fn a_ds_rrset_already_held_outlives_an_expired_or_zero_ttl_push() {
+    let root = ZoneKey::generate(".");
+    let com = ZoneKey::generate("com.");
+    let useless = |edit: fn(&mut ResourceRecord)| {
+        let mut later = referral_with_ds(&root, &com, &ZoneKey::generate("com."));
+        later.ds_records.iter_mut().for_each(edit);
+        later
+    };
+    let zero_ttl = useless(|record| record.ttl = Ttl::ZERO);
+    let expired = useless(|record| {
+        if let RData::Rrsig(signature) = &record.rdata {
+            record.rdata = RData::Rrsig(expired_at_inception(signature));
+        }
+    });
+
+    for later in [zero_ttl, expired] {
+        let (_, store) = store();
+        push(&store, referral(&root, &com));
+
+        push(&store, later);
+
+        let ds = store.ds_for(com.zone()).expect("the DS pushed first");
+        assert_eq!(ds.rrset.records, vec![com.ds_record()]);
+    }
+}
+
+fn expired_at_inception(signature: &RrsigRdata) -> RrsigRdata {
+    RrsigRdata::new(
+        signature.type_covered(),
+        signature.algorithm(),
+        signature.labels(),
+        signature.original_ttl(),
+        INCEPTION,
+        INCEPTION,
+        signature.key_tag(),
+        signature.signer_name().clone(),
+        signature.signature().to_vec(),
+    )
 }
 
 /// Whoever runs the parent zone chooses how large its DS RRset is.
