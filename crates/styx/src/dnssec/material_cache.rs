@@ -24,7 +24,7 @@ use styx_proto::{Name, Ttl};
 use styx_resolution::HeapBytes;
 
 use crate::dnssec::expiring_map::{ExpiringMap, MapBounds, Weighed};
-use crate::dnssec::lifetime::{duration, SignedLifetime};
+use crate::dnssec::lifetime::SignedLifetime;
 use crate::dnssec::material_size::records_of;
 
 const MEBIBYTE: usize = 1024 * 1024;
@@ -147,7 +147,7 @@ impl<C: Clock> MaterialCache<C> {
     /// Remembers that `zone`'s material could not be fetched.
     pub fn keep_failure(&self, zone: &Name, error: ChainSourceError) {
         self.dead_ends
-            .insert(zone, Err(error), duration(FAILURE_TTL));
+            .insert(zone, Err(error), FAILURE_TTL.as_duration());
     }
 
     /// Trusts `zone`'s material less, after a validation that used it ended Bogus. Any
@@ -156,7 +156,7 @@ impl<C: Clock> MaterialCache<C> {
     /// on a pushed DS is dropped, since the pool may give another DS; anything else lives
     /// [`REJECTED_LIFETIME`] more at most. Returns the origin of a cut that was held.
     pub fn distrust(&self, zone: &Name) -> Option<DsOrigin> {
-        self.dead_ends.shorten(zone, duration(FAILURE_TTL));
+        self.dead_ends.shorten(zone, FAILURE_TTL.as_duration());
         if self.unsigned_cuts.peek(zone).is_some() {
             self.unsigned_cuts.shorten(zone, REJECTED_LIFETIME);
             return Some(DsOrigin::Pulled);

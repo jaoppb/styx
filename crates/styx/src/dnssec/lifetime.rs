@@ -31,12 +31,12 @@ impl SignedLifetime {
             if let RData::Rrsig(signature) = &record.rdata {
                 let bound = SignatureBound::of(signature, record.ttl, now);
                 ttl = bound.signed_ttl;
-                signatures = signatures.min(duration(bound.remaining));
+                signatures = signatures.min(bound.remaining.as_duration());
             }
             shortest_ttl = Some(shortest_ttl.map_or(ttl, |shortest| shortest.min(ttl)));
         }
         Self {
-            ttls: shortest_ttl.map_or(Duration::ZERO, |ttl| duration(ttl).min(MAX_LIFETIME)),
+            ttls: shortest_ttl.map_or(Duration::ZERO, |ttl| ttl.as_duration().min(MAX_LIFETIME)),
             signatures,
         }
     }
@@ -46,11 +46,6 @@ impl SignedLifetime {
     pub fn shortest(self) -> Duration {
         self.ttls.min(self.signatures)
     }
-}
-
-/// `ttl` as a [`Duration`].
-pub fn duration(ttl: Ttl) -> Duration {
-    Duration::from_secs(u64::from(ttl.seconds()))
 }
 
 #[cfg(test)]

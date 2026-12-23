@@ -28,8 +28,9 @@ impl Deadline {
     /// # Errors
     /// Returns [`CacheError::TtlOverflow`] if the addition overflows the system `Instant`.
     pub fn from_ttl(now: Instant, ttl: Ttl) -> Result<Self, CacheError> {
-        let duration = Duration::from_secs(u64::from(ttl.seconds()));
-        let at = now.checked_add(duration).ok_or(CacheError::TtlOverflow)?;
+        let at = now
+            .checked_add(ttl.as_duration())
+            .ok_or(CacheError::TtlOverflow)?;
         Ok(Self { at })
     }
 
