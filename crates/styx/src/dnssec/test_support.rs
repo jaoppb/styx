@@ -119,7 +119,20 @@ pub fn pool_with_timeout(
     clock: &Arc<TestClock>,
     timeout: Duration,
 ) -> Arc<ForwarderPool> {
-    let forwarder = Do53Forwarder::new(
+    pool_of(forwarder_with_timeout(upstream, clock, timeout), clock)
+}
+
+/// The forwarder of [`pool_to`]'s pool.
+pub fn forwarder_to(upstream: &FakeNameServer, clock: &Arc<TestClock>) -> Do53Forwarder<TestClock> {
+    forwarder_with_timeout(upstream, clock, FORWARDER_TIMEOUT)
+}
+
+fn forwarder_with_timeout(
+    upstream: &FakeNameServer,
+    clock: &Arc<TestClock>,
+    timeout: Duration,
+) -> Do53Forwarder<TestClock> {
+    Do53Forwarder::new(
         UpstreamId::new("validating-forwarder"),
         upstream.udp_addr(),
         EdnsBufferSize::default(),
@@ -127,8 +140,7 @@ pub fn pool_with_timeout(
         timeout,
         Arc::clone(clock),
     )
-    .with_checking_disabled();
-    pool_of(forwarder, clock)
+    .with_checking_disabled()
 }
 
 /// A pool whose one member is `upstream`.

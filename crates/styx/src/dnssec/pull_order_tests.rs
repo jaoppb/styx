@@ -1,0 +1,110 @@
+//! When a fetch gets its replies, and when it gets to run at all.
+
+use std::time::Instant;
+
+use styx_core::{Upstream, UpstreamError, UpstreamId, UpstreamKind, UpstreamResponse};
+use styx_dnssec::SignedRrset;
+use styx_proto::Question;
+use tokio::sync::Notify;
+
+use super::*;
+use crate::dnssec::test_support::{forwarder_to, pool_of};
+use crate::dnssec::zone_flights::ZoneFlights;
+
+/// Holds every DS query back until a DNSKEY reply has come in.
+#[derive(Clone)]
+struct DnskeyFirst<U> {
+    inner: U,
+    dnskey_answered: Arc<Notify>,
+}
+
+impl<U: Upstream> Upstream for DnskeyFirst<U> {
+    fn id(&self) -> UpstreamId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> UpstreamKind {
+        self.inner.kind()
+    }
+
+    async fn resolve(
+        &self,
+        query: &Question,
+        deadline: Instant,
+    ) -> Result<UpstreamResponse, UpstreamError> {
+        if query.qtype == RecordType::DS {
+            self.dnskey_answered.notified().await;
+        }
+        let response = self.inner.resolve(query, deadline).await;
+        if query.qtype == RecordType::DNSKEY {
+            self.dnskey_answered.notify_one();
+        }
+        response
+    }
+}
+
+/// Both queries go out at once, so either reply may be first. Keys that come before the DS are
+/// kept until it says whether they are needed.
+#[tokio::test]
+async fn a_dnskey_answered_before_the_ds_still_makes_a_secure_delegation() {
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
+    let upstream = DnskeyFirst {
+        inner: forwarder_to(&fixture.upstream, &fixture.clock),
+        dnskey_answered: Arc::new(Notify::new()),
+    };
+    let source = PoolChainSource::new(
+        pool_of(upstream, &fixture.clock),
+        Arc::clone(&fixture.pushed),
+        Arc::clone(&fixture.clock),
+        Duration::from_secs(1),
+        &TrustAnchors::new(root.anchor()),
+        Nsec3IterationsCap::DEFAULT,
+    );
+
+    let material = source.material_for(&com.zone).await.unwrap();
+
+    let expected = Delegation::Signed {
+        ds: SignedRrset::new(vec![com.ds_record()], vec![root.sign(&[com.ds_record()])]),
+        dnskey: com.dnskey_rrset(),
+    };
+    assert_eq!(material.delegation, expected);
+    let com_query = |rtype| ("com.".to_string(), rtype);
+    assert_eq!(
+        fixture.asked(),
+        [com_query(RecordType::DNSKEY), com_query(RecordType::DS)]
+    );
+}
+
+/// A refused fetch says nothing about its zone. Remembered as a failure, a burst of cold zones
+/// would leave the ones it crowded out without a verdict after it had passed.
+#[tokio::test]
+async fn a_fetch_refused_for_want_of_a_slot_is_not_remembered_as_a_failure() {
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let mut fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
+    fixture.source.flights = ZoneFlights::with_capacity(Arc::clone(&fixture.clock), 1);
+    let source = &fixture.source;
+    let held = name("held.");
+    let release = Arc::new(Notify::new());
+    let released = Arc::clone(&release);
+    let unavailable = |zone: &Name| Err(ChainSourceError::Unavailable(zone.clone()));
+    let held_outcome = unavailable(&held);
+
+    let (_, refused) = tokio::join!(
+        source.flights.join_or_lead(&held, || async move {
+            released.notified().await;
+            held_outcome
+        }),
+        async {
+            let refused = source.material_for(&com.zone).await;
+            release.notify_one();
+            refused
+        },
+    );
+    assert_eq!(refused, unavailable(&com.zone));
+    assert_eq!(fixture.asked(), []);
+
+    assert!(source.material_for(&com.zone).await.is_ok());
+}

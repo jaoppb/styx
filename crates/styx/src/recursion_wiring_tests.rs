@@ -112,6 +112,41 @@ addr = "9.9.9.9:53"
     assert!(wiring.hints.is_empty());
 }
 
+/// With nobody to disagree with about the root, a lone recursor's referrals are used.
+#[tokio::test]
+async fn a_single_recursor_pushes_its_referrals_to_the_validators_store() {
+    let text = format!(
+        r#"
+[upstream]
+strategy = "ordered_failover"
+
+[[upstream.members]]
+name = "recursor-a"
+kind = "recursor"
+addr = "0.0.0.0:0"
+
+[recursion]
+root_hints = "{ROOT_HINTS}"
+"#
+    );
+    let server = ServerConfig::from_toml_str(&text).expect("the pool parses");
+    let pool = server.upstream.expect("the file has a pool");
+    let section = RecursionSection::from_toml_str(&text).expect("[recursion] parses");
+    let clock = Arc::new(SystemClock::new());
+
+    let wiring = RecursionWiring::load(section, &pool, server.query_timeout, &clock)
+        .await
+        .expect("the recursor loads");
+
+    let ReferralSink::Kept(store) = &*wiring.referral_sink else {
+        panic!("one recursor has one root");
+    };
+    assert!(Arc::ptr_eq(store, &wiring.chain_material()));
+    assert!(wiring
+        .recursor(UpstreamId::new("recursor-a"), &clock)
+        .is_ok());
+}
+
 #[tokio::test]
 async fn recursors_naming_the_same_root_hints_share_one_loaded_copy() {
     let wiring = load("").await.expect("both recursors load");

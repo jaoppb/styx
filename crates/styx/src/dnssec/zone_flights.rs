@@ -33,7 +33,8 @@ impl<C: Clock> ZoneFlights<C> {
         Self::with_capacity(clock, MAX_FLIGHTS)
     }
 
-    fn with_capacity(clock: Arc<C>, capacity: usize) -> Self {
+    /// [`new`](Self::new), with at most `capacity` fetches at once.
+    pub(super) fn with_capacity(clock: Arc<C>, capacity: usize) -> Self {
         Self {
             flights: SingleFlight::with_capacity(capacity),
             capacity,

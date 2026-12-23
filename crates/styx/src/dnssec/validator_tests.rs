@@ -131,6 +131,23 @@ async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
     assert_eq!(fixture.pushed.ds_for(&fixture.com.zone), None);
 }
 
+/// The pool's DS is a second opinion on the pushed one, not a pardon for the answer.
+#[tokio::test]
+async fn an_answer_bogus_under_the_pools_ds_too_stays_bogus_and_drops_the_pushed_one() {
+    let fixture = Fixture::boot(FailureMode::HardFail).await;
+    fixture.push_ds(&zone_key("com."));
+
+    let validation = fixture.judge(&zone_key("com."), QUERY_TIMEOUT).await;
+
+    assert_eq!(validation.status, SecurityStatus::Bogus);
+    assert_eq!(fixture.pushed.ds_for(&fixture.com.zone), None);
+    let received = fixture.upstream.received();
+    let asked_the_pool = received.iter().any(|query| {
+        query.question.qtype == RecordType::DS && query.question.qname == fixture.com.zone
+    });
+    assert!(asked_the_pool, "{received:?}");
+}
+
 /// A genuinely bogus answer costs its chain once, then nothing while that is remembered:
 /// a minute, not the 300 s of its records, so a zone that mends its keys recovers soon.
 #[tokio::test]

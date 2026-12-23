@@ -382,5 +382,7 @@ async fn a_stray_denial_rrsig_listed_first_does_not_hide_an_unsigned_delegation(
     assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
 }
 
+#[path = "pull_order_tests.rs"]
+mod order;
 #[path = "pull_pushed_tests.rs"]
 mod pushed_ds;
