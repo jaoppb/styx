@@ -1720,7 +1720,10 @@ immediately: it is never cached and never validated.
    - Acquire the **rebuild mutex** — held only by builders, **never by readers**, so two
      overlapping reloads **serialise** rather than racing to publish. This is not a
      hot-path lock and readers never touch it.
-   - `IngestService::ingest_all()`.
+   - `IngestService::ingest_all()`. *(Amendment, ADR 0033: on `Boot`, first build and
+     publish the hand-written rules alone, so they do not wait for the network. This step
+     and the ones below then run as on any other trigger, and publish again with the lists
+     included.)*
    - Gather rules: accepted ingests, plus last-known-good copies for rejected lists, plus
      hand-written rules from `RuleStore` (which **do not** pass through the staging path —
      they come from the database, not the network, so the sanity checks are meaningless
@@ -1782,7 +1785,10 @@ immediately: it is never cached and never validated.
 4. **Wiring at boot**: construct the ports (`HttpAdlistFetcher`, the storage-backed
    `RuleStore` and `IngestJournal`, the `Clock`), construct `FilteringPolicy`, run
    `reload(Boot)`, and install the adapter into the server loop in place of the no-op
-   `FilterPolicy` that **Phase 2 — Server loop and test harness** installed.
+   `FilterPolicy` that **Phase 2 — Server loop and test harness** installed. *(Amendment,
+   ADR 0033: installing the adapter and starting to serve do not wait for `reload(Boot)` to
+   return. They follow its first publish, the hand-written rules, while the ingest goes on
+   in the background.)*
 5. **Boot failure posture**: if the boot reload fails, start with an **empty matcher**,
    log at `error`, and set the visible empty-matcher state. **Refusing to start would take
    DNS down for the whole house because a blocklist URL was unreachable**, which is a far
