@@ -35,7 +35,7 @@ fn follow_alias(
     alias.answers.push(cname(link));
     alias.answers.extend(signatures);
     alias.authorities.extend(proof);
-    let target = name(&format!("a{}.example.com.", link + 1));
+    let target = alias_target(link);
     assert_eq!(
         harness.observe(Observation::Reply(alias)),
         DescentAction::FollowCname(target)
@@ -44,8 +44,12 @@ fn follow_alias(
 }
 
 fn cname(link: usize) -> ResourceRecord {
-    let target = name(&format!("a{}.example.com.", link + 1));
-    record(&format!("a{link}.example.com."), RData::Cname(target))
+    let owner = format!("a{link}.example.com.");
+    record(&owner, RData::Cname(alias_target(link)))
+}
+
+fn alias_target(link: usize) -> Name {
+    name(&format!("a{}.example.com.", link.saturating_add(1)))
 }
 
 /// About what fits in one TCP reply. The answer keeps only the proof of the honest reply that
@@ -154,10 +158,10 @@ fn large_rrsig(owner: &str, covered: RecordType, octets: usize) -> ResourceRecor
 }
 
 /// Resolves a chain of eight aliases, each with what `sent_by` gives for its signatures and
-/// its proof, to a TXT RRset of `octets`.
+/// its proof, to a TXT record of `strings_count` strings, 256 octets each.
 fn resolve_eight_aliases(
     sent_by: impl Fn(usize) -> (Vec<ResourceRecord>, Vec<ResourceRecord>),
-    octets: usize,
+    strings_count: usize,
 ) -> DescentAction {
     let start = cut("example.com.", &[3]);
     let mut harness = Harness::new("a0.example.com.", RecordType::TXT, start);
@@ -167,12 +171,12 @@ fn resolve_eight_aliases(
     }
     let sent = harness.send(addr(3));
     let mut last = reply(&sent, ResponseCode::NOERROR, true);
-    last.answers.push(text(octets));
+    last.answers.push(text(strings_count));
     harness.observe(Observation::Reply(last))
 }
 
-fn text(octets: usize) -> ResourceRecord {
-    let strings = vec![CharacterString::new(vec![b'x'; 255]); octets / 256];
+fn text(strings_count: usize) -> ResourceRecord {
+    let strings = vec![CharacterString::new(vec![b'x'; 255]); strings_count];
     record("a8.example.com.", RData::Txt(TxtRdata::new(strings)))
 }
 
@@ -191,26 +195,26 @@ fn many_small_signatures_beside_every_alias_are_not_held() {
         (vec![signature; 20], Vec::new())
     };
 
-    let DescentAction::Answer(response) = resolve_eight_aliases(flood, 256) else {
+    let DescentAction::Answer(response) = resolve_eight_aliases(flood, 1) else {
         panic!("expected an answer");
     };
 
     let mut expected: Vec<ResourceRecord> = (0..8).map(cname).collect();
-    expected.push(text(256));
+    expected.push(text(1));
     assert_eq!(response.answers, expected);
 }
 
 /// Few signatures can still fill a reply each. Two links' fit what a descent may hold, and the
-/// answer still encodes with the largest final reply there is room left for.
+/// answer still encodes with 32 KiB of data in the final reply.
 #[test]
 fn oversized_signatures_on_every_alias_leave_an_answer_that_encodes() {
     let signatures = |link: usize| {
         let owner = format!("a{link}.example.com.");
         vec![large_rrsig(&owner, RecordType::CNAME, 7_000); 2]
     };
-    let final_octets = 32 * 1024;
+    let strings_count = 128;
 
-    let action = resolve_eight_aliases(|link| (signatures(link), Vec::new()), final_octets);
+    let action = resolve_eight_aliases(|link| (signatures(link), Vec::new()), strings_count);
     let DescentAction::Answer(response) = action else {
         panic!("expected an answer");
     };
@@ -222,7 +226,7 @@ fn oversized_signatures_on_every_alias_leave_an_answer_that_encodes() {
             expected.extend(signatures(link));
         }
     }
-    expected.push(text(final_octets));
+    expected.push(text(strings_count));
     assert_eq!(response.answers, expected);
     assert_encodes(&response);
 }
@@ -237,9 +241,9 @@ fn oversized_proofs_on_every_alias_leave_an_answer_that_encodes() {
             large_rrsig(&owner, RecordType::NSEC, 12_000),
         ]
     };
-    let final_octets = 32 * 1024;
+    let strings_count = 128;
 
-    let action = resolve_eight_aliases(|link| (Vec::new(), proof(link)), final_octets);
+    let action = resolve_eight_aliases(|link| (Vec::new(), proof(link)), strings_count);
     let DescentAction::Answer(response) = action else {
         panic!("expected an answer");
     };
@@ -257,7 +261,7 @@ fn a_final_reply_with_no_room_beside_the_aliases_fails_the_descent() {
         vec![large_rrsig(&owner, RecordType::CNAME, 7_000); 2]
     };
 
-    let action = resolve_eight_aliases(|link| (signatures(link), Vec::new()), 60 * 1024);
+    let action = resolve_eight_aliases(|link| (signatures(link), Vec::new()), 240);
 
     assert_eq!(action, DescentAction::Fail(RecursionError::Truncated));
 }
