@@ -1,6 +1,7 @@
 //! The composition root's own wiring of `[[upstream.conditional]]`: the routes reach the
-//! cache stage, and every conditional pool is probed. The resolution crate's tests build
-//! their own stage, so only these notice if `main.rs` stops wiring either.
+//! cache stage, conditional domains are deferred by the locally served stage, and every
+//! conditional pool is probed. The resolution crate's tests build their own stages, so only
+//! these notice if `main.rs` or `pools.rs` stops wiring any of them.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
