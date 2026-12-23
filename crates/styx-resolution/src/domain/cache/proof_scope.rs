@@ -7,7 +7,8 @@
 //! Standing rests on the signer an RRSIG only claims: nothing verifies it here, and any zone
 //! above the name asked for has standing, so a made-up signature by `com.` passes for a proof
 //! of a `com.` name. That costs the forgery warning and nothing else, since no record labelled
-//! a proof is stored or served from the cache. The cache logs each one at `debug`.
+//! a proof is stored or served from the cache. The cache logs how many an answer
+//! carried at `debug`.
 
 use std::collections::{HashMap, HashSet};
 

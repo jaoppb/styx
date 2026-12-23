@@ -21,6 +21,7 @@ pub mod tls_config;
 pub mod trial_guard;
 pub mod validation;
 mod verdict;
+mod verdict_events;
 
 pub use cache_config::CacheConfig;
 pub use cache_stage::CacheStage;

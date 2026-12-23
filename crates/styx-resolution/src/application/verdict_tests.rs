@@ -103,7 +103,7 @@ fn a_refused_answer_never_carries_ad_or_enters_the_cache() {
         let mut message = signed(300, 3600);
 
         let caching = apply_verdict(&mut message, validation, terms(true)).unwrap();
-        assert_eq!(caching, Caching::Forbidden);
+        assert_eq!(caching, Caching::Forbidden(NotCached::RefusedVerdict));
         assert!(!message.header.authentic_data, "{status:?}");
 
         let refused = apply_verdict(&mut signed(300, 3600), validation, terms(false));
@@ -122,17 +122,19 @@ fn a_secure_verdict_on_an_unsigned_answer_is_not_believed() {
     let caching = apply_verdict(&mut message, SECURE, terms(false)).unwrap();
 
     assert!(!message.header.authentic_data);
-    assert_eq!(caching, Caching::Forbidden);
+    let reason = NotCached::SecureWithoutSignature;
+    assert_eq!(caching, Caching::Forbidden(reason));
 }
 
 /// Of a Secure answer's two bounds, only the expiration keeps it out of the cache: the floor
 /// may stretch an entry past the TTL its zone signed, but not past the signature.
 #[test]
 fn only_a_signature_that_expires_under_the_floor_forbids_caching() {
+    let forbidden = Caching::Forbidden(NotCached::SignatureUnderTtlFloor);
     for (original_ttl, signed_for, caching) in [
         (FLOOR - 1, 3600, Caching::Allowed),
         (300, FLOOR, Caching::Allowed),
-        (300, FLOOR - 1, Caching::Forbidden),
+        (300, FLOOR - 1, forbidden),
     ] {
         let mut message = signed(original_ttl, signed_for);
 
@@ -145,7 +147,8 @@ fn only_a_signature_that_expires_under_the_floor_forbids_caching() {
 
 #[test]
 fn a_validators_limit_under_the_floor_forbids_caching() {
-    for (limit, caching) in [(FLOOR, Caching::Allowed), (FLOOR - 1, Caching::Forbidden)] {
+    let forbidden = Caching::Forbidden(NotCached::LimitUnderTtlFloor);
+    for (limit, caching) in [(FLOOR, Caching::Allowed), (FLOOR - 1, forbidden)] {
         let mut message = signed(300, 3600);
         let ttl_limit = Some(Ttl::from_secs(limit));
         let validation = Validation {

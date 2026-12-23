@@ -15,9 +15,22 @@ use crate::domain::signature_lifetime::{cap_ttls, signature_bound};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Caching {
     Allowed,
-    /// A refused verdict served to a CD=1 client, an answer the cache's TTL floor would keep
-    /// past the validator's limit or past its signatures, or a Secure one without either.
-    Forbidden,
+    Forbidden(NotCached),
+}
+
+/// Why an answer that is served may not be cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotCached {
+    /// The cache has no key for the question.
+    UncacheableQuestion,
+    /// The verdict refuses the answer, and the client set CD.
+    RefusedVerdict,
+    /// The verdict is Secure and the answer has no RRSIG, so it is not believed.
+    SecureWithoutSignature,
+    /// The cache's TTL floor would keep the answer past the validator's limit.
+    LimitUnderTtlFloor,
+    /// The cache's TTL floor would keep the answer past its signatures.
+    SignatureUnderTtlFloor,
 }
 
 /// What the request and the cache bring to the judgement of an answer.
@@ -44,29 +57,30 @@ pub(crate) fn apply_verdict(
 ) -> Result<Caching, PipelineError> {
     message.header.authentic_data = false;
     let limit = match validation.disposition {
-        Disposition::Refuse if terms.checking_disabled => return Ok(Caching::Forbidden),
+        Disposition::Refuse if terms.checking_disabled => {
+            return Ok(Caching::Forbidden(NotCached::RefusedVerdict));
+        }
         Disposition::Refuse => return Err(PipelineError::ValidationFailed(validation.status)),
         Disposition::Admit { ttl_limit } => ttl_limit,
     };
-    let mut keeps = true;
+    let mut caching = Caching::Allowed;
     if let Some(limit) = limit {
         cap_ttls(message, limit);
-        keeps = terms.ttl.keeps_within(limit);
+        if !terms.ttl.keeps_within(limit) {
+            caching = Caching::Forbidden(NotCached::LimitUnderTtlFloor);
+        }
     }
     if validation.status == SecurityStatus::Secure {
         let Some(bound) = signature_bound(message, terms.now) else {
-            tracing::debug!("a Secure verdict on an answer without an RRSIG was not believed");
-            return Ok(Caching::Forbidden);
+            return Ok(Caching::Forbidden(NotCached::SecureWithoutSignature));
         };
         message.header.authentic_data = true;
         cap_ttls(message, bound.ttl_limit());
-        keeps &= terms.ttl.keeps_within(bound.remaining);
+        if !terms.ttl.keeps_within(bound.remaining) {
+            caching = Caching::Forbidden(NotCached::SignatureUnderTtlFloor);
+        }
     }
-    Ok(if keeps {
-        Caching::Allowed
-    } else {
-        Caching::Forbidden
-    })
+    Ok(caching)
 }
 
 #[cfg(test)]

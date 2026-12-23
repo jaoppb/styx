@@ -9,7 +9,8 @@ use crate::application::cache_config::CacheConfig;
 use crate::application::pool::UpstreamPool;
 use crate::application::terminal::TerminalHandler;
 use crate::application::validation::NoValidation;
-use crate::application::verdict::{apply_verdict, Caching, Terms};
+use crate::application::verdict::{apply_verdict, Caching, NotCached, Terms};
+use crate::application::verdict_events::{JudgedAnswer, RunningValidation};
 use crate::domain::answer::{ResolutionOutcome, ResolutionResponse, ResolvedSource};
 use crate::domain::cache::admission::Admission;
 use crate::domain::cache::admission_request::AdmissionRequest;
@@ -182,7 +183,7 @@ where
     ) -> Result<ResolutionResponse, PipelineError> {
         let validated = self.resolve_validated(ctx, question, deadline).await?;
         let uncacheable = Validated {
-            cacheable: false,
+            caching: Caching::Forbidden(NotCached::UncacheableQuestion),
             ..validated
         };
         Ok(uncacheable.into_response())
@@ -195,7 +196,7 @@ where
         deadline: std::time::Instant,
     ) -> Result<ResolutionResponse, PipelineError> {
         let validated = self.resolve_validated(ctx, question, deadline).await?;
-        if validated.cacheable {
+        if validated.caching == Caching::Allowed {
             let now = self.clock.now_monotonic();
             let request =
                 AdmissionRequest::new(question, &validated.message, validated.source.into(), now)
@@ -227,21 +228,38 @@ where
             UpstreamKind::Recursor => ResolvedSource::Recursion,
         };
         let mut message = upstream_resp.message;
+        let answer = JudgedAnswer {
+            question,
+            answered_by: &upstream_resp.answered_by,
+        };
         let validation = match route {
             Some(_) => Validation::UNVALIDATED,
-            None => self.validator.validate(&message, deadline).await,
+            None => self.validate(answer, &message, deadline).await,
         };
         let terms = Terms {
             checking_disabled: ctx.query.header.checking_disabled,
             now: self.clock.now_utc(),
             ttl: *self.admission.ttl(),
         };
-        let caching = apply_verdict(&mut message, validation, terms)?;
+        let applied = apply_verdict(&mut message, validation, terms);
+        answer.log_applied(validation.status, &applied);
         Ok(Validated {
             message,
             source,
-            cacheable: caching == Caching::Allowed,
+            caching: applied?,
         })
+    }
+
+    async fn validate(
+        &self,
+        answer: JudgedAnswer<'_>,
+        message: &styx_proto::Message,
+        deadline: std::time::Instant,
+    ) -> Validation {
+        let running = RunningValidation::of(answer);
+        let validation = self.validator.validate(message, deadline).await;
+        running.end();
+        validation
     }
 }
 
@@ -249,9 +267,7 @@ where
 struct Validated {
     message: styx_proto::Message,
     source: ResolvedSource,
-    /// Whether the answer may enter the cache: not the answer to an uncacheable question, nor
-    /// one whose verdict is [`Caching::Forbidden`].
-    cacheable: bool,
+    caching: Caching,
 }
 
 impl Validated {
@@ -259,7 +275,7 @@ impl Validated {
         let outcome = ResolutionOutcome::Resolved {
             source: self.source,
             rcode: self.message.header.rcode,
-            cacheable: self.cacheable,
+            cacheable: self.caching == Caching::Allowed,
             authentic_data: self.message.header.authentic_data,
         };
         ResolutionResponse::new(self.message, outcome)
