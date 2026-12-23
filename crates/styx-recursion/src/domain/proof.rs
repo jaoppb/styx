@@ -55,29 +55,23 @@ pub(crate) fn extend_rrsets(kept: &mut Vec<ResourceRecord>, records: Vec<Resourc
     let replaces = |record: &ResourceRecord| {
         offered.has_signed(record) && held.contains(record) && !held.has_signed(record)
     };
-    let mut stale = kept.iter().map(replaces).collect::<Vec<_>>().into_iter();
-    let taken: Vec<bool> = records
-        .iter()
-        .map(|record| !held.contains(record) || replaces(record))
-        .collect();
-    kept.retain(|_| !stale.next().unwrap_or(false));
+    kept.retain(|record| !replaces(record));
     kept.extend(
         records
             .into_iter()
-            .zip(taken)
-            .filter_map(|(record, is_taken)| is_taken.then_some(record)),
+            .filter(|record| !held.contains(record) || replaces(record)),
     );
 }
 
 /// The RRsets of a list of records. An RRset and the signatures over it count as one set, so
 /// that neither is kept from one reply and the other appended from the next.
-struct RrsetIndex<'a> {
-    sets: HashMap<RrsetKey<'a>, RrsetParts>,
+struct RrsetIndex {
+    sets: HashMap<RrsetKey, RrsetParts>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct RrsetKey<'a> {
-    owner: &'a Name,
+struct RrsetKey {
+    owner: Name,
     covered: RecordType,
 }
 
@@ -87,9 +81,9 @@ struct RrsetParts {
     has_signature: bool,
 }
 
-impl<'a> RrsetIndex<'a> {
-    fn of(records: &'a [ResourceRecord]) -> Self {
-        let mut sets: HashMap<RrsetKey<'a>, RrsetParts> = HashMap::new();
+impl RrsetIndex {
+    fn of(records: &[ResourceRecord]) -> Self {
+        let mut sets: HashMap<RrsetKey, RrsetParts> = HashMap::new();
         for record in records {
             let parts = sets.entry(RrsetKey::of(record)).or_default();
             if matches!(record.rdata, RData::Rrsig(_)) {
@@ -114,10 +108,10 @@ impl<'a> RrsetIndex<'a> {
     }
 }
 
-impl<'a> RrsetKey<'a> {
-    fn of(record: &'a ResourceRecord) -> Self {
+impl RrsetKey {
+    fn of(record: &ResourceRecord) -> Self {
         Self {
-            owner: &record.owner,
+            owner: record.owner.clone(),
             covered: covered_type(record),
         }
     }
