@@ -9,8 +9,12 @@ use super::DomainRule;
 
 /// The policies of every ruled domain, keyed by its labels from right to left.
 ///
-/// The nodes are kept in one vector per depth, not in one vector per parent: with a million
-/// domains, most of them childless, an allocation per node costs more than the node.
+/// The nodes are kept in one vector per depth, not in one vector per parent, which would cost
+/// every node the header of a vector, even without children, and every parent an allocation.
+///
+/// Every label of a rule can become a node, whatever its length. A hostile list of one-octet
+/// labels, few of them shared, compiles to about 20 times the size of its text. Nothing here
+/// limits that.
 #[derive(Debug)]
 pub(super) struct LabelTrie {
     /// The nodes with N labels are at index N, so the root is alone at index 0. Siblings are
@@ -75,7 +79,8 @@ impl LabelTrie {
     }
 
     /// Adds a rule that sorts at or after `previous`, the domain added last. The nodes of
-    /// `previous` are then the last of their levels, and only they can be shared.
+    /// `previous` are then the last of their levels, and only they can be shared. The node that
+    /// takes the policy always exists: it was just added, or both domains are the same.
     fn insert_after(&mut self, previous: &Name, rule: &DomainRule<'_>) {
         let domain = rule.domain();
         let shared = previous
