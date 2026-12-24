@@ -1708,6 +1708,14 @@ follows.)*
   staged as text, it would be rejected as a list without domains.
 - *Redirects.* At most five, never from `https` to `http`. The time limit covers all of
   them.
+- *A redirect from the internet does not lead into the local network.* An `http` list is
+  not authenticated, so anyone on the way could answer it with a redirect to a router, and
+  styx would send that request from inside. From the first public address on, a hop
+  contacts only public ones, by the special-purpose registries of the IANA. What is
+  checked is the address about to be contacted and not the URL, since a public name may
+  resolve to a private address. The configured URL may be local, and a local server may
+  redirect to another. Two cases are not covered, because styx does not know the network's
+  own prefix: a device with a public IPv6 address, and the router by its public IPv4 one.
 - *Addresses.* The next one is tried when the previous one fails or stays silent for
   250 ms, the delay that RFC 8305 recommends, and the first to accept wins. A share of the
   time limit for each address was refused: every redirect resolves and connects again, so

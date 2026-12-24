@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 mod dead_addresses;
 mod http_fetcher_tls;
+#[cfg(target_os = "linux")]
+mod local_network;
 mod redirects;
 mod server;
 

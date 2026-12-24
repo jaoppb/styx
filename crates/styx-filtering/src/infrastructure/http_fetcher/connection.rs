@@ -24,6 +24,24 @@ const NEXT_ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// that work may all come last.
 pub(super) const MAX_ADDRESSES: usize = 16;
 
+/// Where a hop may lead.
+///
+/// A list served without TLS can be answered by anyone on the way, and a redirect into the
+/// local network would make styx send a request there on their behalf. The configured URL may
+/// lead anywhere, and so may a server of the local network, since a list may be kept there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// Any address.
+    Anywhere,
+    /// Public addresses only, from the first public one on.
+    Internet,
+}
+
+pub(super) struct Connection {
+    pub(super) stream: TcpStream,
+    pub(super) address: IpAddr,
+}
+
 struct FailedAttempt {
     order: usize,
     error: String,
@@ -31,13 +49,28 @@ struct FailedAttempt {
 
 impl<R: HostResolver> HttpAdlistFetcher<R> {
     /// Connects to the first address of the host that accepts, and drops the other attempts.
-    /// If none does, the error names each address in the order tried: the useful cause may be
+    /// If none does, the error names each address in the order given: the useful cause may be
     /// any of them.
-    pub(super) async fn connect(&self, url: &AdlistUrl) -> Result<TcpStream, FetchError> {
+    ///
+    /// An address out of `reach` fails without being contacted. The addresses are checked and
+    /// not the URL, because a public name may resolve to a private address.
+    pub(super) async fn connect(
+        &self,
+        url: &AdlistUrl,
+        reach: Reach,
+    ) -> Result<Connection, FetchError> {
         let addresses = self.addresses(url).await?;
-        let mut waiting = addresses.into_iter().take(MAX_ADDRESSES).enumerate();
+        let (within_reach, refused): (Vec<_>, Vec<_>) = addresses
+            .into_iter()
+            .take(MAX_ADDRESSES)
+            .enumerate()
+            .partition(|(_, address)| reach == Reach::Anywhere || (self.is_public)(*address));
+        let mut errors: BTreeMap<usize, String> = refused
+            .into_iter()
+            .map(|(order, address)| (order, refusal(address)))
+            .collect();
+        let mut waiting = within_reach.into_iter();
         let mut attempts = JoinSet::new();
-        let mut errors = BTreeMap::new();
         loop {
             if let Some((order, address)) = waiting.next() {
                 attempts.spawn(attempt(order, address, url.port()));
@@ -46,7 +79,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
                 continue;
             };
             match finished {
-                Some(Ok(Ok(stream))) => return Ok(stream),
+                Some(Ok(Ok(connection))) => return Ok(connection),
                 Some(Ok(Err(attempt))) => errors.insert(attempt.order, attempt.error),
                 Some(Err(error)) => return Err(failed(url, error)),
                 None if errors.is_empty() => return Err(failed(url, "the host has no address")),
@@ -90,11 +123,16 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
     }
 }
 
-async fn attempt(order: usize, address: IpAddr, port: u16) -> Result<TcpStream, FailedAttempt> {
-    TcpStream::connect((address, port))
-        .await
-        .map_err(|error| FailedAttempt {
+fn refusal(address: IpAddr) -> String {
+    format!("{address}: a redirect may not lead to the local network")
+}
+
+async fn attempt(order: usize, address: IpAddr, port: u16) -> Result<Connection, FailedAttempt> {
+    match TcpStream::connect((address, port)).await {
+        Ok(stream) => Ok(Connection { stream, address }),
+        Err(error) => Err(FailedAttempt {
             order,
             error: format!("{address}: {error}"),
-        })
+        }),
+    }
 }

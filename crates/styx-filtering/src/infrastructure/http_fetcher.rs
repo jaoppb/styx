@@ -2,19 +2,23 @@
 //!
 //! Each request opens its own connection, to an address that comes from the
 //! [`HostResolver`] port or from the URL itself. One time limit covers the whole fetch,
-//! redirects included, and the body is bounded in bytes while it arrives.
+//! redirects included, and the body is bounded in bytes while it arrives. A redirect from the
+//! internet does not lead into the local network.
 
 mod connection;
 mod exchange;
 mod location;
+mod public_address;
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::crypto::ring::default_provider;
 use rustls::{ClientConfig, RootCertStore};
 use thiserror::Error;
+use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tracing::field::{display, Empty};
@@ -22,6 +26,7 @@ use tracing::Instrument;
 
 use crate::domain::adlist::{AdlistUrl, FetchError, StagingBuffer};
 use crate::domain::ports::HostResolver;
+use connection::Reach;
 use exchange::Reply;
 
 const MAX_REDIRECTS: usize = 5;
@@ -47,6 +52,8 @@ pub struct HttpAdlistFetcher<R> {
     resolver: R,
     tls: TlsConnector,
     time_limit: Duration,
+    /// A field because every server a test can start is on the local network.
+    is_public: fn(IpAddr) -> bool,
 }
 
 impl<R: HostResolver> HttpAdlistFetcher<R> {
@@ -81,6 +88,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
             resolver,
             tls: TlsConnector::from(Arc::new(config)),
             time_limit,
+            is_public: public_address::is_public,
         })
     }
 
@@ -112,8 +120,14 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         byte_limit: usize,
     ) -> Result<StagingBuffer, FetchError> {
         let mut current = url.clone();
+        let mut reach = Reach::Anywhere;
         for _ in 0..=MAX_REDIRECTS {
-            let next = match self.request(&current, byte_limit).await? {
+            let connection = self.connect(&current, reach).await?;
+            if (self.is_public)(connection.address) {
+                reach = Reach::Internet;
+            }
+            let reply = self.request(connection.stream, &current, byte_limit);
+            let next = match reply.await? {
                 Reply::Staged(staging) => return Ok(staging),
                 Reply::Redirect(next) => next,
             };
@@ -131,8 +145,12 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         ))
     }
 
-    async fn request(&self, url: &AdlistUrl, byte_limit: usize) -> Result<Reply, FetchError> {
-        let stream = self.connect(url).await?;
+    async fn request(
+        &self,
+        stream: TcpStream,
+        url: &AdlistUrl,
+        byte_limit: usize,
+    ) -> Result<Reply, FetchError> {
         if !url.is_https() {
             return exchange::request(stream, url, byte_limit).await;
         }
