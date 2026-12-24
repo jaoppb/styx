@@ -80,6 +80,8 @@ fn failed(path: &Path, error: &io::Error) -> FetchError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
     use crate::domain::adlist::AdlistId;
 
@@ -142,16 +144,22 @@ mod tests {
         assert!(error.to_string().ends_with("not a regular file"), "{error}");
     }
 
-    /// The file is sparse, and reading its gigabyte takes far longer than the limit.
-    #[tokio::test]
-    async fn a_file_that_takes_too_long_is_given_up() {
-        let path = std::env::temp_dir().join(format!("styx-adlist-slow-{}", std::process::id()));
-        let file = File::create(&path).await.unwrap();
-        file.set_len(1 << 30).await.unwrap();
-        let fetched = FileAdlistFetcher::new(Duration::from_millis(1))
-            .fetch(&definition(&path), usize::MAX)
-            .await;
-        fs::remove_file(&path).await.unwrap();
+    /// File operations run on the runtime's blocking threads. The only one is taken, so the
+    /// read stalls for as long as the test wants, like one on a dead network mount.
+    #[test]
+    fn a_file_that_takes_too_long_is_given_up() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (release, held) = mpsc::channel::<()>();
+        runtime.spawn_blocking(move || held.recv());
+
+        let definition = definition(&std::env::temp_dir());
+        let fetcher = FileAdlistFetcher::new(Duration::from_millis(1));
+        let fetched = runtime.block_on(fetcher.fetch(&definition, 4));
+        drop(release);
         assert_eq!(fetched.unwrap_err(), FetchError::TimedOut);
     }
 }

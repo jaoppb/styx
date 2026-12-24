@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_lines_do_not_reject_a_list_and_do_not_count_towards_the_minimum() {
+    fn lines_the_parser_skips_do_not_reject_a_list_and_do_not_count_towards_the_minimum() {
         let mut body = list_of(50);
         body.push_str("not a domain\n");
         let parsed = SanityChecks::default()
@@ -242,6 +242,24 @@ mod tests {
             evaluate(499, Some(1000)),
             Err(RejectReason::CountCollapsed {
                 found: 499,
+                previous: 1000
+            })
+        );
+    }
+
+    /// Held in an `f32`, 0.6 would be slightly more than 0.6 and reject the list of 600.
+    #[test]
+    fn a_ratio_with_no_exact_binary_form_still_accepts_a_list_at_its_boundary() {
+        let checks = SanityChecks {
+            collapse_ratio: CollapseRatio::new(0.6).unwrap(),
+            ..SanityChecks::default()
+        };
+        let evaluate = |count| checks.evaluate(staged(None, list_of(count).as_bytes()), Some(1000));
+        assert!(evaluate(600).is_ok());
+        assert_eq!(
+            evaluate(599),
+            Err(RejectReason::CountCollapsed {
+                found: 599,
                 previous: 1000
             })
         );
