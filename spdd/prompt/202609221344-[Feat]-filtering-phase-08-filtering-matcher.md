@@ -1554,6 +1554,7 @@ from the text and diagrams of this canvas as follows.)*
 - *`FileAdlistFetcher`* reads a list from a path through `AdlistFetcher`, within a time
   limit. `AdlistDefinition` has a `source`, the enum `AdlistSource`, in place of its URL.
   `File` is its only variant until the HTTP fetcher (#161) adds one.
+  *(Superseded by the amendment of issue #161 in 4.5.)*
 - *State kept once.* The last ingest time and the last good count are in `LastKnownGood`,
   not in `AdlistDefinition`, and `StagingBuffer` does not name its list.
 - *Tests.* The cases of 4.7 are unit tests beside `IngestService` and `SanityChecks`, not
@@ -1682,6 +1683,40 @@ from the text and diagrams of this canvas as follows.)*
    `SanityChecks` decides.
 4. **Constraints**: `infrastructure` only; never reachable from any hot-path type.
    `tracing` spans per fetch, with the URL and the outcome.
+
+*(Amendment, issue #161: the fetcher follows ADR 0033 and differs from the text above as
+follows.)*
+
+- *One type implements `AdlistFetcher`.* `SourceAdlistFetcher` sends each definition to
+  `FileAdlistFetcher` or `HttpAdlistFetcher` by its `source`. Those two take a path and a
+  URL, not a definition, so neither can be handed a source that it cannot fetch.
+- *`AdlistSource::Url` holds an `AdlistUrl`*, checked when it is built: `http` or `https`, a
+  valid host and port, no user name or password. It is rebuilt from its parsed parts, so
+  that the address shown is the one sent. `Display` and `Debug` hide its query, which may
+  hold a token, and cut a long path, which a redirect lets a server choose.
+- *The reason of a failed fetch is cut and cleaned*, because it is logged and a server
+  chooses much of it: 2,560 characters, with `?` for anything but printable ASCII. A
+  content type needs neither. Only its `essence` is ever shown, and only once `is_html` has
+  matched it to one of two known types.
+- *`StagingBuffer` does not reserve the announced length.* `Content-Length` is untrusted: a
+  server could make styx reserve the whole byte limit and then send nothing. It is used only
+  to refuse early a body that announces more than the limit.
+- *Names go through the `HostResolver` port*, in `domain::ports`. #162 implements it over
+  the pools. An IP literal is not resolved.
+- *Errors are those of `FetchError`.* A final status other than 200 is `Failed` and names
+  the status. So is a body with a content coding, which the request does not accept:
+  staged as text, it would be rejected as a list without domains.
+- *Redirects.* At most five, never from `https` to `http`. The time limit covers all of
+  them.
+- *Addresses.* The next one is tried when the previous one fails or stays silent for
+  250 ms, the delay that RFC 8305 recommends, and the first to accept wins. A share of the
+  time limit for each address was refused: every redirect resolves and connects again, so
+  one dead address, such as an IPv6 one on a network without IPv6, used up the time of a
+  list that redirects. With a fixed delay, two dead addresses cost 3 s over five redirects,
+  whatever the limit. At most 16 addresses are tried on a hop, because the DNS answer sets
+  their number and each silent one holds a socket. Large networks publish up to eight per
+  family, and a lower limit could drop every IPv4 address behind the IPv6 ones. When all
+  fail, the reason names each one in the order tried, and is long enough for all 16.
 
 #### 4.6 Create `application::ingest` — `IngestService`
 
