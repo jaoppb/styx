@@ -1560,6 +1560,51 @@ from the text and diagrams of this canvas as follows.)*
   `tests/ingest_fixtures.rs`. The shrink override and the empty matcher wait for the code
   they test.
 
+*(Amendment, issue #102: lists in adblock syntax are read too, which changes the amendment
+above as follows. The reference for the syntax is AdGuard's page on
+[DNS filtering rules](https://adguard-dns.io/kb/general/dns-filtering-syntax/).)*
+
+- *The format is told per list*, by `AdlistFormat::detect`, from two kinds of line: rules
+  that start with `||` or `@@||`, and entries, which have the shape of a hosts entry or of a
+  domain. An `[Adblock …]` header above the first of them decides. Without one, the list is
+  adblock when it has more of those rules than entries, so a stray line does not flip a
+  list. Hosts entries and plain domains are still told apart line by line, as #160 left them.
+- *Only the first 1,000 of those lines decide.* The parser reads the whole body again, so
+  counting to the end would add work that grows with the list. With 1,000 of them or more,
+  it takes at least 500 stray lines at the top to flip a list, so a few do not. Comments,
+  blank lines and other rules do not count, so a body with fewer than 1,000 of those lines
+  is still read to the end. A cap on the lines examined would let a long comment header
+  hide the rules, and no real list tried is slow there.
+- *An adblock list may allow.* `||domain^` blocks the domain and `@@||domain^` allows it,
+  each with every name below. A `|` after the `^` changes nothing, because both mark the
+  end of the hostname: the AdGuard DNS filter writes most of its exceptions that way.
+  `AdlistDomains` owns both collections and their count, for `ParsedAdlist` and
+  `LastKnownGood`, and the floor and collapse checks count both together.
+- *An allow from a list beats a block from any list*, the operator's own blocks included,
+  because allow always beats block. A subscribed list can therefore unblock a name for the
+  whole house, as it can block one. The accepted risk of #160 has a harder form here: a list
+  that allows a public suffix, as `@@||co.uk^`, unblocks everything below it, and nothing
+  beats an allow.
+- *The limits of #160 cover both sides.* `max_domains` counts blocks and allows together,
+  repeats included, and stops the parse of either format. For the minimum and the collapse
+  check, a repeated name counts once on its side, and a name both blocked and allowed counts
+  twice, because it is two distinct rules.
+- *A name directly under `arpa` is refused in both directions.* An allow for `ip6.arpa`
+  would undo every block of a name below it, such as a phishing one.
+- *Every other rule of an adblock list is skipped and counted*: cosmetic rules, paths,
+  wildcards, regular expressions, patterns with no `||` or not ending in `^` or `^|`, and any
+  rule with a `$` modifier. A modifier is never dropped to keep its rule, since that could
+  widen the rule or change what it means. #107 covers `$dnstype`; no issue covers the others
+  yet. A list of nothing but `##.banner` rules, with no header, is not told as adblock: its
+  lines read as comments, so it is rejected with none counted.
+- *A single label is refused here too*, although `||zip^` is a valid way to block a whole
+  top-level domain. One line of a remote list would block, or allow, every site under it.
+  The known cost: HaGeZi's "Most Abused TLDs" lists hold little else, so they fall below the
+  minimum of 50 and are rejected.
+- *A plain domain in an adblock list is skipped.* AdGuard blocks that name without its
+  subdomains, which a rule here cannot say, and browser lists hold file names of the same
+  shape, such as `_chartbeat.js`.
+
 #### 4.1 Create `domain::adlist::definition` — `AdlistDefinition`, `StagingBuffer`
 
 1. **`AdlistDefinition`** — id, URL, enabled flag, the `GroupMask` it feeds, last
