@@ -139,7 +139,9 @@ const fn is_sink(address: IpAddr) -> bool {
 /// A single label is refused because hosts lists carry the machine's own entries, such as
 /// `127.0.0.1 local`, and a rule covers every name below its own; `localhost.localdomain`
 /// and its `4` and `6` forms are more of those entries. A numeric last label is refused
-/// because it is an address (`0.0.0.0 0.0.0.0`), never a domain.
+/// because it is an address (`0.0.0.0 0.0.0.0`), never a domain. A name directly under `arpa`,
+/// such as `home.arpa` or `in-addr.arpa`, is refused because it is a zone of the DNS itself:
+/// a rule for it would cover the whole local network or every reverse lookup.
 fn parse_domain(text: &str) -> Option<Name> {
     let is_hostname = text
         .bytes()
@@ -154,7 +156,8 @@ fn parse_domain(text: &str) -> Option<Name> {
         b"localdomain" | b"localdomain4" | b"localdomain6"
     );
     let is_public = !is_own_entry && !top_level.iter().all(u8::is_ascii_digit);
-    (name.label_count() >= 2 && is_public).then_some(name)
+    let fewest_labels = if top_level == b"arpa" { 3 } else { 2 };
+    (name.label_count() >= fewest_labels && is_public).then_some(name)
 }
 
 #[cfg(test)]
@@ -270,6 +273,12 @@ mod tests {
             127.0.0.1 local\n255.255.255.255 broadcasthost\n\
             fe80::1%lo0 localhost\nff02::1 ip6-allnodes\n0.0.0.0 0.0.0.0\n";
         assert_parses(body, &[], 9);
+    }
+
+    #[test]
+    fn a_zone_directly_under_arpa_is_never_blocked_and_a_name_below_one_may_be() {
+        let body = b"home.arpa\n0.0.0.0 in-addr.arpa\nIP6.ARPA.\nphish.8.b.d.0.ip6.arpa\n";
+        assert_parses(body, &["phish.8.b.d.0.ip6.arpa"], 3);
     }
 
     #[test]
