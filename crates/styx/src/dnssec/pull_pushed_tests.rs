@@ -135,6 +135,45 @@ async fn pulled_material_passes_over_a_pushed_ds_and_what_was_built_on_it() {
     assert_eq!(ds.records, vec![com.ds_record()]);
 }
 
+/// A retry's fetch may find no cut, or nothing at all, where a pushed cut is held. Each later
+/// retry must find that outcome instead of asking the pool again, a failure included (RFC 9520
+/// §3.2), and the pushed cut goes on serving the validations that take it.
+#[tokio::test]
+async fn what_the_pool_gave_is_remembered_beside_a_pushed_cut() {
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let with_keys = || {
+        let script = ZoneScript::new().origin(".", 300);
+        script.answer("com.", RecordType::DNSKEY, dnskey_answer(&com))
+    };
+    let denying = |types: &[RecordType]| {
+        let proof = root.signed(vec![nsec(&com.zone, &name("zzz."), types)]);
+        with_keys().denial("com.", RecordType::DS, proof)
+    };
+    let unsigned = denying(&[RecordType::NS, RecordType::RRSIG, RecordType::NSEC]);
+    let not_a_cut = denying(&[RecordType::A, RecordType::RRSIG, RecordType::NSEC]);
+
+    for (case, script) in [
+        ("unsigned", unsigned),
+        ("not a cut", not_a_cut),
+        ("failed", with_keys()),
+    ] {
+        let fixture = Fixture::boot(script, &root).await;
+        fixture.push_ds(&root, &com, &com);
+        let pushed = fixture.material(&com.zone).await;
+        assert!(pushed.is_ok(), "{case}");
+        let pull = || fixture.source.material(&com.zone, AcceptedDs::PulledOnly);
+
+        let first = pull().await;
+        let second = pull().await;
+
+        assert_eq!(first.is_err(), case == "failed", "{case}");
+        assert_eq!(first, second, "{case}");
+        assert_eq!(fixture.ds_queries(), 1, "{case}");
+        assert_eq!(fixture.material(&com.zone).await, pushed, "{case}");
+    }
+}
+
 /// Material the pool itself gave says nothing against a DS pushed since.
 #[tokio::test]
 async fn distrusting_pulled_material_keeps_a_ds_pushed_later() {

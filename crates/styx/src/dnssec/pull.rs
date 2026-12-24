@@ -96,7 +96,7 @@ where
     /// What the chain needs of `zone`: held already, or fetched now. Material built on a DS
     /// RRset not `accepted` is passed over, whether it is held or being fetched.
     pub async fn material(&self, zone: &Name, accepted: AcceptedDs) -> Fetched {
-        if let Some(fetched) = self.fetcher.held(zone, accepted) {
+        if let Some(fetched) = self.fetcher.cache.get(zone, accepted) {
             return fetched;
         }
         let fetcher = Arc::clone(&self.fetcher);
@@ -139,18 +139,10 @@ where
     U: Upstream + Clone + 'static,
     C: Clock,
 {
-    /// What the cache holds for `zone`, unless it is built on a DS RRset not `accepted`.
-    fn held(&self, zone: &Name, accepted: AcceptedDs) -> Option<Fetched> {
-        self.cache.get(zone).filter(|held| match held {
-            Ok(found) => accepted.accepts(found.ds_origin),
-            Err(_) => true,
-        })
-    }
-
     /// Fetches `zone`'s material and keeps the outcome, unless a fetch that ended between
     /// the caller's cache lookup and this task has just done so.
     async fn fetch_once(&self, zone: &Name, accepted: AcceptedDs) -> Fetched {
-        if let Some(fetched) = self.held(zone, accepted) {
+        if let Some(fetched) = self.cache.get(zone, accepted) {
             return fetched;
         }
         match self.fetch(zone, accepted).await {
