@@ -37,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The answer cache's counters are logged at `debug` every 60 seconds.
 - `filter_aaaa = true` at the top of `styx.toml` answers every AAAA question NOERROR with
   no records, without asking an upstream and without caching the reply, so clients fall
-  back to IPv4. Local records and blocked names keep their own answers. Off by default.
-  HTTPS and SVCB answers may still carry an `ipv6hint`.
+  back to IPv4. Local records, locally served names such as `localhost` and blocked names
+  keep their own answers. Off by default. HTTPS and SVCB answers may still carry an
+  `ipv6hint`.
 - Recursion settings can be overridden per recursor member: a
   `[recursion.members.<name>]` table sets any `[recursion]` key for that member alone,
   and unset keys fall back to `[recursion]`, then to the built-in defaults. A member that
@@ -56,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `1.168.192.in-addr.arpa`) to their own forwarders, usually the router, instead of the
   main pool. The longest matching domain wins, answers are cached as usual, and a name
   whose forwarders all fail gets SERVFAIL rather than leaking to the main pool.
+- styx answers locally served names itself, without caching the reply. They used to be
+  forwarded to the upstream like any other name: reverse lookups in the RFC 6303 zones
+  (private, loopback, link-local and documentation addresses) now get NXDOMAIN,
+  `localhost` and the names below it get `127.0.0.1` and `::1`, and `*.invalid` gets
+  NXDOMAIN. A reverse zone covered by an `[[upstream.conditional]]` entry still goes to
+  that entry's forwarders; that per-zone entry is the only way to opt out, as there is no
+  switch that turns the RFC 6303 zones off.
+- `use-application-dns.net` is answered NXDOMAIN, so Firefox keeps its default DNS over
+  HTTPS off and keeps resolving through styx. `doh_canary = false` at the top of
+  `styx.toml` forwards the name instead.
 - An OCI image, `ghcr.io/jaoppb/styx`, published for `linux/amd64` and `linux/arm64` on
   every `v*` tag, and a systemd unit in `packaging/systemd/styx.service`. Both run styx as
   an unprivileged user on port 53 and stop it with SIGINT, so in-flight queries finish.
@@ -80,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without AD. Those of a conditional route send CD=0 and keep the refusal. A client that
   sent DO=0 gets them stripped from the reply, live or cached, except the type it asked
   for, and every reply's OPT carries the client's own DO bit.
+- **Breaking:** `ServerConfig` gains the public field `doh_canary`, so a struct literal of
+  it stops compiling, and `AnswerSource` and `ForgedSource` gain a `LocallyServed`
+  variant, so an exhaustive `match` on either fails to compile until it handles it.
 - **Breaking:** styx no longer answers public source addresses by default. That includes
   IPv6 clients on your own LAN that use a global address (the usual case with an IPv6
   prefix from the ISP) and CGNAT or Tailscale peers in `100.64.0.0/10`: they now time

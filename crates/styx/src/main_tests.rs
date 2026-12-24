@@ -1,16 +1,17 @@
 //! The composition root's own wiring of `[[upstream.conditional]]`: the routes reach the
-//! cache stage, and every conditional pool is probed. The resolution crate's tests build
-//! their own stage, so only these notice if `main.rs` stops wiring either.
+//! cache stage, conditional domains are deferred by the locally served stage, and every
+//! conditional pool is probed. The resolution crate's tests build their own stages, so only
+//! these notice if `main.rs` or `pools.rs` stops wiring any of them.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use styx_core::{Clock, SystemClock};
-use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType};
+use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType, ResponseCode};
 use styx_recursion::application::config::RecursionSection;
 use styx_resolution::{
-    CacheConfig, ClientId, MaxResponseSize, RequestContext, ServerConfig, Transport,
+    CacheConfig, ClientId, MaxResponseSize, PipelineError, RequestContext, ServerConfig, Transport,
 };
 use styx_testkit::{CommandableUpstream, FakeNameServer, FakeRole, ZoneScript};
 
@@ -30,7 +31,7 @@ kind = "forwarder"
 addr = "{main}"
 
 [[upstream.conditional]]
-domains = ["lan"]
+domains = ["lan", "1.168.192.in-addr.arpa", "1.0.10.in-addr.arpa"]
 
 [[upstream.conditional.members]]
 name = "router"
@@ -84,23 +85,8 @@ async fn the_built_pipeline_sends_a_conditional_name_to_its_forwarder_only() {
     let main = CommandableUpstream::start().await.expect("main upstream");
     let router = CommandableUpstream::start().await.expect("router upstream");
     let config = config(main.udp_addr(), router.udp_addr());
-    let pool_config = config.upstream.as_ref().expect("an [upstream] section");
-    let clock = Arc::new(SystemClock::new());
-    let cache_config = CacheConfig::from_toml_str("").expect("default [cache]");
-    let recursion = no_recursors(&config).await;
-    let pools = Pools::build(pool_config, &recursion, &clock).expect("pools");
-    let cache = build_cache(Arc::clone(&clock), &cache_config).expect("cache");
-    let pipeline = build_pipeline(
-        pools,
-        Arc::clone(&clock),
-        &config,
-        cache,
-        &cache_config,
-        recursion.chain_material(),
-    );
 
-    pipeline
-        .handle(&query("nas.lan.", &clock))
+    ask_built_pipeline(&config, "nas.lan.")
         .await
         .expect("an answer");
 
@@ -164,4 +150,80 @@ async fn every_conditional_pool_gets_its_own_probe_scheduler() {
         3,
         "the main pool and both conditional pools"
     );
+}
+
+/// Asks for an A record: the fake upstream answers every question with one, and a
+/// locally served zone answers by name whatever the type.
+async fn ask_built_pipeline(config: &ServerConfig, qname: &str) -> Result<Message, PipelineError> {
+    let pool_config = config.upstream.as_ref().expect("an [upstream] section");
+    let clock = Arc::new(SystemClock::new());
+    let cache_config = CacheConfig::from_toml_str("").expect("default [cache]");
+    let recursion = no_recursors(config).await;
+    let pools = Pools::build(pool_config, &recursion, &clock).expect("pools");
+    let cache = build_cache(Arc::clone(&clock), &cache_config).expect("cache");
+    let pipeline = build_pipeline(
+        pools,
+        Arc::clone(&clock),
+        config,
+        cache,
+        &cache_config,
+        recursion.chain_material(),
+    );
+    pipeline.handle(&query(qname, &clock)).await
+}
+
+#[tokio::test]
+async fn a_private_reverse_lookup_is_answered_nxdomain_without_asking_anyone() {
+    let main = CommandableUpstream::start().await.expect("main upstream");
+    let router = CommandableUpstream::start().await.expect("router upstream");
+    let config = config(main.udp_addr(), router.udp_addr());
+
+    let response = ask_built_pipeline(&config, "10.2.168.192.in-addr.arpa.")
+        .await
+        .expect("an answer");
+
+    assert_eq!(response.header.rcode, ResponseCode::NXDOMAIN);
+    assert_eq!(main.query_count(), 0, "192.168.2.10 did not leak upstream");
+    assert_eq!(
+        router.query_count(),
+        0,
+        "192.168.2.10 is outside the router's zone"
+    );
+}
+
+#[tokio::test]
+async fn a_conditional_reverse_zone_wins_over_the_locally_served_default() {
+    let main = CommandableUpstream::start().await.expect("main upstream");
+    let router = CommandableUpstream::start().await.expect("router upstream");
+    let config = config(main.udp_addr(), router.udp_addr());
+
+    ask_built_pipeline(&config, "10.1.168.192.in-addr.arpa.")
+        .await
+        .expect("an answer");
+
+    assert_eq!(router.query_count(), 1, "192.168.1.10 reached the router");
+    assert_eq!(main.query_count(), 0, "and not the main pool");
+}
+
+#[tokio::test]
+async fn the_parent_of_a_conditional_reverse_zone_is_nodata_without_asking_anyone() {
+    let main = CommandableUpstream::start().await.expect("main upstream");
+    let router = CommandableUpstream::start().await.expect("router upstream");
+    let config = config(main.udp_addr(), router.udp_addr());
+
+    let parent = ask_built_pipeline(&config, "0.10.in-addr.arpa.")
+        .await
+        .expect("an answer");
+
+    assert_eq!(parent.header.rcode, ResponseCode::NOERROR);
+    assert!(parent.answers.is_empty(), "NODATA carries no answer");
+    assert_eq!(router.query_count(), 0, "the parent is not the router's");
+    assert_eq!(main.query_count(), 0, "and did not leak upstream");
+
+    ask_built_pipeline(&config, "5.1.0.10.in-addr.arpa.")
+        .await
+        .expect("an answer");
+
+    assert_eq!(router.query_count(), 1, "10.0.1.5 reached the router");
+    assert_eq!(main.query_count(), 0, "and not the main pool");
 }
