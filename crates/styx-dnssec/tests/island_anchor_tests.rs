@@ -63,11 +63,7 @@ async fn a_forged_signer_above_an_island_anchor_is_bogus_under_hard_fail() {
     assert!(denial_outcome.refuses_under(FailureMode::HardFail));
 
     // Authority RRset claiming signer above island anchor.
-    let authority = record(
-        &ns_owner,
-        RecordType::NS,
-        RData::Ns(name("ns1.corp.example.")),
-    );
+    let authority = record(&ns_owner, RData::Ns(name("ns1.corp.example.")));
     let mut forged_authority = query(&host, RecordType::A);
     forged_authority
         .answers
@@ -132,11 +128,7 @@ impl Island {
             .push(parent.sign(std::slice::from_ref(&denial)));
         expanded.authorities.push(denial);
 
-        let authority = record(
-            &name(ISLAND_NS_OWNER),
-            RecordType::NS,
-            RData::Ns(name("ns1.corp.example.")),
-        );
+        let authority = record(&name(ISLAND_NS_OWNER), RData::Ns(name("ns1.corp.example.")));
         let mut beside = query(&host, RecordType::A);
         beside
             .answers

@@ -63,7 +63,7 @@ impl Signed {
     /// `*.w{link}.example.`, and the NSEC that proves nothing closer exists.
     fn push_wildcard_alias(&self, message: &mut Message, link: u8, target: &Name) {
         let owner = name(&format!("x.w{link}.example."));
-        let alias = record(&owner, RecordType::CNAME, RData::Cname(target.clone()));
+        let alias = record(&owner, RData::Cname(target.clone()));
         let signature = self.example.sign_wildcard(std::slice::from_ref(&alias), 2);
         message.answers.extend([signature, alias]);
         let denial = nsec(
@@ -141,7 +141,6 @@ async fn a_verified_denial_does_not_vouch_for_the_rest_of_the_authority_section(
 
     message.authorities.push(record(
         &name("w1.example."),
-        RecordType::NS,
         RData::Ns(name("ns.forged.example.")),
     ));
 

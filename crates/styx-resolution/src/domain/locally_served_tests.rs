@@ -247,6 +247,23 @@ fn a_name_between_a_zone_and_a_deferred_domain_is_nodata_for_every_type() {
 }
 
 #[test]
+fn a_zone_apex_above_a_deferred_domain_still_answers_its_soa_and_ns() {
+    let table = LocallyServed::new(vec![name("1.0.10.in-addr.arpa.")], true);
+    let apex = "10.in-addr.arpa.";
+
+    let soa = answer(&table, apex, RecordType::SOA).expect("locally served");
+    assert_eq!(soa.rcode, ResponseCode::NOERROR);
+    assert_eq!(soa_owner(&soa.answers), Some(&name(apex)));
+
+    let ns = answer(&table, apex, RecordType::NS).expect("locally served");
+    assert_eq!(ns.rcode, ResponseCode::NOERROR);
+    assert_eq!(
+        ns.answers.first().map(|record| &record.rdata),
+        Some(&RData::Ns(name(apex)))
+    );
+}
+
+#[test]
 fn a_name_with_no_deferred_domain_below_it_stays_nxdomain() {
     let table = LocallyServed::new(
         vec![name("1.0.10.in-addr.arpa."), name("4.3.2.1.d.f.ip6.arpa.")],
