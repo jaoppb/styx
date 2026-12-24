@@ -107,7 +107,8 @@ fn log_out_of_time(response: &Message) {
 
 struct Judged {
     outcome: ValidationOutcome,
-    /// Whether the verdict is Bogus and rests on a pushed DS, dropped by now, so that validating again may end otherwise.
+    /// Whether the verdict is Bogus and rests on a pushed DS, dropped by now, so that
+    /// validating again may end otherwise.
     may_differ: bool,
 }
 
