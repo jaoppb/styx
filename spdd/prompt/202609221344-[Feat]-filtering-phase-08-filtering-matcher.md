@@ -1128,18 +1128,21 @@ follows. What it leaves out stays with #10.)*
 
   | Corpus | Live | Peak, resize | Peak, copy | Build | Blocked | Allowed |
   |---|---|---|---|---|---|---|
-  | home, 287 741 | 14.2 MB | 26.3 MB | 34.4 MB | 161 ms | 592 ns | 109 ns |
-  | 1 M | 48.8 MB | 86.9 MB | 123.5 MB | 720 ms | 979 ns | 116 ns |
+  | home, 287 741 | 14.2 MB | 26.3 MB | 29.8 MB | 161 ms | 592 ns | 109 ns |
+  | 1 M | 48.8 MB | 86.9 MB | 99.5 MB | 720 ms | 979 ns | 116 ns |
 
-  The live memory is inside the 45 to 75 MB of the budget. The higher peak comes from
-  `shrink_to_fit` at the end of the build: for a million names it copies the largest level
-  into a buffer of 36.6 MB while the old one, of 41.9 MB, and the 24 MB of rules are still
-  alive. The sort keys are not part of either peak: they are freed before the first node is
-  added, and the sort reaches 75.4 MB. ADR 0033 gives 94.4 MB for its prototype without
-  saying how it counted, so the two cannot be ranked. By the same estimate, a reload of a
-  million names holds 136 or 172 MB with the old snapshot, where the ADR has 151 MB. That
-  leaves out the names that the rules borrow, another 35.4 MB. In one run the peak resident
-  set grew by 138 MB during the build of a million names.
+  The live memory is inside the 45 to 75 MB of the budget. For a million names the higher
+  peak comes from `shrink_to_fit` at the end of the build: it copies the largest level into
+  a buffer of 36.6 MB while the old one, of 41.9 MB, is still alive. The 24 MB of rules are
+  freed just before, which an allocator that resizes in place does not notice. The sort keys
+  are not part of either peak: they are freed before the first node is added, and the sort
+  reaches 75.4 MB. ADR 0033 gives 94.4 MB for its prototype without saying how it counted,
+  so the two cannot be ranked. By the same estimate, a reload of a million names holds 136
+  or 148 MB with the old snapshot, where the ADR has 151 MB. That leaves out the names that
+  the rules borrow, another 35.4 MB. In one run the peak resident set grew by 138 MB during
+  the build of a million names. Counting the nodes of each depth before adding them would
+  bring the two peaks to 76.0 and 80.2 MB, for a second walk over the rules and about a
+  quarter more build time. It was left out.
 
   A blocked lookup takes about 2.2 times as long as the 274 and 430 ns of the ADR's
   prototype, and at a million names it is not reliably under a microsecond on a loaded

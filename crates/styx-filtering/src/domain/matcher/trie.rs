@@ -65,8 +65,8 @@ impl LabelTrie {
         };
         let root = Name::root();
         let mut previous = &root;
-        for rule in &rules {
-            trie.insert_after(previous, rule);
+        for rule in rules {
+            trie.insert_after(previous, &rule);
             previous = rule.domain();
         }
         trie.levels.iter_mut().for_each(Vec::shrink_to_fit);
