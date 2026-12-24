@@ -17,8 +17,10 @@ pub const HOST: &str = "lists.example.com";
 /// What the server does after it reads a request.
 #[derive(Clone)]
 pub enum Answer {
-    /// Sends these bytes and closes.
+    /// Sends these bytes and closes, which over TLS is announced first.
     Close(Vec<u8>),
+    /// Sends these bytes and drops the connection.
+    Cut(Vec<u8>),
     /// Sends these bytes, then nothing more, and keeps the connection open.
     Stall(Vec<u8>),
     /// Sends the first bytes once, then the second ones for ever.
@@ -123,6 +125,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         Answer::Close(bytes) => {
             let _ = stream.write_all(&bytes).await;
             let _ = stream.shutdown().await;
+        }
+        Answer::Cut(bytes) => {
+            stream.write_all(&bytes).await.unwrap();
+            stream.flush().await.unwrap();
         }
         Answer::Stall(bytes) => {
             stream.write_all(&bytes).await.unwrap();

@@ -69,7 +69,7 @@ async fn a_location_cannot_flood_the_reason() {
     let port = format!("{}1", "0".repeat(60_000));
     let error = fetch_answer(found(&format!("http://127.0.0.1:{port}/"))).await;
     let error = error.unwrap_err().to_string();
-    assert!(error.len() < 2700, "{}", error.len());
+    assert!(error.contains("http://127.0.0.1:1/: "), "{error}");
 }
 
 #[tokio::test]

@@ -65,6 +65,23 @@ async fn a_list_is_fetched_from_a_server_with_a_trusted_certificate() {
     assert_eq!(staged.unwrap().bytes(), BODY.as_bytes());
 }
 
+/// Without a length, only the end of the TLS session tells a whole body from one cut on the
+/// way.
+#[tokio::test]
+async fn a_body_without_a_length_needs_the_end_of_the_tls_session() {
+    let authority = authority();
+    let response = format!("HTTP/1.1 200 OK\r\n\r\n{BODY}").into_bytes();
+    let server = TestServer::start_tls(acceptor(&authority, &[HOST]), move |path| match path {
+        "/whole" => Answer::Close(response.clone()),
+        _ => Answer::Cut(response.clone()),
+    })
+    .await;
+    let staged = fetch_trusting(&authority, &server.url("https", "/whole")).await;
+    assert_eq!(staged.unwrap().bytes(), BODY.as_bytes());
+    let fetched = fetch_trusting(&authority, &server.url("https", "/cut")).await;
+    assert_failed_with(fetched, "error reading a body from connection");
+}
+
 #[tokio::test]
 async fn an_untrusted_certificate_is_refused_before_anything_is_asked() {
     let authority = authority();

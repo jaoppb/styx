@@ -21,8 +21,6 @@ use thiserror::Error;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
-use tracing::field::{display, Empty};
-use tracing::Instrument;
 
 use crate::domain::adlist::{AdlistUrl, FetchError, StagingBuffer};
 use crate::domain::ports::HostResolver;
@@ -31,10 +29,12 @@ use exchange::Reply;
 
 const MAX_REDIRECTS: usize = 5;
 
-/// How much of a reason is kept. The longest URL shown takes 535 characters with its
-/// separator, which leaves 126 for each of the 16 addresses that a failure to connect names:
-/// at most 43 for the address and its separators, and the rest for its cause.
-const REASON_LEN: usize = 2560;
+/// How much of a reason is kept: a URL, and each address that a failure to connect names.
+const REASON_LEN: usize =
+    AdlistUrl::SHOWN_LEN + ": ".len() + connection::MAX_ADDRESSES * FAILED_ADDRESS_LEN;
+
+/// At most 43 characters for an address and its separators, and the rest for its cause.
+const FAILED_ADDRESS_LEN: usize = 126;
 
 /// The HTTP fetcher could not be created.
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -71,11 +71,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
     }
 
     /// Creates a fetcher that trusts `roots` and no other certificate authority.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`HttpFetcherError`] if the TLS client cannot be configured.
-    pub fn with_roots(
+    fn with_roots(
         resolver: R,
         time_limit: Duration,
         roots: RootCertStore,
@@ -102,16 +98,9 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         url: &AdlistUrl,
         byte_limit: usize,
     ) -> Result<StagingBuffer, FetchError> {
-        let span = tracing::info_span!("fetch_adlist", %url, outcome = Empty);
-        let fetched = timeout(self.time_limit, self.follow_redirects(url, byte_limit))
-            .instrument(span.clone())
+        timeout(self.time_limit, self.follow_redirects(url, byte_limit))
             .await
-            .unwrap_or(Err(FetchError::TimedOut));
-        match &fetched {
-            Ok(_) => span.record("outcome", "staged"),
-            Err(error) => span.record("outcome", display(error)),
-        };
-        fetched
+            .unwrap_or(Err(FetchError::TimedOut))
     }
 
     async fn follow_redirects(
@@ -183,5 +172,7 @@ fn failed(url: &AdlistUrl, reason: impl fmt::Display) -> FetchError {
     FetchError::Failed { reason }
 }
 
+#[cfg(test)]
+pub(super) mod test_server;
 #[cfg(test)]
 mod tests;

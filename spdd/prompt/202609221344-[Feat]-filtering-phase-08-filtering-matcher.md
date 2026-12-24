@@ -1695,12 +1695,15 @@ follows.)*
   that the address shown is the one sent. `Display` and `Debug` hide its query, which may
   hold a token, and cut a long path, which a redirect lets a server choose.
 - *The reason of a failed fetch is cut and cleaned*, because it is logged and a server
-  chooses much of it: 2,560 characters, with `?` for anything but printable ASCII. A
-  content type needs neither. Only its `essence` is ever shown, and only once `is_html` has
-  matched it to one of two known types.
+  chooses much of it: to the longest URL and 16 addresses, with `?` for anything but
+  printable ASCII. A content type needs neither. Only its `essence` is ever shown, and
+  only once `is_html` has matched it to one of two known types.
 - *`StagingBuffer` does not reserve the announced length.* `Content-Length` is untrusted: a
   server could make styx reserve the whole byte limit and then send nothing. It is used only
   to refuse early a body that announces more than the limit.
+- *One span per fetch, of a file too*, opened by `SourceAdlistFetcher` with the list, its
+  source and the outcome. What happens to each address, the TLS handshake, the status and
+  each redirect are `debug` events in it.
 - *Names go through the `HostResolver` port*, in `domain::ports`. #162 implements it over
   the pools. An IP literal is not resolved.
 - *Errors are those of `FetchError`.* A final status other than 200 is `Failed` and names

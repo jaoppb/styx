@@ -5,10 +5,14 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use styx_filtering::{AdlistUrl, HostResolutionError, HostResolver, HttpAdlistFetcher};
+use styx_filtering::{
+    AdlistDefinition, AdlistFetcher, AdlistId, AdlistSource, AdlistUrl, FileAdlistFetcher,
+    HostResolutionError, HostResolver, HttpAdlistFetcher, SourceAdlistFetcher,
+};
 use styx_proto::Name;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -49,8 +53,16 @@ async fn serve(listener: TcpListener, responses: [&'static str; 3]) {
     }
 }
 
+fn definition(source: AdlistSource) -> AdlistDefinition {
+    AdlistDefinition {
+        id: AdlistId::new(7),
+        source,
+        stale: None,
+    }
+}
+
 #[tokio::test]
-async fn a_fetch_is_one_span_with_the_url_and_the_outcome_and_no_query() {
+async fn a_fetch_is_one_span_with_the_source_and_the_outcome_and_no_query() {
     tracing_subscriber::fmt()
         .with_ansi(false)
         .with_max_level(tracing::Level::DEBUG)
@@ -68,26 +80,44 @@ async fn a_fetch_is_one_span_with_the_url_and_the_outcome_and_no_query() {
         ],
     ));
 
-    let fetcher = HttpAdlistFetcher::new(Loopback, Duration::from_secs(30)).unwrap();
+    let time_limit = Duration::from_secs(30);
+    let fetcher = SourceAdlistFetcher::new(
+        FileAdlistFetcher::new(time_limit),
+        HttpAdlistFetcher::new(Loopback, time_limit).unwrap(),
+    );
     let shown = format!("http://lists.example.com:{port}/list?<hidden>");
     let url = AdlistUrl::parse(&shown.replace("<hidden>", "token=hunter2")).unwrap();
-    fetcher.fetch(&url, 1024).await.unwrap();
-    fetcher.fetch(&url, 1024).await.unwrap_err();
+    let list = definition(AdlistSource::Url(url));
+    fetcher.fetch(&list, 1024).await.unwrap();
+    fetcher.fetch(&list, 1024).await.unwrap_err();
+    let missing = definition(AdlistSource::File(PathBuf::from("/nonexistent/list")));
+    fetcher.fetch(&missing, 1024).await.unwrap_err();
 
     let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
     let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(lines.len(), 3, "{log}");
+    let span = format!("fetch_adlist{{list=7 source={shown}");
     let redirected = format!("next=http://lists.example.com:{port}/moved?<hidden>");
-    assert!(
-        lines[0].contains(&format!("fetch_adlist{{url={shown}}}")),
-        "{log}"
-    );
-    assert!(lines[0].contains(&redirected), "{log}");
-    let staged = format!("fetch_adlist{{url={shown} outcome=\"staged\"}}");
-    assert!(lines[1].contains(&staged), "{log}");
-    assert!(
-        lines[2].contains("the server answered 503 Service Unavailable"),
-        "{log}"
-    );
+    let expected = [
+        (&*span, "connecting address=127.0.0.1"),
+        (&span, "connected address=127.0.0.1"),
+        (&span, "answered status=302 Found"),
+        (&span, &redirected),
+        (&span, "connecting"),
+        (&span, "connected"),
+        (&span, "answered status=200 OK"),
+        (&span, "outcome=\"staged\""),
+        (&span, "connecting"),
+        (&span, "connected"),
+        (&span, "answered status=503"),
+        (&span, "the server answered 503 Service Unavailable"),
+        (
+            "fetch_adlist{list=7 source=/nonexistent/list",
+            "/nonexistent/list: No such file",
+        ),
+    ];
+    assert_eq!(lines.len(), expected.len(), "{log}");
+    for (line, (span, text)) in lines.iter().zip(expected) {
+        assert!(line.contains(span) && line.contains(text), "{line}");
+    }
     assert!(!log.contains("hunter"), "{log}");
 }

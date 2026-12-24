@@ -73,14 +73,21 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         let mut attempts = JoinSet::new();
         loop {
             if let Some((order, address)) = waiting.next() {
+                tracing::debug!(%address, "connecting");
                 attempts.spawn(attempt(order, address, url.port()));
             }
             let Ok(finished) = timeout(NEXT_ATTEMPT_DELAY, attempts.join_next()).await else {
                 continue;
             };
             match finished {
-                Some(Ok(Ok(connection))) => return Ok(connection),
-                Some(Ok(Err(attempt))) => errors.insert(attempt.order, attempt.error),
+                Some(Ok(Ok(connection))) => {
+                    tracing::debug!(address = %connection.address, "connected");
+                    return Ok(connection);
+                }
+                Some(Ok(Err(attempt))) => {
+                    tracing::debug!(error = attempt.error, "an address failed");
+                    errors.insert(attempt.order, attempt.error)
+                }
                 Some(Err(error)) => return Err(failed(url, error)),
                 None if errors.is_empty() => return Err(failed(url, "the host has no address")),
                 None => {
@@ -116,14 +123,18 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
                 .and_then(|host| ServerName::try_from(host.to_owned()).ok())
                 .ok_or_else(|| failed(url, "no certificate can name this host"))?,
         };
-        self.tls
+        let stream = self
+            .tls
             .connect(server_name, stream)
             .await
-            .map_err(|error| failed(url, error))
+            .map_err(|error| failed(url, error))?;
+        tracing::debug!("the server proved to be the host");
+        Ok(stream)
     }
 }
 
 fn refusal(address: IpAddr) -> String {
+    tracing::debug!(%address, "out of reach for a redirect");
     format!("{address}: a redirect may not lead to the local network")
 }
 

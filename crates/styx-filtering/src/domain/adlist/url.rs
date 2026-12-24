@@ -3,7 +3,7 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use hyper::http::uri::{Scheme, Uri};
+use http::uri::{Scheme, Uri};
 use styx_proto::Name;
 
 use crate::domain::adlist::AdlistUrlError;
@@ -31,7 +31,14 @@ pub struct AdlistUrl {
 
 const SHOWN_PATH_LEN: usize = 256;
 
+/// The most characters a name has, with its final dot.
+const HOST_LEN: usize = 254;
+
 impl AdlistUrl {
+    /// The most characters [`Display`](fmt::Display) writes.
+    pub(crate) const SHOWN_LEN: usize =
+        "https://".len() + HOST_LEN + ":65535".len() + SHOWN_PATH_LEN + "?<hidden>".len();
+
     /// Parses an absolute URL and normalises it, so that what is shown is what is sent: an
     /// empty path becomes `/`, dot segments are resolved, and an empty or default port and
     /// the fragment are dropped.

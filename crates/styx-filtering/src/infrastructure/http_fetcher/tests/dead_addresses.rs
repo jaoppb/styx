@@ -5,6 +5,9 @@ use tokio::net::{TcpSocket, TcpStream};
 
 use super::*;
 
+/// Linux queues one connection more than the backlog of 1 asked for below.
+const FULL_BACKLOG: usize = 2;
+
 /// An address where a connection is neither accepted nor refused: Linux ignores a request to
 /// connect to a listener whose backlog is full.
 struct DeadAddress {
@@ -20,13 +23,8 @@ impl DeadAddress {
         socket.bind((address, port).into()).unwrap();
         let listener = socket.listen(1).unwrap();
         let mut backlog = Vec::new();
-        while let Ok(stream) = timeout(
-            Duration::from_millis(50),
-            TcpStream::connect((address, port)),
-        )
-        .await
-        {
-            backlog.push(stream.unwrap());
+        for _ in 0..FULL_BACKLOG {
+            backlog.push(TcpStream::connect((address, port)).await.unwrap());
         }
         Self {
             address,

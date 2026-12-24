@@ -75,6 +75,7 @@ async fn read_reply(
     url: &AdlistUrl,
     byte_limit: usize,
 ) -> Result<Reply, FetchError> {
+    tracing::debug!(status = %response.status(), "answered");
     match response.status() {
         StatusCode::OK => stage(response, url, byte_limit).await.map(Reply::Staged),
         StatusCode::MOVED_PERMANENTLY

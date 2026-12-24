@@ -13,6 +13,7 @@ styx-core = { path = "../styx-core" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+http.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
 http-body-util.workspace = true

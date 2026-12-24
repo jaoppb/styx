@@ -4,15 +4,17 @@ mod http_fetcher_tls;
 #[cfg(target_os = "linux")]
 mod local_network;
 mod redirects;
-mod server;
 
+use std::future::pending;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use styx_proto::Name;
 use tokio::net::TcpListener;
 
 use super::*;
 use crate::domain::adlist::ContentType;
-use server::{Answer, FixedResolver, TestServer, HOST};
+use crate::domain::ports::HostResolutionError;
+use test_server::{Answer, FixedResolver, TestServer, HOST};
 
 const TIME_LIMIT: Duration = Duration::from_secs(30);
 const BYTE_LIMIT: usize = 1024;
@@ -221,6 +223,13 @@ async fn a_body_cut_short_is_not_staged() {
         fetch_answer(answer).await,
         "error reading a body from connection: end of file before message length reached",
     );
+
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let without_last_chunk = close(&format!("{head}{:x}\r\n{BODY}\r\n", BODY.len()));
+    assert_failed_with(
+        fetch_answer(without_last_chunk).await,
+        "error reading a body from connection",
+    );
 }
 
 #[tokio::test]
@@ -235,6 +244,30 @@ async fn a_server_that_stops_answering_times_out() {
         let fetched = fetch_within(Duration::from_millis(200), &url, BYTE_LIMIT).await;
         assert_eq!(fetched.unwrap_err(), FetchError::TimedOut, "after {sent:?}");
     }
+}
+
+struct SilentResolver;
+
+impl HostResolver for SilentResolver {
+    async fn resolve(&self, _host: &Name) -> Result<Vec<IpAddr>, HostResolutionError> {
+        pending().await
+    }
+}
+
+#[tokio::test]
+async fn the_time_limit_covers_the_resolution_and_the_tls_handshake() {
+    let time_limit = Duration::from_millis(200);
+    let url = AdlistUrl::parse(&format!("http://{HOST}/list")).unwrap();
+    let fetched = HttpAdlistFetcher::new(SilentResolver, time_limit)
+        .unwrap()
+        .fetch(&url, BYTE_LIMIT)
+        .await;
+    assert_eq!(fetched.unwrap_err(), FetchError::TimedOut);
+
+    let waits_for_a_request = TestServer::start(|_| ok("", BODY)).await;
+    let url = waits_for_a_request.url("https", "/list");
+    let fetched = fetch_within(time_limit, &url, BYTE_LIMIT).await;
+    assert_eq!(fetched.unwrap_err(), FetchError::TimedOut);
 }
 
 /// Read as text, a compressed list would be rejected as one without domains, which says
