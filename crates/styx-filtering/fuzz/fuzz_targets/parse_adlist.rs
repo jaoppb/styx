@@ -15,6 +15,10 @@ fuzz_target!(|data: &[u8]| {
     assert!(parsed.domains().len() <= MAX_DOMAINS);
     let lines = data.split(|byte| *byte == b'\n').count();
     assert!(parsed.skipped_lines() <= lines);
+    assert!(parsed
+        .domains()
+        .windows(2)
+        .all(|pair| pair.first() != pair.last()));
     for domain in parsed.domains() {
         assert!(domain.label_count() >= 2);
         assert!(domain.wire_len() <= 255);

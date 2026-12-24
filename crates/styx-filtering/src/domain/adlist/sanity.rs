@@ -48,7 +48,7 @@ fn as_f64(count: usize) -> f64 {
 /// The checks a staged body must pass, all of them, before it replaces anything.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SanityChecks {
-    /// The fewest valid domains a list may have.
+    /// The fewest distinct valid domains a list may have.
     pub min_valid_domains: usize,
     /// The most domains a body may name, repeats included. It bounds what a list takes once
     /// parsed, which is many times its body when the names are short.
@@ -187,6 +187,26 @@ mod tests {
             })
         );
         assert_eq!(evaluate(50, None).unwrap().domains().len(), 50);
+    }
+
+    #[test]
+    fn a_repeated_domain_counts_once_towards_the_minimum_and_the_collapse() {
+        let too_few = "ads.example.com\n".repeat(50);
+        assert_eq!(
+            SanityChecks::default().evaluate(staged(None, too_few.as_bytes()), None),
+            Err(RejectReason::TooFewValidDomains {
+                found: 1,
+                required: 50
+            })
+        );
+        let collapsed = list_of(100).repeat(10);
+        assert_eq!(
+            SanityChecks::default().evaluate(staged(None, collapsed.as_bytes()), Some(1000)),
+            Err(RejectReason::CountCollapsed {
+                found: 100,
+                previous: 1000
+            })
+        );
     }
 
     #[test]

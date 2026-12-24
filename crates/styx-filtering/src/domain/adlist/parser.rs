@@ -26,18 +26,20 @@ impl ParsedAdlist {
     /// # Errors
     ///
     /// Returns [`RejectReason::TooManyDomains`] as soon as the body names more than
-    /// `max_domains`. A name of three bytes takes about 48 in memory, so a bound on the body
-    /// does not bound its domains.
+    /// `max_domains`, repeats included. A name of three bytes takes about 48 in memory, so a
+    /// bound on the body does not bound its domains.
     pub fn parse(body: &[u8], max_domains: usize) -> Result<Self, RejectReason> {
         let body = without_byte_order_mark(body);
         let mut parsed = Self::default();
         for line in body.split(|byte| *byte == b'\n') {
             parsed.read_line(line, max_domains)?;
         }
+        parsed.drop_repeats();
         Ok(parsed)
     }
 
-    /// Returns the domains, lowercased, in the order of the list.
+    /// Returns the domains, lowercased, each one once. They are sorted, not in the order of
+    /// the list.
     #[must_use]
     pub fn domains(&self) -> &[Name] {
         &self.domains
@@ -53,6 +55,14 @@ impl ParsedAdlist {
     #[must_use]
     pub fn into_domains(self) -> Vec<Name> {
         self.domains
+    }
+
+    /// Leaves each domain once, because the sanity checks count them: a body that repeats one
+    /// name is as empty as a body that holds it once.
+    fn drop_repeats(&mut self) {
+        self.domains
+            .sort_unstable_by(|left, right| left.as_wire_bytes().cmp(right.as_wire_bytes()));
+        self.domains.dedup();
     }
 
     fn read_line(&mut self, line: &[u8], max_domains: usize) -> Result<(), RejectReason> {
@@ -161,7 +171,9 @@ mod tests {
     fn assert_parses(body: &[u8], domains: &[&str], skipped_lines: usize) {
         let parsed = ParsedAdlist::parse(body, usize::MAX).unwrap();
         let text = String::from_utf8_lossy(body);
-        assert_eq!(parsed.domains(), names(domains), "{text:?}");
+        let mut expected = names(domains);
+        expected.sort_unstable_by(|left, right| left.as_wire_bytes().cmp(right.as_wire_bytes()));
+        assert_eq!(parsed.domains(), expected, "{text:?}");
         assert_eq!(parsed.skipped_lines(), skipped_lines, "{text:?}");
     }
 
@@ -271,6 +283,12 @@ mod tests {
         let body = b"example.com##.banner\nexample.com#@#.ad\n||ads.example.com^\n\
             @@||example.com^\nexample.com,example.net##.ad\n";
         assert_parses(body, &[], 5);
+    }
+
+    #[test]
+    fn a_domain_listed_twice_is_kept_once_and_no_line_of_it_is_skipped() {
+        let body = b"b.example.com\n0.0.0.0 a.example.com B.example.com\nb.example.com.\n";
+        assert_parses(body, &["a.example.com", "b.example.com"], 0);
     }
 
     #[test]
