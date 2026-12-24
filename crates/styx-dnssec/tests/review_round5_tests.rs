@@ -186,11 +186,7 @@ async fn a_sha1_ds_beside_a_sha256_ds_vouches_for_nothing() {
     let other = ZoneKey::generate(&name("example."));
     let ds = vec![
         example.ds_record(),
-        record(
-            &name("example."),
-            RecordType::DS,
-            RData::Ds(other.ds(DIGEST_SHA1)),
-        ),
+        record(&name("example."), RData::Ds(other.ds(DIGEST_SHA1))),
     ];
     let ds_signatures = vec![root.sign(&ds)];
     let keys = vec![example.dnskey_record(), other.dnskey_record()];
@@ -330,11 +326,7 @@ async fn a_ds_with_an_unknown_digest_type_is_insecure() {
     let example = ZoneKey::generate(&name("example."));
     let unknown_digest =
         styx_proto::domain::rdata::DsRdata::new(example.key_tag(), 15, 99, vec![0x5A; 32]);
-    let ds = vec![record(
-        &name("example."),
-        RecordType::DS,
-        RData::Ds(unknown_digest),
-    )];
+    let ds = vec![record(&name("example."), RData::Ds(unknown_digest))];
     let ds_signatures = vec![root.sign(&ds)];
     let source = InMemoryChainSource::new();
     source.insert_cut(root.apex_cut());

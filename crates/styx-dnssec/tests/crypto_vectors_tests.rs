@@ -108,11 +108,7 @@ fn rsa_sign(
         &mut signature,
     )
     .unwrap();
-    record(
-        &first.owner,
-        RecordType::RRSIG,
-        RData::Rrsig(template(signature)),
-    )
+    record(&first.owner, RData::Rrsig(template(signature)))
 }
 
 fn flip_first_signature_byte(sig_record: &mut ResourceRecord) {
@@ -144,7 +140,7 @@ async fn run_rsa_chain_check(pkcs8_hex: &str, rfc3110_hex: &str) {
         DnssecAlgorithm::RSASHA256.value(),
         decode_hex(rfc3110_hex),
     );
-    let dnskey_rr = record(&root, RecordType::DNSKEY, RData::Dnskey(dnskey.clone()));
+    let dnskey_rr = record(&root, RData::Dnskey(dnskey.clone()));
     let dnskey_sig = rsa_sign(&root, &pair, &dnskey, std::slice::from_ref(&dnskey_rr));
 
     let source = InMemoryChainSource::new();

@@ -5,14 +5,13 @@
 
 use styx_dnssec::domain::denial::DenialProof;
 pub use styx_dnssec::test_util::{
-    a_record, bitmap, clock, clock_at, name, nsec, nsec3_chain, ZoneKey, EXPIRATION, INCEPTION, NOW,
+    a_record, bitmap, clock, clock_at, name, nsec, nsec3_chain, record, ZoneKey, EXPIRATION,
+    INCEPTION, NOW,
 };
 use styx_dnssec::{
     Delegation, InMemoryChainSource, TrustAnchor, TrustAnchorSource, TrustAnchors, ZoneCutMaterial,
 };
-use styx_proto::{
-    Header, Message, Name, Opcode, Question, RData, RecordClass, RecordType, ResourceRecord, Ttl,
-};
+use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType};
 
 pub const ED25519: u8 = 15;
 pub const DIGEST_SHA1: u8 = 1;
@@ -20,16 +19,6 @@ pub const DIGEST_SHA256: u8 = 2;
 
 pub fn base32hex_encode(input: &[u8]) -> String {
     data_encoding::BASE32_DNSSEC.encode(input)
-}
-
-pub fn record(owner: &Name, rtype: RecordType, rdata: RData) -> ResourceRecord {
-    ResourceRecord::new(
-        owner.clone(),
-        rtype,
-        RecordClass::In,
-        Ttl::from_secs(300),
-        rdata,
-    )
 }
 
 pub fn query(qname: &Name, qtype: RecordType) -> Message {

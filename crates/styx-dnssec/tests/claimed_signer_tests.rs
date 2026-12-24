@@ -218,11 +218,7 @@ async fn a_forged_answer_claiming_an_ancestor_signer_is_bogus() {
 async fn an_authority_rrset_is_accepted_through_its_claimed_signer() {
     let zones = Signed::new();
     let answer = a_record(&name("www.example."), 1);
-    let authority = record(
-        &name("ns.a.b.c.example."),
-        RecordType::NS,
-        RData::Ns(name("ns1.example.")),
-    );
+    let authority = record(&name("ns.a.b.c.example."), RData::Ns(name("ns1.example.")));
     let mut message = query(&name("www.example."), RecordType::A);
     message
         .answers
@@ -251,12 +247,10 @@ async fn an_authority_rrset_whose_claim_fails_falls_back_to_the_full_descent() {
     let answer = a_record(&name("www.example."), 1);
     let authority = record(
         &name("ns.unsigned.example."),
-        RecordType::NS,
         RData::Ns(name("ns1.unsigned.example.")),
     );
     let stale_authority = record(
         &name("ns.unsigned.example."),
-        RecordType::NS,
         RData::Ns(name("ns2.unsigned.example.")),
     );
     let mut message = query(&name("www.example."), RecordType::A);
@@ -526,7 +520,6 @@ async fn a_wildcard_expansion_in_the_authority_section_is_bogus() {
     zones.source.inner.record_not_a_cut(expanded_owner.clone());
     let expanded = record(
         &expanded_owner,
-        RecordType::TXT,
         RData::Txt(TxtRdata::new(vec![CharacterString::new(b"moved".to_vec())])),
     );
     let covering = nsec(
