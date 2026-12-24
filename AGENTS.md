@@ -125,7 +125,8 @@ styx/
 │   │   │   ├── domain/         # Domain logic, circuit breaker, health, ports/ (filter,
 │   │   │   │                   # local, observer, validation), signature_lifetime, cache/
 │   │   │   │                   # (admission, CacheCapacity: per-shard split and byte floor),
-│   │   │   │                   # tls/ ([tls] values, serving identity, SPKI pin, cert ports)
+│   │   │   │                   # tls/ ([tls] values, serving identity, SPKI pin, cert ports),
+│   │   │   │                   # locally_served (RFC 6303 zones, localhost, DoH canary)
 │   │   │   ├── application/    # Pipeline, selection strategies, probe scheduler,
 │   │   │   │                   # CacheStage (validates main-pool answers), NoValidation,
 │   │   │   │                   # [cache] and [tls] config, CertificateProvisioner
