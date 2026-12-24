@@ -93,18 +93,9 @@ where
         }
     }
 
-    /// What the chain needs of `zone`: held already, or fetched now.
-    pub async fn material_for(&self, zone: &Name) -> Fetched {
-        self.material(zone, AcceptedDs::PushedOrPulled).await
-    }
-
-    /// [`material_for`](Self::material_for) `zone` with no pushed DS in it, even one held or
-    /// taken by a fetch in flight.
-    pub async fn pulled_material_for(&self, zone: &Name) -> Fetched {
-        self.material(zone, AcceptedDs::PulledOnly).await
-    }
-
-    async fn material(&self, zone: &Name, accepted: AcceptedDs) -> Fetched {
+    /// What the chain needs of `zone`: held already, or fetched now. Material built on a DS
+    /// RRset not `accepted` is passed over, whether it is held or being fetched.
+    pub async fn material(&self, zone: &Name, accepted: AcceptedDs) -> Fetched {
         if let Some(fetched) = self.fetcher.held(zone, accepted) {
             return fetched;
         }

@@ -182,10 +182,7 @@ where
     C: Clock,
 {
     async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
-        let found = match self.accepted {
-            AcceptedDs::PushedOrPulled => self.source.material_for(zone).await?,
-            AcceptedDs::PulledOnly => self.source.pulled_material_for(zone).await?,
-        };
+        let found = self.source.material(zone, self.accepted).await?;
         self.zones
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

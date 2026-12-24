@@ -11,6 +11,7 @@ use styx_resolution::{Do53Forwarder, OrderedFailover};
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
 use super::PoolChainSource;
+use crate::dnssec::material_cache::{AcceptedDs, Fetched};
 use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::pushed::PushedReferrals;
 use crate::dnssec::test_log;
@@ -56,6 +57,11 @@ impl Fixture {
         push_referral(&self.pushed, referral(parent, child, ds));
     }
 
+    /// What a first validation gets for `zone`.
+    async fn material(&self, zone: &Name) -> Fetched {
+        self.source.material(zone, AcceptedDs::PushedOrPulled).await
+    }
+
     fn asked(&self) -> Vec<(String, RecordType)> {
         self.upstream
             .received()
@@ -77,12 +83,7 @@ async fn an_anchored_zone_is_an_apex_with_its_signed_dnskey_rrset() {
     let root = zone_key(".");
     let fixture = Fixture::boot(delegation_script(&root, &zone_key("com.")), &root).await;
 
-    let material = fixture
-        .source
-        .material_for(&Name::root())
-        .await
-        .unwrap()
-        .material;
+    let material = fixture.material(&Name::root()).await.unwrap().material;
 
     let Delegation::Apex { dnskey } = material.delegation else {
         panic!("expected an apex, got {:?}", material.delegation);
@@ -102,12 +103,7 @@ async fn a_signed_ds_rrset_makes_a_secure_delegation_with_the_child_dnskey() {
     let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
 
-    let material = fixture
-        .source
-        .material_for(&com.zone)
-        .await
-        .unwrap()
-        .material;
+    let material = fixture.material(&com.zone).await.unwrap().material;
 
     let Delegation::Signed { ds, dnskey } = material.delegation else {
         panic!(
@@ -134,12 +130,7 @@ async fn the_parents_signed_nsec_without_ds_makes_an_unsigned_delegation() {
         .denial("insecure.", RecordType::DS, proof);
     let fixture = Fixture::boot(script, &root).await;
 
-    let material = fixture
-        .source
-        .material_for(&insecure)
-        .await
-        .unwrap()
-        .material;
+    let material = fixture.material(&insecure).await.unwrap().material;
 
     let Delegation::Unsigned { signatures, .. } = material.delegation else {
         panic!(
@@ -161,7 +152,7 @@ async fn the_parents_opt_out_nsec3_makes_an_unsigned_delegation() {
         .denial("nx.com.", RecordType::DS, proof);
     let fixture = Fixture::boot(script, &zone_key(".")).await;
 
-    let material = fixture.source.material_for(&nx).await.unwrap().material;
+    let material = fixture.material(&nx).await.unwrap().material;
 
     let Delegation::Unsigned { signatures, .. } = material.delegation else {
         panic!(
@@ -188,7 +179,7 @@ async fn a_name_whose_nsec_lists_no_ns_is_not_a_zone_cut() {
         .denial("www.com.", RecordType::DS, proof);
     let fixture = Fixture::boot(script, &root).await;
 
-    let material = fixture.source.material_for(&www).await.unwrap().material;
+    let material = fixture.material(&www).await.unwrap().material;
 
     assert_eq!(material.delegation, Delegation::NotACut);
     let logged = test_log::logged_at_debug();
@@ -210,7 +201,7 @@ async fn a_signed_denial_that_mixes_nsec_and_nsec3_is_unavailable_but_not_stripp
         .denial("nx.com.", RecordType::DS, mixed);
     let fixture = Fixture::boot(script, &zone_key(".")).await;
 
-    let material = fixture.source.material_for(&nx).await;
+    let material = fixture.material(&nx).await;
 
     assert_eq!(material, Err(ChainSourceError::Unavailable(nx)));
     let logged = test_log::logged_at_debug();
@@ -266,7 +257,7 @@ async fn a_reply_stripped_of_dnssec_records_is_an_error_not_an_unsigned_zone() {
     ] {
         let fixture = Fixture::boot(script, &root).await;
 
-        let material = fixture.source.material_for(zone).await;
+        let material = fixture.material(zone).await;
 
         let unavailable = Err(ChainSourceError::Unavailable(zone.clone()));
         assert_eq!(material, unavailable, "{case}");
@@ -279,8 +270,8 @@ async fn fetched_material_is_kept_for_the_next_validation() {
     let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
 
-    let first = fixture.source.material_for(&com.zone).await.unwrap();
-    let second = fixture.source.material_for(&com.zone).await.unwrap();
+    let first = fixture.material(&com.zone).await.unwrap();
+    let second = fixture.material(&com.zone).await.unwrap();
 
     assert_eq!(first, second);
     assert_eq!(fixture.upstream.received().len(), 2);
@@ -294,11 +285,10 @@ async fn concurrent_misses_for_one_zone_share_one_fetch() {
     let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
 
-    let source = &fixture.source;
     let (first, second, third) = tokio::join!(
-        source.material_for(&com.zone),
-        source.material_for(&com.zone),
-        source.material_for(&com.zone),
+        fixture.material(&com.zone),
+        fixture.material(&com.zone),
+        fixture.material(&com.zone),
     );
 
     assert!(first.is_ok());
@@ -314,12 +304,12 @@ async fn a_failed_fetch_is_remembered_for_a_few_seconds() {
     let fixture = Fixture::boot(ZoneScript::new().origin(".", 300), &root).await;
     let root_zone = Name::root();
 
-    assert!(fixture.source.material_for(&root_zone).await.is_err());
-    assert!(fixture.source.material_for(&root_zone).await.is_err());
+    assert!(fixture.material(&root_zone).await.is_err());
+    assert!(fixture.material(&root_zone).await.is_err());
     assert_eq!(fixture.upstream.received().len(), 1);
 
     fixture.clock.advance(Duration::from_secs(5));
-    assert!(fixture.source.material_for(&root_zone).await.is_err());
+    assert!(fixture.material(&root_zone).await.is_err());
     assert_eq!(fixture.upstream.received().len(), 2);
 }
 
@@ -331,9 +321,9 @@ async fn oversized_material_is_unavailable_and_remembered_as_a_failure() {
     let com = zone_key("com.").padded(MAX_MATERIAL.get());
     let fixture = Fixture::boot(delegation_script(&root, &com).truncate_udp(), &root).await;
 
-    let first = fixture.source.material_for(&com.zone).await;
+    let first = fixture.material(&com.zone).await;
     let queries = fixture.asked().len();
-    let second = fixture.source.material_for(&com.zone).await;
+    let second = fixture.material(&com.zone).await;
 
     let unavailable = Err(ChainSourceError::Unavailable(com.zone.clone()));
     assert!(test_log::logged_at_debug().contains("chain material too large"));
@@ -352,7 +342,7 @@ async fn an_oversized_apex_is_unavailable() {
     )
     .await;
 
-    let apex = fixture.source.material_for(&Name::root()).await;
+    let apex = fixture.material(&Name::root()).await;
 
     assert_eq!(apex, Err(ChainSourceError::Unavailable(Name::root())));
     assert!(test_log::logged_at_debug().contains("chain material too large"));
@@ -364,7 +354,7 @@ async fn a_fetch_logs_under_a_span_naming_its_zone() {
     let root = zone_key(".");
     let fixture = Fixture::boot(ZoneScript::new().origin(".", 300), &root).await;
 
-    assert!(fixture.source.material_for(&Name::root()).await.is_err());
+    assert!(fixture.material(&Name::root()).await.is_err());
 
     let logged = test_log::logged_at_debug();
     assert!(logged.contains("chain_fetch{zone=.}"), "{logged}");
@@ -392,12 +382,7 @@ async fn a_stray_denial_rrsig_listed_first_does_not_hide_an_unsigned_delegation(
         .denial("insecure.", RecordType::DS, authority);
     let fixture = Fixture::boot(script, &root).await;
 
-    let material = fixture
-        .source
-        .material_for(&insecure)
-        .await
-        .unwrap()
-        .material;
+    let material = fixture.material(&insecure).await.unwrap().material;
 
     assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
 }

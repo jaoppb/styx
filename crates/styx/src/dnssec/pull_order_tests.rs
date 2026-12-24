@@ -8,7 +8,6 @@ use styx_proto::Question;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::dnssec::material_cache::AcceptedDs;
 use crate::dnssec::test_support::{forwarder_to, pool_of};
 use crate::dnssec::zone_flights::ZoneFlights;
 
@@ -64,7 +63,11 @@ async fn a_dnskey_answered_before_the_ds_still_makes_a_secure_delegation() {
         Nsec3IterationsCap::DEFAULT,
     );
 
-    let material = source.material_for(&com.zone).await.unwrap().material;
+    let material = source
+        .material(&com.zone, AcceptedDs::PushedOrPulled)
+        .await
+        .unwrap()
+        .material;
 
     let expected = Delegation::Signed {
         ds: SignedRrset::new(vec![com.ds_record()], vec![root.sign(&[com.ds_record()])]),
@@ -101,7 +104,7 @@ async fn a_fetch_refused_for_want_of_a_slot_is_not_remembered_as_a_failure() {
                 held_outcome
             }),
         async {
-            let refused = source.material_for(&com.zone).await;
+            let refused = source.material(&com.zone, AcceptedDs::PushedOrPulled).await;
             release.notify_one();
             refused
         },
@@ -109,5 +112,8 @@ async fn a_fetch_refused_for_want_of_a_slot_is_not_remembered_as_a_failure() {
     assert_eq!(refused, unavailable(&com.zone));
     assert_eq!(fixture.asked(), []);
 
-    assert!(source.material_for(&com.zone).await.is_ok());
+    assert!(source
+        .material(&com.zone, AcceptedDs::PushedOrPulled)
+        .await
+        .is_ok());
 }

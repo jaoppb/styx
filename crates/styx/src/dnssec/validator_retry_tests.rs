@@ -8,6 +8,7 @@ use styx_proto::Ttl;
 use tokio::sync::Notify;
 
 use super::*;
+use crate::dnssec::material_cache::AcceptedDs;
 use crate::dnssec::test_support::{forwarder_to, pool_of};
 
 /// Reports the first two DNSKEY queries for `com.`, and holds the second one back until it is
@@ -105,10 +106,12 @@ async fn a_retry_does_not_join_a_fetch_that_still_holds_the_pushed_ds() {
     // Joins the fetch `misled` waits for, which has published its result once this returns.
     assert!(validator
         .source
-        .material_for(&fixture.com.zone)
+        .material(&fixture.com.zone, AcceptedDs::PushedOrPulled)
         .await
         .is_ok());
-    let mut other = pin!(validator.source.material_for(&fixture.com.zone));
+    let mut other = pin!(validator
+        .source
+        .material(&fixture.com.zone, AcceptedDs::PushedOrPulled));
     tokio::select! {
         biased;
         () = upstream.second_asked.notified() => {}
