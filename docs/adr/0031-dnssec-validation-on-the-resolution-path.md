@@ -100,18 +100,19 @@ another root would turn the public zone of that name Bogus.
 **Material is kept before it is authenticated, and trusted less once it fails.** Only the
 validator can authenticate it, so the chain source bounds it instead. Pushed and fetched
 material lives for the least of its TTLs, its RRSIGs' original TTLs, the time to its
-earliest signature expiration (RFC 4035 §5.3.3) and one hour. Fetched material whose
+earliest signature expiration (RFC 4035 §5.3.3) and one hour. A pushed DS is timed from
+the push, and material built on it ends when that DS does. Fetched material whose
 signature has already expired is kept for its TTL or 60 s, whichever is less, so a broken
 zone is not fetched for every query. When a validation ends Bogus, everything that
 validation consulted lives 60 s more at most, as unbound's `BOGUS_KEY_TTL` (with `NotACut`
 entries shortened to 5 s so a poisoned non-cut recovers quickly without per-query leaf
 refetches); and if one of its DS RRsets had been pushed, that DS is dropped and the answer
-is validated once more, with the DS of the pool. A failed fetch is remembered for 5 s (RFC
-9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. A pushed DS with no DNSKEY
-RRset to match it is dropped at once, and the pool is asked for the DS. When the DNSKEY
-query gets no usable reply (none at all, or only a SERVFAIL, REFUSED or malformed one),
-the pushed DS is kept and the zone counts as a failed fetch: that says nothing against the
-DS.
+is validated once more, with every DS from the pool. A failed fetch is remembered for 5 s
+(RFC 9520 §3.2 asks for 1 s to 5 min), and "not a cut" for 60 s. A pushed DS with no
+DNSKEY RRset to match it is dropped at once, and the pool is asked for the DS. When the
+DNSKEY query gets no usable reply (none at all, or only a SERVFAIL, REFUSED or malformed
+one), the pushed DS is kept and the zone counts as a failed fetch: that says nothing
+against the DS.
 
 **The stores are bounded in octets as well as in zones.** They evict the zone used least
 recently. Whoever runs a signed zone chooses how large its DS and DNSKEY RRsets are, and a
@@ -122,12 +123,14 @@ client makes up cannot push out the root and the TLDs. So have unsigned delegati
 parent whose NSEC3 records opt out proves one at every name that does not exist.
 
 **Concurrent validations share one fetch per zone, and each ends at its request's
-deadline.** The fetch belongs to a detached task that keeps its own result. At most 512
-run at once, since a fetch outlives a client that gives up; past that a zone is
-unavailable. The DS and DNSKEY RRsets of a zone are asked for at the same time. A
-validation that runs out of time is `Indeterminate/ChainMaterialUnavailable`. Under
-`WarnOnly` it gets half of what is left until the deadline, because the verdict decides
-only AD and what is logged, and the answer is already there.
+deadline.** The fetch belongs to a detached task that keeps its own result. A second
+validation takes no pushed DS, so it shares a fetch only with others like it: one already
+in flight may hold the DS just dropped. At most 512 fetches run at once, since a fetch
+outlives a client that gives up; past that a zone is unavailable. The DS and DNSKEY RRsets
+of a zone are asked for at the same time. A validation that runs out of time is
+`Indeterminate/ChainMaterialUnavailable`. Under `WarnOnly` it gets half of what is left
+until the deadline, because the verdict decides only AD and what is logged, and the answer
+is already there.
 
 **The descent stops at the signer the response names.** The validator used to probe every
 label down to the owner, up to 127 DS queries for a name the client chooses. It now walks
