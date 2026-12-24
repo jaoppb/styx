@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DNSSEC validation on every answer from the main pool, forwarded or recursed, against the
+  pinned IANA root anchors. A Secure answer carries AD for a client that set DO or AD,
+  except an NXDOMAIN or NODATA for the name asked itself (not one reached through an alias)
+  served from the cache, which loses it for now (#175); AD from an upstream is never passed
+  on. The failure mode is `WarnOnly` for now and is not configurable: a Bogus or
+  Indeterminate verdict raises a throttled `warn` (with per-answer detail at `debug`) and
+  the answer is served without AD and cached for 5 s at most, until the differential run
+  against unbound has been read. Once it is `HardFail`, a Bogus verdict is SERVFAIL, and so
+  is an Indeterminate one unless no trust anchor covers the name (`NoPathToAnchor`); a
+  client that set CD gets the answer without AD instead. A Secure answer is never cached
+  past its signatures' expiration, and its TTL is cut to the original TTL they sign
+  (`ttl_floor_secs` still applies). Answers from a conditional route are not validated. See
+  ADR 0031.
 - DNS over TLS and DNS over HTTPS (HTTP/2, `GET` and `POST`) listeners, configured in a new
   `[tls]` section and off by default. They answer through the same pipeline as UDP and TCP.
   An operator certificate is named with `cert_path` and `key_path`; without them styx
@@ -45,12 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   main pool. The longest matching domain wins, answers are cached as usual, and a name
   whose forwarders all fail gets SERVFAIL rather than leaking to the main pool.
 - styx answers locally served names itself, without caching the reply. They used to be
-  forwarded to the upstream like any other name: reverse lookups in the RFC 6303 zones
+  forwarded to the upstream like any other name: names below the RFC 6303 reverse zones
   (private, loopback, link-local and documentation addresses) now get NXDOMAIN,
   `localhost` and the names below it get `127.0.0.1` and `::1`, and `*.invalid` gets
-  NXDOMAIN. A reverse zone covered by an `[[upstream.conditional]]` entry still goes to
-  that entry's forwarders; that per-zone entry is the only way to opt out, as there is no
-  switch that turns the RFC 6303 zones off.
+  NXDOMAIN. The zones themselves answer SOA and NS, and NODATA for other types. A reverse
+  zone covered by an `[[upstream.conditional]]` entry still goes to that entry's
+  forwarders, and a name between it and the RFC 6303 zone above gets NODATA. That per-zone
+  entry is the only way to opt out, as there is no switch that turns the RFC 6303 zones
+  off.
 - `use-application-dns.net` is answered NXDOMAIN, so Firefox keeps its default DNS over
   HTTPS off and keeps resolving through styx. `doh_canary = false` at the top of
   `styx.toml` forwards the name instead.
@@ -72,6 +87,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `CacheStage::new` is gone from `styx-resolution`. It ignored the `[cache]`
   TTL bounds; build the stage with `CacheStage::from_config`, passing
   `&CacheConfig::default()` for the defaults `new` used.
+- A reply carries AD only when the query set DO or AD (RFC 6840 §5.8), cache hits
+  included.
+- Forwarders now ask every upstream query with DO=1, whatever the client sent, so
+  answers from a signed zone carry their RRSIG, NSEC and NSEC3 records. Those of the main
+  pool also set CD=1: an upstream that validates no longer answers SERVFAIL for data it
+  judges bogus, and until styx's own failure mode is `HardFail` that data reaches clients,
+  without AD. Those of a conditional route send CD=0 and keep the refusal. A client that
+  sent DO=0 gets them stripped from the reply, live or cached, except the type it asked
+  for, and every reply's OPT carries the client's own DO bit.
 - **Breaking:** `ServerConfig` gains the public field `doh_canary`, so a struct literal of
   it stops compiling, and `AnswerSource` and `ForgedSource` gain a `LocallyServed`
   variant, so an exhaustive `match` on either fails to compile until it handles it.

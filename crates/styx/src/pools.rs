@@ -11,8 +11,8 @@ use styx_resolution::{
     UpstreamPool,
 };
 
+use crate::recursion_wiring::RecursionWiring;
 use crate::upstream::PoolUpstream;
-use crate::RecursionWiring;
 
 pub type ConcretePool = UpstreamPool<ConfiguredStrategy, PoolUpstream, SystemClock>;
 
@@ -21,6 +21,32 @@ pub type ConcretePool = UpstreamPool<ConfiguredStrategy, PoolUpstream, SystemClo
 pub struct Pools {
     pub main: Arc<ConcretePool>,
     pub conditional: ConditionalRoutes<Arc<ConcretePool>>,
+}
+
+/// What a pool answers, which decides how its members are picked and asked.
+#[derive(Clone, Copy)]
+enum PoolRole {
+    /// Every name no conditional route takes. Styx validates these answers.
+    Main,
+    /// The domains of one conditional route. Styx does not validate these answers, so a
+    /// member that validates must stay free to refuse one.
+    Conditional,
+}
+
+impl PoolRole {
+    fn strategy(self, pool_config: &PoolConfig) -> StrategyName {
+        match self {
+            Self::Main => pool_config.strategy,
+            Self::Conditional => StrategyName::OrderedFailover,
+        }
+    }
+
+    fn forwarder(self, forwarder: Do53Forwarder<SystemClock>) -> Do53Forwarder<SystemClock> {
+        match self {
+            Self::Main => forwarder.with_checking_disabled(),
+            Self::Conditional => forwarder,
+        }
+    }
 }
 
 impl Pools {
@@ -33,7 +59,7 @@ impl Pools {
             main: build_pool(
                 pool_config,
                 &pool_config.members,
-                pool_config.strategy,
+                PoolRole::Main,
                 recursion,
                 clock,
             )?,
@@ -57,18 +83,22 @@ impl Pools {
 fn build_upstream(
     member_cfg: &UpstreamConfig,
     id: &UpstreamId,
+    role: PoolRole,
     recursion: &RecursionWiring,
     clock: &Arc<SystemClock>,
 ) -> anyhow::Result<PoolUpstream> {
     match member_cfg.kind {
-        UpstreamKind::Forwarder => Ok(PoolUpstream::Forwarder(Do53Forwarder::new(
-            id.clone(),
-            member_cfg.addr,
-            member_cfg.edns_buffer,
-            member_cfg.timeouts.udp,
-            member_cfg.timeouts.tcp,
-            Arc::clone(clock),
-        ))),
+        UpstreamKind::Forwarder => {
+            let forwarder = Do53Forwarder::new(
+                id.clone(),
+                member_cfg.addr,
+                member_cfg.edns_buffer,
+                member_cfg.timeouts.udp,
+                member_cfg.timeouts.tcp,
+                Arc::clone(clock),
+            );
+            Ok(PoolUpstream::Forwarder(role.forwarder(forwarder)))
+        }
         UpstreamKind::Recursor => Ok(PoolUpstream::Recursor(Arc::new(
             recursion.recursor(id.clone(), clock)?,
         ))),
@@ -79,21 +109,21 @@ fn build_upstream(
 fn build_pool(
     pool_config: &PoolConfig,
     members_config: &[UpstreamConfig],
-    strategy: StrategyName,
+    role: PoolRole,
     recursion: &RecursionWiring,
     clock: &Arc<SystemClock>,
 ) -> anyhow::Result<Arc<ConcretePool>> {
     let mut members = Vec::with_capacity(members_config.len());
     for member_cfg in members_config {
         let id = UpstreamId::new(member_cfg.name.as_str());
-        let upstream = build_upstream(member_cfg, &id, recursion, clock)?;
+        let upstream = build_upstream(member_cfg, &id, role, recursion, clock)?;
         let canary = member_cfg
             .canary
             .clone()
             .unwrap_or_else(|| CanaryConfig::for_kind(member_cfg.kind));
         members.push(PoolMember::new(id, upstream, member_cfg.weight, canary));
     }
-    let strategy = ConfiguredStrategy::from_name(strategy);
+    let strategy = ConfiguredStrategy::from_name(role.strategy(pool_config));
     Ok(Arc::new(UpstreamPool::new(
         members,
         strategy,
@@ -115,7 +145,7 @@ fn build_conditional_routes(
         let target = build_pool(
             pool_config,
             &entry.members,
-            StrategyName::OrderedFailover,
+            PoolRole::Conditional,
             recursion,
             clock,
         )?;
@@ -125,4 +155,36 @@ fn build_conditional_routes(
         });
     }
     Ok(ConditionalRoutes::new(routes))
+}
+
+#[cfg(test)]
+mod tests {
+    use styx_resolution::ServerConfig;
+
+    use super::*;
+
+    /// A local domain's forwarders are listed in the order to try them, whatever the main
+    /// pool does with its own.
+    #[test]
+    fn only_the_main_pool_follows_the_configured_strategy() {
+        let config = ServerConfig::from_toml_str(
+            r#"
+[upstream]
+strategy = "race"
+
+[[upstream.members]]
+name = "main"
+kind = "forwarder"
+addr = "192.0.2.1:53"
+"#,
+        )
+        .expect("the pool parses");
+        let pool_config = config.upstream.expect("the file has a pool");
+
+        assert_eq!(PoolRole::Main.strategy(&pool_config), StrategyName::Race);
+        assert_eq!(
+            PoolRole::Conditional.strategy(&pool_config),
+            StrategyName::OrderedFailover
+        );
+    }
 }

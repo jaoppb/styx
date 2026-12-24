@@ -15,7 +15,8 @@
 //!
 //! Compared per name: the RCODE, and the answer section as a set of
 //! `owner TYPE rdata` (TTLs and RRSIGs excluded — TTLs differ by cache age, and
-//! there is no validator yet). The AD bit is the next phase's criterion.
+//! this run compares recursion, not validation). The AD bit belongs to the DNSSEC
+//! corpus, `crates/styx-dnssec/differential/corpus.txt`.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
