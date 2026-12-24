@@ -329,7 +329,8 @@ async fn a_stale_list_ages_from_its_first_rejection_until_it_recovers() {
             list: FIRST,
             reason: RejectReason::TooFewValidDomains {
                 found: 3,
-                required: 50
+                required: 50,
+                skipped_lines: 0
             },
             since: failed_at,
             last_good_at: Some(accepted_at),

@@ -28,7 +28,7 @@ pub enum RejectReason {
     /// The body never arrived whole.
     #[error(transparent)]
     Fetch(#[from] FetchError),
-    /// The source declared an HTML page.
+    /// The source declared an HTML page, with this media type.
     #[error("the source returned an HTML page (content type `{0}`), not a list")]
     HtmlContentType(String),
     /// The body starts like an HTML or XML document, whatever type was declared.
@@ -41,12 +41,18 @@ pub enum RejectReason {
         limit: usize,
     },
     /// Too few lines of the body hold a domain.
-    #[error("the list has {found} valid domains, and at least {required} are required")]
+    #[error(
+        "the list has {found} valid domains and {skipped_lines} lines without one, \
+         and at least {required} domains are required"
+    )]
     TooFewValidDomains {
         /// Domains found in the body.
         found: usize,
         /// The minimum a list must have.
         required: usize,
+        /// Lines that gave no domain. Many of them mean a format this parser does not read,
+        /// and none means an empty list.
+        skipped_lines: usize,
     },
     /// The list lost too many domains since the last good copy.
     #[error("the list fell from {previous} to {found} valid domains")]

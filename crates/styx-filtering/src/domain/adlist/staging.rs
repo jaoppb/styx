@@ -13,16 +13,17 @@ impl ContentType {
         Self(value)
     }
 
-    /// Returns the value as declared.
+    /// Returns the media type without its parameters. The source controls the whole value, so
+    /// this is the only part of it worth showing.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub fn essence(&self) -> &str {
+        self.0.split(';').next().unwrap_or_default().trim()
     }
 
     /// Returns true for the media types of an HTML page, whatever their parameters.
     #[must_use]
     pub fn is_html(&self) -> bool {
-        let essence = self.0.split(';').next().unwrap_or_default().trim();
+        let essence = self.essence();
         essence.eq_ignore_ascii_case("text/html")
             || essence.eq_ignore_ascii_case("application/xhtml+xml")
     }

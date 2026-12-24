@@ -85,7 +85,7 @@ impl SanityChecks {
         previous_count: Option<usize>,
     ) -> Result<ParsedAdlist, RejectReason> {
         if let Some(declared) = buffer.content_type().filter(|kind| kind.is_html()) {
-            return Err(RejectReason::HtmlContentType(declared.as_str().to_owned()));
+            return Err(RejectReason::HtmlContentType(declared.essence().to_owned()));
         }
         if starts_like_markup(buffer.bytes()) {
             return Err(RejectReason::HtmlBodySniffed);
@@ -96,6 +96,7 @@ impl SanityChecks {
             return Err(RejectReason::TooFewValidDomains {
                 found,
                 required: self.min_valid_domains,
+                skipped_lines: parsed.skipped_lines(),
             });
         }
         match previous_count {
@@ -140,16 +141,18 @@ mod tests {
 
     #[test]
     fn a_body_served_as_html_is_rejected_even_when_it_holds_a_full_list() {
-        for declared in [
-            "text/html",
-            "Text/HTML; charset=utf-8",
-            "application/xhtml+xml",
+        let long_parameter = format!("text/html; {}", "x".repeat(4096));
+        for (declared, reported) in [
+            ("text/html", "text/html"),
+            ("Text/HTML ; charset=utf-8", "Text/HTML"),
+            ("application/xhtml+xml", "application/xhtml+xml"),
+            (long_parameter.as_str(), "text/html"),
         ] {
             let verdict = SanityChecks::default()
                 .evaluate(staged(Some(declared), list_of(100).as_bytes()), None);
             assert_eq!(
                 verdict,
-                Err(RejectReason::HtmlContentType(declared.to_owned()))
+                Err(RejectReason::HtmlContentType(reported.to_owned()))
             );
         }
     }
@@ -183,7 +186,8 @@ mod tests {
             evaluate(49, None),
             Err(RejectReason::TooFewValidDomains {
                 found: 49,
-                required: 50
+                required: 50,
+                skipped_lines: 0
             })
         );
         assert_eq!(evaluate(50, None).unwrap().domains().len(), 50);
@@ -196,7 +200,8 @@ mod tests {
             SanityChecks::default().evaluate(staged(None, too_few.as_bytes()), None),
             Err(RejectReason::TooFewValidDomains {
                 found: 1,
-                required: 50
+                required: 50,
+                skipped_lines: 0
             })
         );
         let collapsed = list_of(100).repeat(10);
@@ -220,9 +225,14 @@ mod tests {
 
         let mut body = list_of(49);
         body.push_str("not a domain\n");
-        assert!(SanityChecks::default()
-            .evaluate(staged(None, body.as_bytes()), None)
-            .is_err());
+        assert_eq!(
+            SanityChecks::default().evaluate(staged(None, body.as_bytes()), None),
+            Err(RejectReason::TooFewValidDomains {
+                found: 49,
+                required: 50,
+                skipped_lines: 1
+            })
+        );
     }
 
     #[test]
