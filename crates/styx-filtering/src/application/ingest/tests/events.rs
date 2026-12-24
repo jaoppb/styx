@@ -1,4 +1,4 @@
-//! What the operator reads in the log when a list or the store fails.
+//! What the operator reads in the log when a list is accepted, or when it or the store fails.
 
 use std::fmt;
 
@@ -46,6 +46,22 @@ impl Capture {
         let event = logged.iter().rev().find(|event| event.level == level);
         event.unwrap().fields.clone()
     }
+}
+
+#[tokio::test]
+async fn an_accepted_list_is_logged_with_what_it_blocks_allows_and_skips() {
+    let harness = Harness::new(&[FIRST]);
+    let blocks: String = (0..60)
+        .map(|index| format!("||ads{index}.example.com^\n"))
+        .collect();
+    let body = blocks + "@@||cdn.example.com^\nexample.com##.banner\n/ads.js\n";
+    harness.fetcher.serve(FIRST, body);
+    harness.ingest().await;
+
+    let acceptance = harness.events.latest(Level::INFO);
+    assert_eq!(acceptance["blocked"], "60");
+    assert_eq!(acceptance["allowed"], "1");
+    assert_eq!(acceptance["skipped_lines"], "2");
 }
 
 #[tokio::test]

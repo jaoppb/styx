@@ -7,6 +7,7 @@
 //! carries a [`StaleMarker`] that says why and since when.
 
 mod definition;
+mod domains;
 mod error;
 mod parser;
 mod sanity;
@@ -14,6 +15,7 @@ mod staging;
 mod staleness;
 
 pub use definition::{AdlistDefinition, AdlistId, AdlistSource};
+pub use domains::AdlistDomains;
 pub use error::{CollapseRatioError, FetchError, RejectReason};
 pub use parser::ParsedAdlist;
 pub use sanity::{CollapseRatio, SanityChecks};

@@ -149,8 +149,9 @@ styx/
 │   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion; no
 │   │   │                       # matcher yet)
 │   │   ├── src/
-│   │   │   ├── domain/         # adlist/ (definition, staging buffer, hosts and domain-list
-│   │   │   │                   # parser, sanity checks, last good copy), ports
+│   │   │   ├── domain/         # adlist/ (definition, staging buffer, domains a list names,
+│   │   │   │                   # parser/ by list format: hosts and domains, adblock;
+│   │   │   │                   # sanity checks, last good copy), ports
 │   │   │   ├── application/    # IngestService
 │   │   │   └── infrastructure/ # FileAdlistFetcher
 │   │   └── fuzz/               # cargo-fuzz target: adlist parser

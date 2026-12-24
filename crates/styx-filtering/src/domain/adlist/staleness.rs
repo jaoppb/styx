@@ -3,9 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use styx_proto::Name;
-
-use crate::domain::adlist::{AdlistId, RejectReason};
+use crate::domain::adlist::{AdlistDomains, AdlistId, RejectReason};
 
 /// The last accepted copy of an adlist, in force until another one is accepted.
 ///
@@ -15,17 +13,18 @@ use crate::domain::adlist::{AdlistId, RejectReason};
 pub struct LastKnownGood {
     /// The list this copy belongs to.
     pub list: AdlistId,
-    /// The domains the list blocks, lowercased.
-    pub domains: Arc<[Name]>,
+    /// The domains the list blocks and allows.
+    pub domains: Arc<AdlistDomains>,
     /// When this copy was accepted.
     pub fetched_at: SystemTime,
 }
 
 impl LastKnownGood {
-    /// Returns how many domains the copy holds, which the next ingest is compared to.
+    /// Returns how many domains the copy holds, blocked and allowed together, which the next
+    /// ingest is compared to.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.domains.len()
+        self.domains.count()
     }
 
     /// Returns how long ago the copy was accepted, or zero if the clock stepped back.

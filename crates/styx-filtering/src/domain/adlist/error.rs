@@ -51,7 +51,7 @@ pub enum RejectReason {
         /// The minimum a list must have.
         required: usize,
         /// Lines that gave no domain. Many of them mean a format this parser does not read,
-        /// and none means an empty list.
+        /// or rules it refuses, such as `||zip^`.
         skipped_lines: usize,
     },
     /// The list lost too many domains since the last good copy.

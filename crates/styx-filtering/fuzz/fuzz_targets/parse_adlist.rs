@@ -12,14 +12,12 @@ fuzz_target!(|data: &[u8]| {
     let Ok(parsed) = ParsedAdlist::parse(data, MAX_DOMAINS) else {
         return;
     };
-    assert!(parsed.domains().len() <= MAX_DOMAINS);
+    assert!(parsed.domains().count() <= MAX_DOMAINS);
     let lines = data.split(|byte| *byte == b'\n').count();
     assert!(parsed.skipped_lines() <= lines);
-    assert!(parsed
-        .domains()
-        .windows(2)
-        .all(|pair| pair.first() != pair.last()));
-    for domain in parsed.domains() {
+    let domains = parsed.domains().blocked();
+    assert!(domains.windows(2).all(|pair| pair.first() != pair.last()));
+    for domain in domains {
         assert!(domain.label_count() >= 2);
         assert!(domain.wire_len() <= 255);
         assert_eq!(domain.as_wire_bytes(), domain.to_lowercase_wire());

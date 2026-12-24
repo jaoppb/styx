@@ -7,6 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use styx_core::TestClock;
+use styx_proto::Name;
 
 use super::*;
 use crate::domain::adlist::{AdlistSource, ContentType, FetchError, StagingBuffer};
@@ -269,6 +270,29 @@ async fn an_accepted_list_reports_the_lines_it_skipped() {
 }
 
 #[tokio::test]
+async fn the_domains_a_list_allows_are_kept_apart_from_the_ones_it_blocks() {
+    let harness = Harness::new(&[FIRST]);
+    let blocks: String = (0..50)
+        .map(|index| format!("||ads{index}.example.com^\n"))
+        .collect();
+    let body = format!("{blocks}@@||cdn.example.com^\nexample.com##.banner\n");
+    harness.fetcher.serve(FIRST, body);
+    let ingested = harness.ingest().await.remove(0);
+    let IngestOutcome::Accepted {
+        copy,
+        skipped_lines: 1,
+    } = ingested.outcome
+    else {
+        panic!("one skipped line expected: {ingested:?}");
+    };
+    let cdn = Name::from_ascii("cdn.example.com").unwrap();
+    assert_eq!(copy.domains.blocked().len(), 50);
+    assert!(!copy.domains.blocked().contains(&cdn));
+    assert_eq!(copy.domains.allowed(), [cdn]);
+    assert_eq!(harness.store.stored_count(FIRST), Some(51));
+}
+
+#[tokio::test]
 async fn a_captive_portal_page_changes_nothing_and_stops_no_other_list() {
     let harness = Harness::new(&[FIRST, SECOND]);
     harness.fetcher.serve(FIRST, list_of("ads", 60));
@@ -361,10 +385,18 @@ async fn a_store_outage_fails_the_ingest_and_is_never_a_first_ingest() {
     }
 }
 
-/// The only blocking thread is taken, so checks that run on one have to wait for it, and
-/// checks that run on the runtime's own thread would finish on the first poll.
 #[test]
 fn a_body_is_checked_off_the_thread_that_polls_the_ingest() {
+    let hosts = list_of("ads", 60);
+    let adblock = hosts.replace("0.0.0.0 ", "||").replace(".com", ".com^");
+    for body in [hosts, adblock] {
+        assert_checked_off_the_polling_thread(body);
+    }
+}
+
+/// The only blocking thread is taken, so checks that run on one have to wait for it, and
+/// checks that run on the runtime's own thread would finish on the first poll.
+fn assert_checked_off_the_polling_thread(body: String) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
         .build()
@@ -373,7 +405,7 @@ fn a_body_is_checked_off_the_thread_that_polls_the_ingest() {
     runtime.spawn_blocking(move || held.recv());
 
     let harness = Harness::new(&[FIRST]);
-    harness.fetcher.serve(FIRST, list_of("ads", 60));
+    harness.fetcher.serve(FIRST, body);
     runtime.block_on(async {
         let mut ingest = pin!(harness.ingest());
         tokio::select! {

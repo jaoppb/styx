@@ -1,27 +1,32 @@
-//! Reads an adlist body in hosts format or as a plain list of domains.
+//! Reads an adlist body in hosts format, as a plain list of domains or in adblock syntax.
 //!
 //! The body is untrusted network input. A line that cannot be read is skipped and counted,
 //! never fatal: whether the list as a whole is credible is for
 //! [`SanityChecks`](crate::domain::adlist::SanityChecks) to say.
 
-use std::net::IpAddr;
+mod adblock;
+mod format;
+mod hosts;
+
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use styx_proto::Name;
 
-use crate::domain::adlist::RejectReason;
+use crate::domain::adlist::{AdlistDomains, AdlistId, LastKnownGood, RejectReason};
+use format::AdlistFormat;
 
 const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 
-/// The domains one adlist body blocks, and how many of its lines were skipped.
+/// The domains one adlist body blocks and allows, and how many of its lines were skipped.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParsedAdlist {
-    domains: Vec<Name>,
+    domains: AdlistDomains,
     skipped_lines: usize,
 }
 
 impl ParsedAdlist {
-    /// Parses a body. The format is found line by line: a line whose first field is an IP
-    /// address is a hosts entry, and any other is a domain on its own.
+    /// Parses a body in the format it is written in, which is told from the body itself.
     ///
     /// # Errors
     ///
@@ -31,83 +36,44 @@ impl ParsedAdlist {
     pub fn parse(body: &[u8], max_domains: usize) -> Result<Self, RejectReason> {
         let body = without_byte_order_mark(body);
         let mut parsed = Self::default();
-        for line in body.split(|byte| *byte == b'\n') {
-            parsed.read_line(line, max_domains)?;
+        let mut lines = body.split(|byte| *byte == b'\n');
+        match AdlistFormat::detect(body) {
+            AdlistFormat::HostsOrDomains => {
+                lines.try_for_each(|line| parsed.read_hosts_line(line, max_domains))?;
+            }
+            AdlistFormat::Adblock => {
+                lines.try_for_each(|line| parsed.read_adblock_line(line, max_domains))?;
+            }
         }
-        parsed.drop_repeats();
+        parsed.domains.finish();
         Ok(parsed)
     }
 
-    /// Returns the domains, lowercased, each one once. They are sorted, not in the order of
-    /// the list.
+    /// Returns the domains the list names.
     #[must_use]
-    pub fn domains(&self) -> &[Name] {
+    pub const fn domains(&self) -> &AdlistDomains {
         &self.domains
     }
 
-    /// Returns how many lines, neither blank nor only a comment, gave no domain to block.
+    /// Returns how many lines gave no domain to block or allow. Blank lines, comments and the
+    /// header of an adblock list are not counted.
     #[must_use]
     pub const fn skipped_lines(&self) -> usize {
         self.skipped_lines
     }
 
-    /// Consumes the list and returns its domains.
+    /// Turns an accepted list into the copy that stays in force.
     #[must_use]
-    pub fn into_domains(self) -> Vec<Name> {
-        self.domains
+    pub fn into_last_known_good(self, list: AdlistId, fetched_at: SystemTime) -> LastKnownGood {
+        LastKnownGood {
+            list,
+            domains: Arc::new(self.domains),
+            fetched_at,
+        }
     }
 
-    /// Leaves each domain once, because the sanity checks count them: a body that repeats one
-    /// name is as empty as a body that holds it once.
-    fn drop_repeats(&mut self) {
-        self.domains
-            .sort_unstable_by(|left, right| left.as_wire_bytes().cmp(right.as_wire_bytes()));
-        self.domains.dedup();
-    }
-
-    fn read_line(&mut self, line: &[u8], max_domains: usize) -> Result<(), RejectReason> {
-        let entry = without_comment(line).trim_ascii();
-        if entry.is_empty() {
-            return Ok(());
-        }
-        let domains_before = self.domains.len();
-        if let Ok(text) = std::str::from_utf8(entry) {
-            self.read_entry(text, max_domains)?;
-        }
-        if self.domains.len() == domains_before {
-            self.skipped_lines = self.skipped_lines.saturating_add(1);
-        }
-        Ok(())
-    }
-
-    fn read_entry(&mut self, entry: &str, max_domains: usize) -> Result<(), RejectReason> {
-        let mut fields = entry.split_ascii_whitespace();
-        let Some(first) = fields.next() else {
-            return Ok(());
-        };
-        let Ok(address) = first.parse::<IpAddr>() else {
-            if fields.next().is_some() {
-                return Ok(());
-            }
-            return self.add(parse_domain(first), max_domains);
-        };
-        if !is_sink(address) {
-            return Ok(());
-        }
-        fields
-            .map(parse_domain)
-            .try_for_each(|domain| self.add(domain, max_domains))
-    }
-
-    fn add(&mut self, domain: Option<Name>, max_domains: usize) -> Result<(), RejectReason> {
-        let Some(domain) = domain else {
-            return Ok(());
-        };
-        if self.domains.len() >= max_domains {
-            return Err(RejectReason::TooManyDomains { limit: max_domains });
-        }
-        self.domains.push(domain);
-        Ok(())
+    fn skip_line(&mut self) {
+        self.skipped_lines = self.skipped_lines.saturating_add(1);
     }
 }
 
@@ -115,26 +81,7 @@ pub(super) fn without_byte_order_mark(body: &[u8]) -> &[u8] {
     body.strip_prefix(BYTE_ORDER_MARK).unwrap_or(body)
 }
 
-/// Cuts a comment, which starts the line or follows a space. A marker glued to a name is
-/// not one: an adblock rule such as `example.com##.banner` hides one element of a page, and
-/// cutting it at the `#` would block the whole site.
-fn without_comment(line: &[u8]) -> &[u8] {
-    let mut after_space = true;
-    let start = line.iter().position(|byte| {
-        let starts_comment = after_space && matches!(byte, b'#' | b'!');
-        after_space = byte.is_ascii_whitespace();
-        starts_comment
-    });
-    start.and_then(|end| line.get(..end)).unwrap_or(line)
-}
-
-/// A hosts entry blocks a name by sending it nowhere. One that names a real address, such
-/// as `192.168.1.10 nas.home.arpa`, says where the name is, not that it is blocked.
-const fn is_sink(address: IpAddr) -> bool {
-    address.is_unspecified() || address.is_loopback()
-}
-
-/// Reads a hostname, or returns `None` for a text that is not one a list may block.
+/// Reads a hostname, or returns `None` for a text that is not one a list may name.
 ///
 /// A single label is refused because hosts lists carry the machine's own entries, such as
 /// `127.0.0.1 local`, and a rule covers every name below its own; `localhost.localdomain`
@@ -142,11 +89,12 @@ const fn is_sink(address: IpAddr) -> bool {
 /// because it is an address (`0.0.0.0 0.0.0.0`), never a domain. A name directly under `arpa`,
 /// such as `home.arpa` or `in-addr.arpa`, is refused because it is a zone of the DNS itself:
 /// a rule for it would cover the whole local network or every reverse lookup.
+///
+/// Adblock lists do name single labels on purpose, as `||zip^` for a whole top-level domain.
+/// They are refused all the same: one line of a remote list would block, or allow, every
+/// site under it.
 fn parse_domain(text: &str) -> Option<Name> {
-    let is_hostname = text
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
-    if !is_hostname {
+    if !has_only_hostname_characters(text) {
         return None;
     }
     let name = Name::from_ascii(&text.to_ascii_lowercase()).ok()?;
@@ -160,11 +108,16 @@ fn parse_domain(text: &str) -> Option<Name> {
     (name.label_count() >= fewest_labels && is_public).then_some(name)
 }
 
+fn has_only_hostname_characters(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn names(domains: &[&str]) -> Vec<Name> {
+    pub(super) fn names(domains: &[&str]) -> Vec<Name> {
         domains
             .iter()
             .map(|text| Name::from_ascii(text).unwrap())
@@ -176,7 +129,8 @@ mod tests {
         let text = String::from_utf8_lossy(body);
         let mut expected = names(domains);
         expected.sort_unstable_by(|left, right| left.as_wire_bytes().cmp(right.as_wire_bytes()));
-        assert_eq!(parsed.domains(), expected, "{text:?}");
+        assert_eq!(parsed.domains().blocked(), expected, "{text:?}");
+        assert_eq!(parsed.domains().allowed(), [], "{text:?}");
         assert_eq!(parsed.skipped_lines(), skipped_lines, "{text:?}");
     }
 
@@ -241,7 +195,7 @@ mod tests {
     #[test]
     fn names_are_stored_in_lowercase() {
         let parsed = ParsedAdlist::parse(b"ADS.Example.COM\n", usize::MAX).unwrap();
-        let [name] = parsed.domains() else {
+        let [name] = parsed.domains().blocked() else {
             panic!("one name expected");
         };
         assert_eq!(name.as_wire_bytes(), b"\x03ads\x07example\x03com\x00");
@@ -288,10 +242,15 @@ mod tests {
     }
 
     #[test]
-    fn an_adblock_rule_never_blocks_the_site_it_applies_to() {
+    fn an_adblock_rule_in_a_hosts_list_never_blocks_the_site_it_applies_to() {
         let body = b"example.com##.banner\nexample.com#@#.ad\n||ads.example.com^\n\
-            @@||example.com^\nexample.com,example.net##.ad\n";
-        assert_parses(body, &[], 5);
+            @@||example.com^\nexample.com,example.net##.ad\n\
+            0.0.0.0 a.example.org\n0.0.0.0 b.example.org\n0.0.0.0 c.example.org\n";
+        assert_parses(
+            body,
+            &["a.example.org", "b.example.org", "c.example.org"],
+            5,
+        );
     }
 
     #[test]
@@ -308,7 +267,7 @@ mod tests {
             "a.b\n:: a.c a.d\n",
         ] {
             let parsed = ParsedAdlist::parse(body.as_bytes(), 3).unwrap();
-            assert_eq!(parsed.domains().len(), 3, "{body:?}");
+            assert_eq!(parsed.domains().count(), 3, "{body:?}");
             assert_eq!(
                 ParsedAdlist::parse(body.as_bytes(), 2),
                 Err(RejectReason::TooManyDomains { limit: 2 }),
