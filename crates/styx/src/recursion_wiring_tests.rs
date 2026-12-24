@@ -15,6 +15,7 @@ use styx_recursion::domain::budget::{
 use styx_resolution::ServerConfig;
 
 use super::{MemberRecursion, RecursionWiring};
+use crate::dnssec::{test_log, ReferralSink};
 
 const ROOT_HINTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/named.root");
 
@@ -48,7 +49,8 @@ async fn load_with(query_timeout_secs: u64, recursion: &str) -> anyhow::Result<R
     let server = ServerConfig::from_toml_str(&text).expect("the pool parses");
     let pool = server.upstream.expect("the file has a pool");
     let section = RecursionSection::from_toml_str(&text).expect("[recursion] parses");
-    RecursionWiring::load(section, &pool, server.query_timeout).await
+    let clock = Arc::new(SystemClock::new());
+    RecursionWiring::load(section, &pool, server.query_timeout, &clock).await
 }
 
 async fn load(recursion: &str) -> anyhow::Result<RecursionWiring> {
@@ -97,12 +99,52 @@ addr = "9.9.9.9:53"
     .expect("the pool parses");
     let pool = server.upstream.expect("the file has a pool");
 
-    let wiring = RecursionWiring::load(RecursionSection::default(), &pool, server.query_timeout)
-        .await
-        .expect("nothing to validate or load");
+    let wiring = RecursionWiring::load(
+        RecursionSection::default(),
+        &pool,
+        server.query_timeout,
+        &Arc::new(SystemClock::new()),
+    )
+    .await
+    .expect("nothing to validate or load");
 
     assert!(wiring.configs.is_empty());
     assert!(wiring.hints.is_empty());
+}
+
+/// With nobody to disagree with about the root, a lone recursor's referrals are used.
+#[tokio::test]
+async fn a_single_recursor_pushes_its_referrals_to_the_validators_store() {
+    let text = format!(
+        r#"
+[upstream]
+strategy = "ordered_failover"
+
+[[upstream.members]]
+name = "recursor-a"
+kind = "recursor"
+addr = "0.0.0.0:0"
+
+[recursion]
+root_hints = "{ROOT_HINTS}"
+"#
+    );
+    let server = ServerConfig::from_toml_str(&text).expect("the pool parses");
+    let pool = server.upstream.expect("the file has a pool");
+    let section = RecursionSection::from_toml_str(&text).expect("[recursion] parses");
+    let clock = Arc::new(SystemClock::new());
+
+    let wiring = RecursionWiring::load(section, &pool, server.query_timeout, &clock)
+        .await
+        .expect("the recursor loads");
+
+    let ReferralSink::Kept(store) = &*wiring.referral_sink else {
+        panic!("one recursor has one root");
+    };
+    assert!(Arc::ptr_eq(store, &wiring.chain_material()));
+    assert!(wiring
+        .recursor(UpstreamId::new("recursor-a"), &clock)
+        .is_ok());
 }
 
 #[tokio::test]
@@ -150,11 +192,49 @@ async fn recursors_naming_distinct_root_hints_load_separate_entries() {
     assert_eq!(wiring.configs.len(), 2);
     assert_eq!(wiring.hints.len(), 2);
     assert!(!share_root_hints(&wiring));
+    let ReferralSink::Kept(store) = &*wiring.referral_sink else {
+        panic!("copies of one root are the same root");
+    };
+    assert!(
+        Arc::ptr_eq(store, &wiring.chain_material),
+        "the recursors push to the store the validator reads"
+    );
     assert_ne!(
         member(&wiring, "recursor-a").config.root_hints,
         member(&wiring, "recursor-b").config.root_hints
     );
     build_every_recursor(&wiring);
+}
+
+/// The validator trusts one root. A recursor that starts from other root servers sees other
+/// DS RRsets, and one of them kept would turn the public zone of that name Bogus.
+#[tokio::test]
+async fn recursors_starting_from_different_root_servers_push_no_referrals() {
+    test_log::install();
+    let alternate = std::env::temp_dir().join(format!(
+        "styx-wiring-alternate-hints-{}.root",
+        std::process::id()
+    ));
+    tokio::fs::write(
+        &alternate,
+        ". 3600000 NS ns.alternate.\nns.alternate. 3600000 A 192.0.2.53\n",
+    )
+    .await
+    .expect("write alternate hints");
+    let wiring = load(&format!(
+        "[recursion.members.recursor-b]\nroot_hints = \"{}\"\n",
+        alternate.display()
+    ))
+    .await;
+    let _ = tokio::fs::remove_file(&alternate).await;
+    let wiring = wiring.expect("both recursors load");
+
+    assert!(matches!(*wiring.referral_sink, ReferralSink::Discarded));
+    let logged = test_log::logged();
+    assert!(
+        logged.contains("start from different root servers"),
+        "{logged}"
+    );
 }
 
 #[tokio::test]
@@ -288,10 +368,15 @@ tcp_timeout_ms = 2000
     let server = ServerConfig::from_toml_str(&text).expect("the pool parses");
     let pool = server.upstream.expect("the file has a pool");
     let section = RecursionSection::from_toml_str(&text).expect("[recursion] parses");
-    let error = RecursionWiring::load(section, &pool, server.query_timeout)
-        .await
-        .err()
-        .expect("tcp_timeout_ms == query_timeout must fail");
+    let error = RecursionWiring::load(
+        section,
+        &pool,
+        server.query_timeout,
+        &Arc::new(SystemClock::new()),
+    )
+    .await
+    .err()
+    .expect("tcp_timeout_ms == query_timeout must fail");
 
     let message = format!("{error:#}");
     assert!(

@@ -86,8 +86,7 @@ impl InfraCache for MemoryInfraCache {
             inner.root = Some(delegation);
             return;
         }
-        let lifetime =
-            Duration::from_secs(u64::from(delegation.ttl().seconds())).min(MAX_DELEGATION_LIFETIME);
+        let lifetime = delegation.ttl().as_duration().min(MAX_DELEGATION_LIFETIME);
         let learned_at = delegation.learned_at();
         let expires = learned_at.checked_add(lifetime).unwrap_or(learned_at);
         let zone = delegation.child_zone().clone();

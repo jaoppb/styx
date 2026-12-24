@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "styx DNSSEC validation feature crate."
 
+[features]
+test-support = ["styx-core/test-support"]
+
 [dependencies]
 styx-proto = { path = "../styx-proto" }
 styx-core = { path = "../styx-core" }
@@ -17,6 +20,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+styx-dnssec = { path = ".", features = ["test-support"] }
 styx-core = { path = "../styx-core", features = ["test-support"] }
 styx-testkit = { path = "../styx-testkit" }
 

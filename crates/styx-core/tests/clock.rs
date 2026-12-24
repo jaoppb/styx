@@ -64,6 +64,20 @@ fn test_test_clock_set_utc() {
     assert_eq!(clock.now_monotonic(), start_mono);
 }
 
+/// A component that takes any `Clock` is often handed a shared one, and must read the time of
+/// the clock its owner still moves.
+#[test]
+fn a_shared_clock_tells_the_time_of_the_clock_it_shares() {
+    fn read<C: Clock>(clock: &C) -> (SystemTime, Instant) {
+        (clock.now_utc(), clock.now_monotonic())
+    }
+    let shared = Arc::new(TestClock::new());
+    shared.set_utc(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000));
+    shared.advance(Duration::from_secs(42));
+
+    assert_eq!(read(&shared), read(shared.as_ref()));
+}
+
 #[test]
 fn test_test_clock_concurrency() {
     let clock = Arc::new(TestClock::new());

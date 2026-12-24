@@ -80,11 +80,7 @@ async fn test_ip6_arpa_34_label_ptr_lookup_succeeds() {
     assert_eq!(ptr_name.label_count(), 34);
     mark_non_cuts(&source, &ptr_name, &name("ip6.arpa."));
 
-    let ptr = record(
-        &ptr_name,
-        RecordType::PTR,
-        RData::Ptr(name("host.example.")),
-    );
+    let ptr = record(&ptr_name, RData::Ptr(name("host.example.")));
     let mut message = query(&ptr_name, RecordType::PTR);
     message.answers.push(arpa.sign(std::slice::from_ref(&ptr)));
     message.answers.push(ptr);
@@ -210,7 +206,6 @@ async fn test_nsec3_authorities_verify_without_probing_hash_owner() {
     ));
     let nsec3_record = record(
         &hash_owner,
-        RecordType::NSEC3,
         RData::Nsec3(Nsec3Rdata::new(
             1,
             0,
@@ -364,7 +359,7 @@ fn sign_p384(
     let refs: Vec<&ResourceRecord> = rrset.iter().collect();
     let data = build_canonical_signed_data(&template(Vec::new()), &refs).unwrap();
     let sig = pair.sign(rng, &data).unwrap().as_ref().to_vec();
-    record(&first.owner, RecordType::RRSIG, RData::Rrsig(template(sig)))
+    record(&first.owner, RData::Rrsig(template(sig)))
 }
 
 #[tokio::test]
@@ -377,7 +372,7 @@ async fn test_ecdsa_p384_chain_validation() {
         EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
     let raw_xy = pair.public_key().as_ref().get(1..).unwrap().to_vec();
     let dnskey = DnskeyRdata::new(257, 3, DnssecAlgorithm::ECDSAP384SHA384.value(), raw_xy);
-    let dnskey_rr = record(&root, RecordType::DNSKEY, RData::Dnskey(dnskey.clone()));
+    let dnskey_rr = record(&root, RData::Dnskey(dnskey.clone()));
 
     let source = InMemoryChainSource::new();
     source.insert_cut(ZoneCutMaterial::new(

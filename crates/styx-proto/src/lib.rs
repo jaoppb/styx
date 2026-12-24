@@ -25,7 +25,7 @@ pub use domain::rdata::basic::{MxRdata, SoaRdata, SrvRdata, TxtRdata};
 pub use domain::rdata::dnssec::{
     DnskeyRdata, DsRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata, RrsigRdata, TypeBitmap,
 };
-pub use domain::rdata::{CharacterString, RData, UnknownRdata};
+pub use domain::rdata::{CharacterString, RData, SerialTime, UnknownRdata};
 pub use domain::record::{RecordClass, RecordType, ResourceRecord, Ttl};
 pub use domain::unsupported_edns::UnsupportedEdns;
 pub use infrastructure::{frame_tcp, read_tcp_frame_length, MAX_TCP_MESSAGE_LEN};
