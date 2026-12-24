@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use styx_core::{SystemClock, SystemSleeper, UpstreamId};
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType};
 use styx_resolution::{
-    AllowAllFilter, CacheStage, CanaryConfig, ClientId, ConfiguredStrategy, Do53Forwarder,
-    FilterPolicy, LocalRecords, NoLocalRecords, Pipeline, PoolMember, ProbePolicy, QueryDetail,
-    QueryObserver, ResolutionOutcome, Server, ServerConfig, ShardedAnswerCache, UpstreamPool,
+    AllowAllFilter, CacheConfig, CacheStage, CanaryConfig, ClientId, ConfiguredStrategy,
+    Do53Forwarder, FilterPolicy, LocalRecords, NoLocalRecords, Pipeline, PoolMember, ProbePolicy,
+    QueryDetail, QueryObserver, ResolutionOutcome, Server, ServerConfig, ShardedAnswerCache,
+    UpstreamPool,
 };
 use styx_testkit::{CommandableUpstream, DnsClient};
 
@@ -120,7 +121,13 @@ where
         let clock = Arc::new(SystemClock::new());
         let pool = single_member_pool(&config, &clock)?;
         let cache = Arc::new(ShardedAnswerCache::with_defaults(clock.clone()));
-        let stage = CacheStage::new(cache.clone(), pool, clock.clone(), config.query_timeout);
+        let stage = CacheStage::from_config(
+            cache.clone(),
+            pool,
+            &CacheConfig::default(),
+            clock.clone(),
+            config.query_timeout,
+        );
         let observer = Arc::new(RecordingObserver::default());
         let pipeline = Pipeline::new(
             Arc::new(local),

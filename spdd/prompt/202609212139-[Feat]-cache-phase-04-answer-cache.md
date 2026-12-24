@@ -1397,6 +1397,9 @@ client query
    holding `cache: Arc<A>`, `pool: Arc<UpstreamPool<S, U, C>>`, `admission: Admission`,
    and `clock: Arc<C>`.
    - `new(cache, pool, clock) -> Self`: constructs stage with default TTL admission policy.
+     *(Amendment, issue #149)* `new` is gone: it ignored the `[cache]` TTL bounds.
+     `from_config(cache, pool, config, clock, query_timeout)` takes its place and clamps to
+     `config.ttl`; `CacheConfig::default()` gives the policy `new` hard-coded.
    - `with_admission(cache, pool, admission, clock) -> Self`: custom admission policy.
    - `cache(&self) -> &Arc<A>`, `pool(&self) -> &Arc<UpstreamPool<S, U, C>>`.
 3. **Pipeline execution**: implements `TerminalHandler` with

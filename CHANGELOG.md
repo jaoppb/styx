@@ -69,6 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `CacheStage::new` is gone from `styx-resolution`. It ignored the `[cache]`
+  TTL bounds; build the stage with `CacheStage::from_config`, passing
+  `&CacheConfig::default()` for the defaults `new` used.
 - **Breaking:** `ServerConfig` gains the public field `doh_canary`, so a struct literal of
   it stops compiling, and `AnswerSource` and `ForgedSource` gain a `LocallyServed`
   variant, so an exhaustive `match` on either fails to compile until it handles it.

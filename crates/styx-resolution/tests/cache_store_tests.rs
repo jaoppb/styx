@@ -77,7 +77,13 @@ fn create_cache_stage(
         },
         ProbePolicy::new(ProbeConfig::default()),
     ));
-    Arc::new(CacheStage::new(cache, pool, clock, Duration::from_secs(2)))
+    Arc::new(CacheStage::from_config(
+        cache,
+        pool,
+        &styx_resolution::CacheConfig::default(),
+        clock,
+        Duration::from_secs(2),
+    ))
 }
 
 #[tokio::test]
