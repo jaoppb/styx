@@ -140,20 +140,34 @@ where
     C: Clock,
 {
     /// Fetches `zone`'s material and keeps the outcome, unless a fetch that ended between
-    /// the caller's cache lookup and this task has just done so.
+    /// the caller's cache lookup and this task has just done so. Material whose pushed DS is no
+    /// longer held serves only those who wait for it: a Bogus verdict may have dropped that DS,
+    /// and a retry may have kept the pool's material since.
     async fn fetch_once(&self, zone: &Name, accepted: AcceptedDs) -> Fetched {
         if let Some(fetched) = self.cache.get(zone, accepted) {
             return fetched;
         }
         match self.fetch(zone, accepted).await {
             Ok(found) => {
-                self.cache.keep(found.clone());
+                if self.holds_ds_of(&found) {
+                    self.cache.keep(found.clone());
+                }
                 Ok(found)
             }
             Err(error) => {
                 self.cache.keep_failure(zone, error.clone());
                 Err(error)
             }
+        }
+    }
+
+    /// Whether the DS RRset `found` is built on may still be used: the pool's always may.
+    fn holds_ds_of(&self, found: &SourcedMaterial) -> bool {
+        match (found.ds_origin, &found.material.delegation) {
+            (DsOrigin::Pushed { .. }, Delegation::Signed { ds, .. }) => {
+                self.pushed.holds(&found.material.zone, ds)
+            }
+            _ => true,
         }
     }
 
