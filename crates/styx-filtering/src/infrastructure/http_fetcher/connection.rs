@@ -11,7 +11,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::client::TlsStream;
 
-use super::public_address::is_on_own_network;
+use super::place::{is_on_own_network, Place};
 use super::{failed, HttpAdlistFetcher};
 use crate::domain::adlist::{AdlistHost, AdlistUrl, FetchError};
 use crate::domain::ports::HostResolver;
@@ -30,12 +30,12 @@ pub(super) const MAX_ADDRESSES: usize = 16;
 ///
 /// A list served without TLS can be answered by anyone on the way, and a redirect into the
 /// local network would make styx send a request there on their behalf. The configured URL may
-/// lead anywhere, and so may a server of the local network, since a list may be kept there.
+/// lead anywhere, and so may a server on a local address, since a list may be kept at home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reach {
     /// Any address.
     Anywhere,
-    /// Public addresses only, from the first public one on.
+    /// Public addresses of other networks, once a server elsewhere has answered.
     Internet,
 }
 
@@ -68,7 +68,9 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
             .into_iter()
             .take(MAX_ADDRESSES)
             .enumerate()
-            .partition(|(_, address)| reach == Reach::Anywhere || (self.is_public)(*address));
+            .partition(|(_, address)| {
+                reach == Reach::Anywhere || (self.place_of)(*address) == Place::Internet
+            });
         let mut errors: BTreeMap<usize, String> = refused
             .into_iter()
             .map(|(order, address)| (order, refusal(address)))
@@ -139,7 +141,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
 
 fn refusal(address: IpAddr) -> String {
     tracing::debug!(%address, "out of reach for a redirect");
-    format!("{address}: a redirect may not lead to the local network")
+    format!("{address}: a redirect from outside the local network may not lead here")
 }
 
 async fn attempt(

@@ -2,16 +2,26 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Returns true for an address that the IANA special-purpose registries leave to the internet
-/// at large. IPv6 has its global unicast addresses only in `2000::/3` so far, which keeps out
-/// loopback, unique local, link-local and multicast ones. An IPv4 address inside an IPv6 one counts as itself.
-pub(super) fn is_public(address: IpAddr) -> bool {
+/// Where an address is, seen from a home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// On this host or on a private network, which may also be one beyond the router.
+    Local,
+    /// On the internet at large, by the special-purpose registries of the IANA.
+    Internet,
+    /// Neither for certain. Some of these reach a server far away, such as 6to4, Teredo and the
+    /// addresses that a provider shares among its customers.
+    Special,
+}
+
+/// Returns where `address` is. IPv6 has its global unicast addresses only in `2000::/3` so far.
+/// An IPv4 address inside an IPv6 one counts as itself.
+pub(super) fn place_of(address: IpAddr) -> Place {
     match address {
-        IpAddr::V4(address) => is_public_v4(address),
-        IpAddr::V6(address) => embedded_v4(address).map_or_else(
-            || matches!(address.segments(), [0x2000..=0x3fff, ..]) && !is_reserved_v6(address),
-            is_public_v4,
-        ),
+        IpAddr::V4(address) => place_of_v4(address),
+        IpAddr::V6(address) => {
+            embedded_v4(address).map_or_else(|| place_of_v6(address), place_of_v4)
+        }
     }
 }
 
@@ -27,17 +37,11 @@ pub(super) fn is_on_own_network(own: IpAddr, address: IpAddr) -> bool {
     }
 }
 
-/// `2001::/23` is for protocols such as Teredo, `2002::/16` is 6to4, and the other two are for
-/// documentation.
-const fn is_reserved_v6(address: Ipv6Addr) -> bool {
-    matches!(
-        address.segments(),
-        [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]
-    )
-}
-
-const fn is_public_v4(address: Ipv4Addr) -> bool {
-    let is_reserved = matches!(
+const fn place_of_v4(address: Ipv4Addr) -> Place {
+    if address.is_private() || address.is_loopback() || address.is_link_local() {
+        return Place::Local;
+    }
+    let is_special = matches!(
         address.octets(),
         [0 | 224..=255, ..]
             | [100, 64..=127, ..]
@@ -45,11 +49,23 @@ const fn is_public_v4(address: Ipv4Addr) -> bool {
             | [192, 88, 99, _]
             | [198, 18 | 19, ..]
     );
-    !(is_reserved
-        || address.is_private()
-        || address.is_loopback()
-        || address.is_link_local()
-        || address.is_documentation())
+    if is_special || address.is_documentation() {
+        return Place::Special;
+    }
+    Place::Internet
+}
+
+/// `2001::/23` is for protocols such as Teredo, `2002::/16` is 6to4, and `2001:db8::/32` and
+/// `3fff::/20` are for documentation.
+const fn place_of_v6(address: Ipv6Addr) -> Place {
+    if address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local() {
+        return Place::Local;
+    }
+    match address.segments() {
+        [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..] => Place::Special,
+        [0x2000..=0x3fff, ..] => Place::Internet,
+        _ => Place::Special,
+    }
 }
 
 /// Returns the IPv4 address that a socket or a NAT64 gateway would reach instead (RFC 4291
@@ -67,7 +83,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_address_of_the_internet_is_public() {
+    fn an_address_of_the_internet_is_on_the_internet() {
         for address in [
             "1.1.1.1",
             "9.255.255.255",
@@ -93,26 +109,43 @@ mod tests {
             "::ffff:1.1.1.1",
             "64:ff9b::1.1.1.1",
         ] {
-            assert!(is_public(address.parse().unwrap()), "{address}");
+            let place = place_of(address.parse().unwrap());
+            assert_eq!(place, Place::Internet, "{address}");
         }
     }
 
     #[test]
-    fn an_address_of_the_local_network_or_of_no_network_is_not_public() {
+    fn a_private_address_is_local() {
         for address in [
-            "0.0.0.0",
-            "0.255.255.255",
             "10.0.0.1",
-            "100.64.0.0",
-            "100.127.255.255",
             "127.0.0.1",
             "169.254.169.254",
             "172.16.0.0",
             "172.31.255.255",
+            "192.168.1.1",
+            "::1",
+            "::ffff:192.168.1.1",
+            "64:ff9b::192.168.1.1",
+            "fc00::1",
+            "fdff::1",
+            "fe80::1",
+            "febf::1",
+        ] {
+            let place = place_of(address.parse().unwrap());
+            assert_eq!(place, Place::Local, "{address}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_may_be_anywhere_is_neither_local_nor_on_the_internet() {
+        for address in [
+            "0.0.0.0",
+            "0.255.255.255",
+            "100.64.0.0",
+            "100.127.255.255",
             "192.0.0.1",
             "192.0.2.1",
             "192.88.99.2",
-            "192.168.1.1",
             "198.18.0.0",
             "198.19.255.255",
             "198.51.100.1",
@@ -121,10 +154,8 @@ mod tests {
             "240.0.0.1",
             "255.255.255.255",
             "::",
-            "::1",
             "::127.0.0.1",
-            "::ffff:192.168.1.1",
-            "64:ff9b::192.168.1.1",
+            "::ffff:100.64.0.1",
             "64:ff9b:1::1.1.1.1",
             "100::1",
             "2001::1",
@@ -134,14 +165,14 @@ mod tests {
             "3fff::1",
             "3fff:fff::1",
             "4000::1",
-            "fc00::1",
-            "fdff::1",
-            "fe80::1",
+            "fec0::1",
             "ff02::1",
         ] {
-            assert!(!is_public(address.parse().unwrap()), "{address}");
+            let place = place_of(address.parse().unwrap());
+            assert_eq!(place, Place::Special, "{address}");
         }
     }
+
     #[test]
     fn an_ipv6_address_is_on_the_own_network_when_the_first_64_bits_are_equal() {
         for (own, address, expected) in [

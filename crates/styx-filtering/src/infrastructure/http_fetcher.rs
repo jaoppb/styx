@@ -8,7 +8,7 @@
 mod connection;
 mod exchange;
 mod location;
-mod public_address;
+mod place;
 
 use std::fmt;
 use std::net::IpAddr;
@@ -26,6 +26,7 @@ use crate::domain::adlist::{AdlistUrl, FetchError, StagingBuffer};
 use crate::domain::ports::HostResolver;
 use connection::Reach;
 use exchange::Reply;
+use place::Place;
 
 const MAX_REDIRECTS: usize = 5;
 
@@ -53,7 +54,7 @@ pub struct HttpAdlistFetcher<R> {
     tls: TlsConnector,
     time_limit: Duration,
     /// A field because every server a test can start is on the local network.
-    is_public: fn(IpAddr) -> bool,
+    place_of: fn(IpAddr) -> Place,
 }
 
 impl<R: HostResolver> HttpAdlistFetcher<R> {
@@ -84,7 +85,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
             resolver,
             tls: TlsConnector::from(Arc::new(config)),
             time_limit,
-            is_public: public_address::is_public,
+            place_of: place::place_of,
         })
     }
 
@@ -112,7 +113,9 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         let mut reach = Reach::Anywhere;
         for _ in 0..=MAX_REDIRECTS {
             let connection = self.connect(&current, reach).await?;
-            if (self.is_public)(connection.address) && !connection.is_on_own_network {
+            let is_local =
+                connection.is_on_own_network || (self.place_of)(connection.address) == Place::Local;
+            if !is_local {
                 reach = Reach::Internet;
             }
             let reply = self.request(connection.stream, &current, byte_limit);

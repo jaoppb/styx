@@ -1713,15 +1713,26 @@ follows.)*
   them.
 - *A redirect from the internet does not lead into the local network.* An `http` list is
   not authenticated, so anyone on the way could answer it with a redirect to a router, and
-  styx would send that request from inside. From the first public address on, a hop sends
-  requests only to public ones, by the special-purpose registries of the IANA, and to none
-  on the network of styx itself. The latter matters over IPv6, where the devices of a home
-  have public addresses: one with the first 64 bits of the address that styx connects from
-  is refused. What is checked is the address contacted and not the URL, since a public
-  name may resolve to a private address. The configured URL may be local, and a local
-  server may redirect to another. Not covered, because nothing tells styx that they are
-  local: a public IPv4 address of the router, and an IPv6 network of the home other than
-  the one styx is on, as when it runs in a container with a network of its own.
+  styx would send that request from inside. The configured URL may be local, and a server
+  on a local address may redirect to another: a loopback, private, link-local or unique
+  local one, or one on the network of styx itself. Once any other server has answered, a
+  hop sends requests only to public addresses, by the special-purpose registries of the
+  IANA, and to none on the network of styx. The latter matters over IPv6, where the
+  devices of a home have public addresses: one with the first 64 bits of the address that
+  styx connects from is refused. What is checked is the address contacted and not the URL,
+  since a public name may resolve to a private address. An address that is neither public
+  nor local, such as a 6to4 one, may belong to a server far away, so it gets neither
+  right. That includes `100.64.0.0/10`, which providers share among customers and
+  Tailscale uses: a list kept there is fetched, but a server there may not redirect to an
+  address of that range, not even its own. Not covered, because nothing tells styx that
+  they belong to the home: its public IPv4 addresses, and any public IPv6 address with
+  other first 64 bits. Examples of the latter are the router's address on the provider's
+  side, a prefix on the same link that styx has no address in, or only a deprecated one,
+  and every device when styx runs in a container with a network of its own. The opposite
+  is not covered either: a private address may lie beyond the router, on the provider's
+  network, and a server there keeps the right to redirect into the home. That takes a list
+  whose host resolves to such an address, as by a forged DNS answer, and control of what
+  answers there.
 - *Addresses.* The next one is tried when the previous one fails or stays silent for
   250 ms, the delay that RFC 8305 recommends, and the first to accept wins. A share of the
   time limit for each address was refused: every redirect resolves and connects again, so
@@ -1730,7 +1741,7 @@ follows.)*
   whatever the limit. At most 16 addresses are tried on a hop, because the DNS answer sets
   their number and each silent one holds a socket. Large networks publish up to eight per
   family, and a lower limit could drop every IPv4 address behind the IPv6 ones. When all
-  fail, the reason names each one in the order tried, and is long enough for all 16.
+  fail, the reason names each one in the order given, and is long enough for all 16.
 
 #### 4.6 Create `application::ingest` — `IngestService`
 

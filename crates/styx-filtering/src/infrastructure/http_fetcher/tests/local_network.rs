@@ -1,3 +1,5 @@
+use tokio::net::TcpSocket;
+
 use super::redirects::found;
 use super::*;
 
@@ -7,11 +9,17 @@ const PUBLIC: Ipv4Addr = Ipv4Addr::new(127, 0, 3, 1);
 const OWN: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Other tests need the ports of `127.0.0.2` to be free.
 const PRIVATE: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 1);
+/// Stands for an address that may be anywhere, such as a 6to4 one.
+const SPECIAL: Ipv4Addr = Ipv4Addr::new(127, 0, 4, 1);
 
 fn fetcher_resolving_to(addresses: &[Ipv4Addr]) -> HttpAdlistFetcher<FixedResolver> {
     let addresses = addresses.iter().copied().map(IpAddr::from).collect();
     let mut fetcher = HttpAdlistFetcher::new(FixedResolver(addresses), TIME_LIMIT).unwrap();
-    fetcher.is_public = |address| address == PUBLIC || address == OWN;
+    fetcher.place_of = |address| match address {
+        IpAddr::V4(PUBLIC | OWN) => Place::Internet,
+        IpAddr::V4(SPECIAL) => Place::Special,
+        _ => Place::Local,
+    };
     fetcher
 }
 
@@ -29,20 +37,38 @@ fn url_at(server: &TestServer) -> String {
 
 /// The request alone does the harm: a router may act on it, whoever reads the answer.
 #[tokio::test]
-async fn a_public_server_cannot_redirect_into_the_local_network() {
+async fn a_server_elsewhere_cannot_redirect_into_the_local_network() {
     let router = start_on(PRIVATE, 0, |_| ok("", BODY)).await;
-    for location in [url_at(&router), router.url("http", "/list")] {
-        let public = start_on(PUBLIC, 0, move |_| found(&location)).await;
-        let url = AdlistUrl::parse(&url_at(&public)).unwrap();
+    let by_address = url_at(&router);
+    let by_name = router.url("http", "/list");
+    for (from, location) in [
+        (PUBLIC, by_address.clone()),
+        (PUBLIC, by_name),
+        (SPECIAL, by_address),
+    ] {
+        let outside = start_on(from, 0, move |_| found(&location)).await;
+        let url = AdlistUrl::parse(&url_at(&outside)).unwrap();
         let fetched = fetcher_resolving_to(&[PRIVATE])
             .fetch(&url, BYTE_LIMIT)
             .await;
         assert_failed_with(
             fetched,
-            "127.0.2.1: a redirect may not lead to the local network",
+            "127.0.2.1: a redirect from outside the local network may not lead here",
         );
     }
     assert!(router.requests().is_empty());
+}
+
+/// It might be one of the home, such as a device reached through a tunnel.
+#[tokio::test]
+async fn a_redirect_from_outside_cannot_lead_to_an_address_that_may_be_anywhere() {
+    let special = start_on(SPECIAL, 0, |_| ok("", BODY)).await;
+    let location = url_at(&special);
+    let public = start_on(PUBLIC, 0, move |_| found(&location)).await;
+    let url = AdlistUrl::parse(&url_at(&public)).unwrap();
+    let fetched = fetcher_resolving_to(&[]).fetch(&url, BYTE_LIMIT).await;
+    assert_failed_with(fetched, "may not lead here");
+    assert!(special.requests().is_empty());
 }
 
 #[tokio::test]
@@ -64,6 +90,33 @@ async fn a_redirect_to_a_host_with_both_kinds_of_address_uses_the_public_one() {
 }
 
 #[tokio::test]
+async fn a_refused_address_is_named_and_counts_as_one_of_the_sixteen() {
+    let refusing = TcpSocket::new_v4().unwrap();
+    refusing.bind((PUBLIC, 0).into()).unwrap();
+    let port = refusing.local_addr().unwrap().port();
+    let moved = format!("http://{HOST}:{port}/list");
+    let public = start_on(PUBLIC, 0, move |_| found(&moved)).await;
+    let url = AdlistUrl::parse(&url_at(&public)).unwrap();
+
+    let fetcher = fetcher_resolving_to(&[PRIVATE, PUBLIC]);
+    let reason = fetcher.fetch(&url, BYTE_LIMIT).await.unwrap_err();
+    let reason = reason.to_string();
+    let refused = "127.0.2.1: a redirect from outside the local network may not lead here; ";
+    assert!(
+        reason.contains(&format!("{refused}127.0.3.1: ")),
+        "{reason}"
+    );
+
+    let mut addresses = vec![PRIVATE; 16];
+    addresses.push(PUBLIC);
+    let fetcher = fetcher_resolving_to(&addresses);
+    let reason = fetcher.fetch(&url, BYTE_LIMIT).await.unwrap_err();
+    let reason = reason.to_string();
+    assert_eq!(reason.matches("127.0.2.1: ").count(), 16, "{reason}");
+    assert!(!reason.contains("127.0.3.1: "), "{reason}");
+}
+
+#[tokio::test]
 async fn a_list_of_the_local_network_may_redirect_anywhere_until_it_leaves() {
     let last = start_on(PRIVATE, 0, |_| ok("", BODY)).await;
     let within = url_at(&last);
@@ -79,7 +132,7 @@ async fn a_list_of_the_local_network_may_redirect_anywhere_until_it_leaves() {
     let leaving = start_on(PRIVATE, 0, move |_| found(&outside)).await;
     let url = AdlistUrl::parse(&url_at(&leaving)).unwrap();
     let fetched = fetcher.fetch(&url, BYTE_LIMIT).await;
-    assert_failed_with(fetched, "may not lead to the local network");
+    assert_failed_with(fetched, "may not lead here");
     assert_eq!(public.requests().len(), 1);
     assert_eq!(last.requests().len(), 1);
 }
@@ -95,7 +148,7 @@ async fn a_public_address_of_the_own_network_is_local() {
     let fetched = fetcher.fetch(&url, BYTE_LIMIT).await;
     assert_failed_with(
         fetched,
-        "127.0.0.1: a redirect may not lead to the local network",
+        "127.0.0.1: a redirect from outside the local network may not lead here",
     );
     assert!(own.requests().is_empty());
 
@@ -107,15 +160,21 @@ async fn a_public_address_of_the_own_network_is_local() {
     assert_eq!(staged.unwrap().bytes(), BODY.as_bytes());
 }
 
-/// The other tests of this file replace the check that `new` sets.
+/// The other tests of this file replace the check that `new` sets. `0.0.0.0` is neither local
+/// nor public, and Linux connects it to this host.
 #[tokio::test]
-async fn a_new_fetcher_takes_a_real_local_address_for_one() {
-    let server = TestServer::start(|_| ok("", BODY)).await;
-    let url = AdlistUrl::parse(&url_at(&server)).unwrap();
-    let fetcher = fetcher(TIME_LIMIT);
-    assert!(fetcher.connect(&url, Reach::Anywhere).await.is_ok());
-    let Err(error) = fetcher.connect(&url, Reach::Internet).await else {
-        panic!("a loopback address was contacted");
-    };
-    assert_failed_with(Err(error), "may not lead to the local network");
+async fn a_new_fetcher_tells_real_addresses_apart() {
+    let router = start_on(PRIVATE, 0, |_| ok("", BODY)).await;
+    let to_router = url_at(&router);
+    let to_router_from_home = to_router.clone();
+    let outside = start_on(OWN, 0, move |_| found(&to_router)).await;
+    let port = outside.address().port();
+    let fetched = fetch(&format!("http://0.0.0.0:{port}/list")).await;
+    assert_failed_with(fetched, "may not lead here");
+    assert_eq!(outside.requests().len(), 1);
+    assert!(router.requests().is_empty());
+
+    let home = start_on(PRIVATE, 0, move |_| found(&to_router_from_home)).await;
+    let staged = fetch(&url_at(&home)).await;
+    assert_eq!(staged.unwrap().bytes(), BODY.as_bytes());
 }
