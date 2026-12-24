@@ -69,6 +69,13 @@ impl Fixture {
             .map(|query| (query.question.qname.to_string(), query.question.qtype))
             .collect()
     }
+
+    /// How many DS queries were asked. A fetch may drop its DNSKEY query unanswered, so when
+    /// that one is counted is down to chance.
+    fn ds_queries(&self) -> usize {
+        let asked = self.asked().into_iter();
+        asked.filter(|(_, rtype)| *rtype == RecordType::DS).count()
+    }
 }
 
 fn delegation_script(root: &ZoneKey, com: &ZoneKey) -> ZoneScript {
@@ -311,6 +318,24 @@ async fn a_failed_fetch_is_remembered_for_a_few_seconds() {
     fixture.clock.advance(Duration::from_secs(5));
     assert!(fixture.material(&root_zone).await.is_err());
     assert_eq!(fixture.upstream.received().len(), 2);
+}
+
+/// A failure has no DS RRset in it to turn down, so it holds for a retry too.
+#[tokio::test]
+async fn a_failed_fetch_is_remembered_for_a_validation_that_takes_no_pushed_ds() {
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let fixture = Fixture::boot(ZoneScript::new().origin(".", 300), &root).await;
+
+    let failed = fixture.material(&com.zone).await;
+    let pulled = fixture
+        .source
+        .material(&com.zone, AcceptedDs::PulledOnly)
+        .await;
+
+    assert_eq!(failed, Err(ChainSourceError::Unavailable(com.zone)));
+    assert_eq!(pulled, failed);
+    assert_eq!(fixture.ds_queries(), 1);
 }
 
 /// Whoever runs a signed zone chooses how large its keys are, and they stay in memory for up
