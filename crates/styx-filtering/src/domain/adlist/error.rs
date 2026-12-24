@@ -34,6 +34,12 @@ pub enum RejectReason {
     /// The body starts like an HTML or XML document, whatever type was declared.
     #[error("the source returned an HTML page, not a list")]
     HtmlBodySniffed,
+    /// The body names more domains than a list may have, so the rest of it was not parsed.
+    #[error("the list has more than {limit} domains")]
+    TooManyDomains {
+        /// The limit, in domains.
+        limit: usize,
+    },
     /// Too few lines of the body hold a domain.
     #[error("the list has {found} valid domains, and at least {required} are required")]
     TooFewValidDomains {

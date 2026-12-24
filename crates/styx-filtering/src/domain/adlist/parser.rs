@@ -8,6 +8,8 @@ use std::net::IpAddr;
 
 use styx_proto::Name;
 
+use crate::domain::adlist::RejectReason;
+
 const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 
 /// The domains one adlist body blocks, and how many of its lines were skipped.
@@ -20,14 +22,19 @@ pub struct ParsedAdlist {
 impl ParsedAdlist {
     /// Parses a body. The format is found line by line: a line whose first field is an IP
     /// address is a hosts entry, and any other is a domain on its own.
-    #[must_use]
-    pub fn parse(body: &[u8]) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RejectReason::TooManyDomains`] as soon as the body names more than
+    /// `max_domains`. A name of three bytes takes about 48 in memory, so a bound on the body
+    /// does not bound its domains.
+    pub fn parse(body: &[u8], max_domains: usize) -> Result<Self, RejectReason> {
         let body = without_byte_order_mark(body);
         let mut parsed = Self::default();
         for line in body.split(|byte| *byte == b'\n') {
-            parsed.read_line(line);
+            parsed.read_line(line, max_domains)?;
         }
-        parsed
+        Ok(parsed)
     }
 
     /// Returns the domains, lowercased, in the order of the list.
@@ -48,34 +55,49 @@ impl ParsedAdlist {
         self.domains
     }
 
-    fn read_line(&mut self, line: &[u8]) {
+    fn read_line(&mut self, line: &[u8], max_domains: usize) -> Result<(), RejectReason> {
         let entry = without_comment(line).trim_ascii();
         if entry.is_empty() {
-            return;
+            return Ok(());
         }
         let domains_before = self.domains.len();
         if let Ok(text) = std::str::from_utf8(entry) {
-            self.read_entry(text);
+            self.read_entry(text, max_domains)?;
         }
         if self.domains.len() == domains_before {
             self.skipped_lines = self.skipped_lines.saturating_add(1);
         }
+        Ok(())
     }
 
-    fn read_entry(&mut self, entry: &str) {
+    fn read_entry(&mut self, entry: &str, max_domains: usize) -> Result<(), RejectReason> {
         let mut fields = entry.split_ascii_whitespace();
         let Some(first) = fields.next() else {
-            return;
+            return Ok(());
         };
-        if let Ok(address) = first.parse::<IpAddr>() {
-            if is_sink(address) {
-                self.domains.extend(fields.filter_map(parse_domain));
+        let Ok(address) = first.parse::<IpAddr>() else {
+            if fields.next().is_some() {
+                return Ok(());
             }
-            return;
+            return self.add(parse_domain(first), max_domains);
+        };
+        if !is_sink(address) {
+            return Ok(());
         }
-        if fields.next().is_none() {
-            self.domains.extend(parse_domain(first));
+        fields
+            .map(parse_domain)
+            .try_for_each(|domain| self.add(domain, max_domains))
+    }
+
+    fn add(&mut self, domain: Option<Name>, max_domains: usize) -> Result<(), RejectReason> {
+        let Some(domain) = domain else {
+            return Ok(());
+        };
+        if self.domains.len() >= max_domains {
+            return Err(RejectReason::TooManyDomains { limit: max_domains });
         }
+        self.domains.push(domain);
+        Ok(())
     }
 }
 
@@ -137,7 +159,7 @@ mod tests {
     }
 
     fn assert_parses(body: &[u8], domains: &[&str], skipped_lines: usize) {
-        let parsed = ParsedAdlist::parse(body);
+        let parsed = ParsedAdlist::parse(body, usize::MAX).unwrap();
         let text = String::from_utf8_lossy(body);
         assert_eq!(parsed.domains(), names(domains), "{text:?}");
         assert_eq!(parsed.skipped_lines(), skipped_lines, "{text:?}");
@@ -203,7 +225,7 @@ mod tests {
 
     #[test]
     fn names_are_stored_in_lowercase() {
-        let parsed = ParsedAdlist::parse(b"ADS.Example.COM\n");
+        let parsed = ParsedAdlist::parse(b"ADS.Example.COM\n", usize::MAX).unwrap();
         let [name] = parsed.domains() else {
             panic!("one name expected");
         };
@@ -249,5 +271,22 @@ mod tests {
         let body = b"example.com##.banner\nexample.com#@#.ad\n||ads.example.com^\n\
             @@||example.com^\nexample.com,example.net##.ad\n";
         assert_parses(body, &[], 5);
+    }
+
+    #[test]
+    fn a_body_that_names_more_domains_than_allowed_is_given_up() {
+        for body in [
+            "a.b\na.c\na.d\n",
+            "0.0.0.0 a.b a.c a.d",
+            "a.b\n:: a.c a.d\n",
+        ] {
+            let parsed = ParsedAdlist::parse(body.as_bytes(), 3).unwrap();
+            assert_eq!(parsed.domains().len(), 3, "{body:?}");
+            assert_eq!(
+                ParsedAdlist::parse(body.as_bytes(), 2),
+                Err(RejectReason::TooManyDomains { limit: 2 }),
+                "{body:?}"
+            );
+        }
     }
 }

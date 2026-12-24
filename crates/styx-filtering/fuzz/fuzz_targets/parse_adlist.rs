@@ -6,8 +6,13 @@
 use libfuzzer_sys::fuzz_target;
 use styx_filtering::ParsedAdlist;
 
+const MAX_DOMAINS: usize = 256;
+
 fuzz_target!(|data: &[u8]| {
-    let parsed = ParsedAdlist::parse(data);
+    let Ok(parsed) = ParsedAdlist::parse(data, MAX_DOMAINS) else {
+        return;
+    };
+    assert!(parsed.domains().len() <= MAX_DOMAINS);
     let lines = data.split(|byte| *byte == b'\n').count();
     assert!(parsed.skipped_lines() <= lines);
     for domain in parsed.domains() {

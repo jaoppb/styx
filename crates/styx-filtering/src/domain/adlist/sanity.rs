@@ -50,15 +50,21 @@ fn as_f64(count: usize) -> f64 {
 pub struct SanityChecks {
     /// The fewest valid domains a list may have.
     pub min_valid_domains: usize,
+    /// The most domains a body may name, repeats included. It bounds what a list takes once
+    /// parsed, which is many times its body when the names are short.
+    pub max_domains: usize,
     /// How far a list may shrink from its last good copy.
     pub collapse_ratio: CollapseRatio,
 }
 
 impl Default for SanityChecks {
     /// 50 domains is above what an error page yields and below any list worth subscribing to.
+    /// Two million is twice the largest curated list measured (HaGeZi TIF, 972,901 in
+    /// December 2026) and keeps the parsed names near 100 MB.
     fn default() -> Self {
         Self {
             min_valid_domains: 50,
+            max_domains: 2_000_000,
             collapse_ratio: CollapseRatio::DEFAULT,
         }
     }
@@ -84,7 +90,7 @@ impl SanityChecks {
         if starts_like_markup(buffer.bytes()) {
             return Err(RejectReason::HtmlBodySniffed);
         }
-        let parsed = ParsedAdlist::parse(buffer.bytes());
+        let parsed = ParsedAdlist::parse(buffer.bytes(), self.max_domains)?;
         let found = parsed.domains().len();
         if found < self.min_valid_domains {
             return Err(RejectReason::TooFewValidDomains {
@@ -215,6 +221,7 @@ mod tests {
     fn configured_thresholds_replace_the_defaults() {
         let checks = SanityChecks {
             min_valid_domains: 3,
+            max_domains: 12,
             collapse_ratio: CollapseRatio::new(1.0).unwrap(),
         };
         let accepts = |count: usize, previous: Option<usize>| {
@@ -226,6 +233,8 @@ mod tests {
         assert!(!accepts(2, None));
         assert!(accepts(10, Some(10)));
         assert!(!accepts(9, Some(10)));
+        assert!(accepts(12, None));
+        assert!(!accepts(13, None));
     }
 
     #[test]
