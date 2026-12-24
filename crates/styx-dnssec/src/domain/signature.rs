@@ -305,6 +305,7 @@ mod tests {
     use styx_proto::RecordType;
 
     use super::*;
+    use crate::test_util::clock_at;
 
     fn rrsig(inception: u32, expiration: u32) -> RrsigRdata {
         RrsigRdata::new(
@@ -318,13 +319,6 @@ mod tests {
             Name::root(),
             Vec::new(),
         )
-    }
-
-    fn clock_at(seconds: u64) -> TestClock {
-        let clock = TestClock::new();
-        let now = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds));
-        clock.set_utc(now.unwrap());
-        clock
     }
 
     #[test]
