@@ -45,12 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   main pool. The longest matching domain wins, answers are cached as usual, and a name
   whose forwarders all fail gets SERVFAIL rather than leaking to the main pool.
 - styx answers locally served names itself, without caching the reply. They used to be
-  forwarded to the upstream like any other name: reverse lookups in the RFC 6303 zones
+  forwarded to the upstream like any other name: names below the RFC 6303 reverse zones
   (private, loopback, link-local and documentation addresses) now get NXDOMAIN,
   `localhost` and the names below it get `127.0.0.1` and `::1`, and `*.invalid` gets
-  NXDOMAIN. A reverse zone covered by an `[[upstream.conditional]]` entry still goes to
-  that entry's forwarders; that per-zone entry is the only way to opt out, as there is no
-  switch that turns the RFC 6303 zones off.
+  NXDOMAIN. The zones themselves answer SOA and NS, and NODATA for other types. A reverse
+  zone covered by an `[[upstream.conditional]]` entry still goes to that entry's
+  forwarders, and a name between it and the RFC 6303 zone above gets NODATA. That per-zone
+  entry is the only way to opt out, as there is no switch that turns the RFC 6303 zones
+  off.
 - `use-application-dns.net` is answered NXDOMAIN, so Firefox keeps its default DNS over
   HTTPS off and keeps resolving through styx. `doh_canary = false` at the top of
   `styx.toml` forwards the name instead.
