@@ -69,7 +69,8 @@ strategy = "ordered_failover"
 # The iterative recursor. `addr` is required by the pool schema but unused for a
 # recursor: it finds its servers by walking down from the root. A recursor member takes
 # no udp_timeout_ms, tcp_timeout_ms or edns_buffer here; set its timeouts under
-# [recursion] or [recursion.members.<name>] below.
+# [recursion] or [recursion.members.<name>] below. Each member needs its own `name`; only
+# a member of a different pool (see conditional forwarding below) may repeat it.
 [[upstream.members]]
 name = "recursor"
 kind = "recursor"
