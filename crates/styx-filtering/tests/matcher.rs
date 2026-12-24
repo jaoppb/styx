@@ -83,6 +83,7 @@ fn matcher_reports_the_longest_blocked_domain() {
 fn matcher_finds_every_domain_whatever_the_rule_order() {
     let mut domains: Vec<Name> = (0..200)
         .map(|number| name(&format!("host{number}.Zone{}.test", number & 7)))
+        .chain(["x.B.test", "B.test", "a.test", "b.test", "y.b.test"].map(name))
         .collect();
     let ordered = blocking(&domains);
     domains.reverse();
@@ -178,12 +179,17 @@ fn matcher_tells_similar_labels_apart() {
 
 #[test]
 fn matcher_verdicts_are_equal_when_their_rules_are() {
-    let snapshot = blocking(&[name("example.com"), name("ads.example.com")]);
+    let snapshot = blocking(&["example.com", "ads.example.com", "img.example.com"].map(name));
     let (first, second) = (name("a.example.com"), name("b.c.EXAMPLE.com"));
     let other = name("ads.example.com");
     let verdict = snapshot.evaluate(&first, everyone());
     assert_eq!(verdict, snapshot.evaluate(&second, everyone()));
     assert_ne!(verdict, snapshot.evaluate(&other, everyone()));
+    let same_depth = name("img.example.com");
+    assert_ne!(
+        snapshot.evaluate(&other, everyone()),
+        snapshot.evaluate(&same_depth, everyone())
+    );
 }
 
 #[test]

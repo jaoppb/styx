@@ -36,9 +36,11 @@ fn matcher_lookup_does_not_allocate() {
     let groups = GroupMask::from_group(GroupId::IMPLICIT);
     let blocked = name("example.com");
     let allowed = name("ok.example.com");
+    let long_label = name("doubleclick.net");
     let snapshot = MatcherSnapshot::from_rules([
         DomainRule::new(&blocked, RuleAction::Block, groups).unwrap(),
         DomainRule::new(&allowed, RuleAction::Allow, groups).unwrap(),
+        DomainRule::new(&long_label, RuleAction::Block, groups).unwrap(),
     ]);
 
     let is_blocked = |query: &Name| {
@@ -51,7 +53,11 @@ fn matcher_lookup_does_not_allocate() {
     let covered = name("X.Ads.Example.Com");
     let rescued = name("X.OK.Example.Com");
     assert!(is_blocked(&covered) && !is_blocked(&rescued) && !is_blocked(&unmatched));
-    for query in [&unmatched, &covered, &rescued] {
+    // A node holds the first seven octets of its label, and the rest is compared elsewhere.
+    let same_tail = name("X.DoubleClick.Net");
+    let other_tail = name("X.DoubleClock.Net");
+    assert!(is_blocked(&same_tail) && !is_blocked(&other_tail));
+    for query in [&unmatched, &covered, &rescued, &same_tail, &other_tail] {
         let counted = allocations(|| {
             black_box(is_blocked(query));
         });

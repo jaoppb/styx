@@ -141,6 +141,35 @@ fn precedence_allow_of_one_group_does_not_rescue_another() {
 }
 
 #[test]
+fn precedence_verdict_skips_a_longer_domain_of_another_group() {
+    let snapshot = compile(&[
+        block("example.com", group(1)),
+        block("ads.example.com", group(2)),
+        allow("ok.ads.example.com", group(1)),
+        allow("a.ok.ads.example.com", group(2)),
+    ]);
+    let blocked = name("x.ads.example.com");
+    let rescued = name("a.ok.ads.example.com");
+    for (groups, block, allow) in [
+        (group(1), "example.com.", "ok.ads.example.com."),
+        (group(2), "ads.example.com.", "a.ok.ads.example.com."),
+    ] {
+        let Verdict::Blocked { rule } = snapshot.evaluate(&blocked, groups) else {
+            panic!("{blocked} must be blocked for {groups:?}");
+        };
+        assert_eq!(rule.to_string(), block);
+        let Verdict::Allowed {
+            overridden: Some(overridden),
+        } = snapshot.evaluate(&rescued, groups)
+        else {
+            panic!("{rescued} must be rescued for {groups:?}");
+        };
+        assert_eq!(overridden.allow.to_string(), allow);
+        assert_eq!(overridden.block.to_string(), block);
+    }
+}
+
+#[test]
 fn precedence_duplicate_blocks_add_up_their_groups() {
     let snapshot = compile(&[
         block("example.com", group(1)),
