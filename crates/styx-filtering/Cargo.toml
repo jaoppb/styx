@@ -9,7 +9,13 @@ description = "styx filtering feature crate."
 
 [dependencies]
 styx-proto = { path = "../styx-proto" }
+styx-core = { path = "../styx-core" }
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+styx-core = { path = "../styx-core", features = ["test-support"] }
 
 [lints]
 workspace = true

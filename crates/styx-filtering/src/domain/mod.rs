@@ -7,3 +7,4 @@
 //! No synchronous I/O, no `unwrap`, no `expect`, no `panic!`.
 
 pub mod adlist;
+pub mod ports;

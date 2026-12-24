@@ -1442,8 +1442,11 @@ dependencies = [
 name = "styx-filtering"
 version = "0.1.0"
 dependencies = [
+ "styx-core",
  "styx-proto",
  "thiserror 1.0.69",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -8,8 +8,11 @@ pub mod application;
 pub mod domain;
 pub mod infrastructure;
 
+pub use application::ingest::{IngestOutcome, IngestService, IngestedList};
 pub use domain::adlist::{
     AdlistDefinition, AdlistId, AdlistSource, CollapseRatio, CollapseRatioError, ContentType,
     FetchError, LastKnownGood, ParsedAdlist, RejectReason, SanityChecks, StagingBuffer,
     StaleMarker,
 };
+pub use domain::ports::{AdlistFetcher, IngestJournal, RuleStore, StoreError};
+pub use infrastructure::file_fetcher::FileAdlistFetcher;
