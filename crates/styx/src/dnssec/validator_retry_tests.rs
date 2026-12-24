@@ -1,7 +1,9 @@
-//! A second validation that starts while a fetch still holds the pushed DS the first dropped.
+//! The second validation of an answer that ended Bogus on a pushed DS: when a fetch still
+//! holds the DS the first one dropped, and when it settles nothing.
 
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use styx_core::{Upstream, UpstreamError, UpstreamId, UpstreamKind, UpstreamResponse};
 use styx_proto::Ttl;
@@ -97,7 +99,8 @@ async fn a_retry_does_not_join_a_fetch_that_still_holds_the_pushed_ds() {
     let mut response = response_to(&www);
     response.answers = fixture.com.signed(vec![a_record(&www, 7)]);
 
-    let mut misled = pin!(validator.judge(&response));
+    let retried = OnceLock::new();
+    let mut misled = pin!(validator.judge(&response, &retried));
     tokio::select! {
         biased;
         () = upstream.first_asked.notified() => {}
@@ -127,4 +130,106 @@ async fn a_retry_does_not_join_a_fetch_that_still_holds_the_pushed_ds() {
     upstream.release.notify_one();
 
     assert_eq!(misled.await.verdict, ValidationVerdict::Secure);
+}
+
+/// Never answers a DS query, and says when it got one.
+#[derive(Clone)]
+struct DsHeld<U> {
+    inner: U,
+    ds_asked: Arc<Notify>,
+}
+
+impl<U: Upstream> Upstream for DsHeld<U> {
+    fn id(&self) -> UpstreamId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> UpstreamKind {
+        self.inner.kind()
+    }
+
+    async fn resolve(
+        &self,
+        query: &Question,
+        deadline: Instant,
+    ) -> Result<UpstreamResponse, UpstreamError> {
+        if query.qtype == RecordType::DS {
+            self.ds_asked.notify_one();
+            std::future::pending::<()>().await;
+        }
+        self.inner.resolve(query, deadline).await
+    }
+}
+
+/// How often the default level warned of `verdict`, and whether it ran out of time.
+fn warned(verdict: &str, out_of_time: bool) -> usize {
+    let logged = test_log::logged();
+    let failed = logged
+        .lines()
+        .filter(|line| line.contains("DNSSEC validation failed"));
+    failed
+        .filter(|line| line.contains(&format!("verdict={verdict} ")))
+        .filter(|line| line.contains(&format!("out_of_time={out_of_time} ")))
+        .count()
+}
+
+/// The pool's DS decides, but one that never comes decides nothing, and then the Bogus verdict
+/// is all an operator has to go by.
+#[tokio::test]
+async fn a_bogus_verdict_is_warned_about_when_the_retry_runs_out_of_time() {
+    let fixture = Fixture::boot(FailureMode::HardFail).await;
+    let upstream = DsHeld {
+        inner: forwarder_to(&fixture.upstream, &fixture.clock),
+        ds_asked: Arc::default(),
+    };
+    let validator = validator_over(
+        pool_of(upstream.clone(), &fixture.clock),
+        Arc::clone(&fixture.pushed),
+        &fixture.clock,
+        SILENT_TIMEOUT,
+        TrustAnchors::new(fixture.root.anchor()),
+        ValidationPolicy {
+            failure_mode: FailureMode::HardFail,
+            ..ValidationPolicy::default()
+        },
+    );
+    fixture.push_ds(&zone_key("com."));
+    let www = name(SIGNED);
+    let mut response = response_to(&www);
+    response.answers = fixture.com.signed(vec![a_record(&www, 7)]);
+    let now = fixture.clock.now_monotonic();
+    let deadline = now.checked_add(QUERY_TIMEOUT).unwrap();
+
+    let mut validating = pin!(validator.validate(&response, deadline));
+    tokio::select! {
+        biased;
+        () = upstream.ds_asked.notified() => {}
+        _ = &mut validating => panic!("ended before the retry asked for the DS"),
+    }
+    // The deadline then passes as soon as nothing else can run, however slow the machine.
+    tokio::time::pause();
+    let validation = validating.await;
+
+    assert_eq!(validation.status, SecurityStatus::Indeterminate);
+    assert_eq!(warned("Bogus", false), 1, "{}", test_log::logged());
+    assert_eq!(warned("Indeterminate", true), 1, "{}", test_log::logged());
+}
+
+/// The same when the pool answers, but without the records a DS needs.
+#[tokio::test]
+async fn a_bogus_verdict_is_warned_about_when_the_retry_gets_no_chain_material() {
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let mut script = signed_world(&root, &com);
+    script
+        .answers
+        .retain(|answer| answer.rtype != RecordType::DS);
+    let fixture = Fixture::over(root, com, script, FailureMode::HardFail).await;
+    fixture.push_ds(&zone_key("com."));
+
+    let validation = fixture.judge(&fixture.com, QUERY_TIMEOUT).await;
+
+    assert_eq!(validation.status, SecurityStatus::Indeterminate);
+    assert_eq!(warned("Bogus", false), 1, "{}", test_log::logged());
+    assert_eq!(warned("Indeterminate", false), 1, "{}", test_log::logged());
 }
