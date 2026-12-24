@@ -15,9 +15,18 @@ pub struct IngestedList {
     pub list: AdlistId,
     /// Whether its new body was accepted.
     pub outcome: IngestOutcome,
-    /// The copy to build the matcher from: the new one if it was accepted, otherwise the
-    /// previous one. `None` when the list never had a good copy, so it blocks nothing.
-    pub in_force: Option<LastKnownGood>,
+}
+
+impl IngestedList {
+    /// Returns the copy to build the matcher from: the new one if it was accepted, otherwise
+    /// the previous one. `None` when the list never had a good copy, so it blocks nothing.
+    #[must_use]
+    pub const fn in_force(&self) -> Option<&LastKnownGood> {
+        match &self.outcome {
+            IngestOutcome::Accepted { copy, .. } => Some(copy),
+            IngestOutcome::Rejected { previous, .. } => previous.as_ref(),
+        }
+    }
 }
 
 /// The result of ingesting one adlist.
@@ -25,11 +34,18 @@ pub struct IngestedList {
 pub enum IngestOutcome {
     /// The new body replaced the previous copy.
     Accepted {
-        /// Lines of the body that held no domain and no comment.
+        /// The new copy.
+        copy: LastKnownGood,
+        /// Lines of the body, neither blank nor only a comment, that gave no domain to block.
         skipped_lines: usize,
     },
     /// The new body was rejected.
-    Rejected(StaleMarker),
+    Rejected {
+        /// Why, and since when.
+        marker: StaleMarker,
+        /// The last good copy, which stays in force.
+        previous: Option<LastKnownGood>,
+    },
 }
 
 /// Ingests the configured adlists, one after the other.
@@ -136,8 +152,10 @@ where
         );
         Ok(IngestedList {
             list: definition.id,
-            outcome: IngestOutcome::Accepted { skipped_lines },
-            in_force: Some(copy),
+            outcome: IngestOutcome::Accepted {
+                copy,
+                skipped_lines,
+            },
         })
     }
 
@@ -167,8 +185,7 @@ where
         self.journal.record_stale(marker.clone()).await?;
         Ok(IngestedList {
             list: definition.id,
-            outcome: IngestOutcome::Rejected(marker),
-            in_force: previous,
+            outcome: IngestOutcome::Rejected { marker, previous },
         })
     }
 }

@@ -45,7 +45,7 @@ impl ParsedAdlist {
         &self.domains
     }
 
-    /// Returns how many lines held neither a comment nor a domain to block.
+    /// Returns how many lines, neither blank nor only a comment, gave no domain to block.
     #[must_use]
     pub const fn skipped_lines(&self) -> usize {
         self.skipped_lines

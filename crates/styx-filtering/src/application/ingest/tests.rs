@@ -213,7 +213,7 @@ fn list_of(prefix: &str, count: usize) -> String {
 
 fn rejection(ingested: &IngestedList) -> &RejectReason {
     match &ingested.outcome {
-        IngestOutcome::Rejected(marker) => &marker.reason,
+        IngestOutcome::Rejected { marker, .. } => &marker.reason,
         IngestOutcome::Accepted { .. } => panic!("list {} was accepted", ingested.list),
     }
 }
@@ -225,8 +225,8 @@ const SECOND: AdlistId = AdlistId::new(2);
 async fn a_collapsed_refresh_keeps_the_previous_rules_in_force() {
     let harness = Harness::new(&[FIRST]);
     harness.fetcher.serve(FIRST, list_of("old", 1000));
-    let before = harness.ingest().await.remove(0).in_force;
-    assert_eq!(before.as_ref().map(LastKnownGood::count), Some(1000));
+    let before = harness.ingest().await.remove(0);
+    assert_eq!(before.in_force().map(LastKnownGood::count), Some(1000));
 
     harness.fetcher.serve(FIRST, list_of("new", 499));
     let after = harness.ingest().await.remove(0);
@@ -237,7 +237,7 @@ async fn a_collapsed_refresh_keeps_the_previous_rules_in_force() {
             previous: 1000
         }
     );
-    assert_eq!(after.in_force, before);
+    assert_eq!(after.in_force(), before.in_force());
     assert_eq!(harness.store.stored_count(FIRST), Some(1000));
 }
 
@@ -246,11 +246,26 @@ async fn a_first_ingest_has_nothing_to_collapse_from() {
     let harness = Harness::new(&[FIRST]);
     harness.fetcher.serve(FIRST, list_of("ads", 50));
     let ingested = harness.ingest().await.remove(0);
-    assert_eq!(
-        ingested.outcome,
-        IngestOutcome::Accepted { skipped_lines: 0 }
-    );
+    assert_eq!(ingested.in_force().map(LastKnownGood::count), Some(50));
     assert_eq!(harness.store.stored_count(FIRST), Some(50));
+}
+
+#[tokio::test]
+async fn an_accepted_list_reports_the_lines_it_skipped() {
+    let harness = Harness::new(&[FIRST]);
+    let body = list_of("ads", 50) + "# comment\n\n||ads.example.com^\nnot a domain\n";
+    harness.fetcher.serve(FIRST, body);
+    let ingested = harness.ingest().await.remove(0);
+    assert!(
+        matches!(
+            ingested.outcome,
+            IngestOutcome::Accepted {
+                skipped_lines: 2,
+                ..
+            }
+        ),
+        "{ingested:?}"
+    );
 }
 
 #[tokio::test]
@@ -268,8 +283,8 @@ async fn a_captive_portal_page_changes_nothing_and_stops_no_other_list() {
         panic!("two lists expected");
     };
     assert!(matches!(rejection(first), RejectReason::HtmlContentType(_)));
-    assert_eq!(first.in_force.as_ref().map(LastKnownGood::count), Some(60));
-    assert_eq!(second.in_force.as_ref().map(LastKnownGood::count), Some(70));
+    assert_eq!(first.in_force().map(LastKnownGood::count), Some(60));
+    assert_eq!(second.in_force().map(LastKnownGood::count), Some(70));
 }
 
 #[tokio::test]
@@ -278,7 +293,7 @@ async fn a_list_that_never_had_a_good_copy_has_no_rules_in_force() {
     harness.fetcher.fail(FIRST, FetchError::TimedOut);
     let ingested = harness.ingest().await.remove(0);
     assert_eq!(rejection(&ingested), &FetchError::TimedOut.into());
-    assert_eq!(ingested.in_force, None);
+    assert_eq!(ingested.in_force(), None);
 }
 
 #[tokio::test]
