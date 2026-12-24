@@ -1,0 +1,250 @@
+//! Decides whether a staged body may replace the copy of a list that is in force.
+
+use crate::domain::adlist::parser::without_byte_order_mark;
+use crate::domain::adlist::{CollapseRatioError, ParsedAdlist, RejectReason, StagingBuffer};
+
+const MARKUP_PREFIXES: [&[u8]; 4] = [b"<!doctype", b"<html", b"<?xml", b"<head"];
+
+/// The share of the previous count below which a list has collapsed, in `(0.0, 1.0]`.
+///
+/// Zero or less would accept any collapse, and more than one would reject a list that only
+/// stayed the same; either would defeat the check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CollapseRatio(f64);
+
+impl CollapseRatio {
+    /// Tolerates the churn of a maintained list and catches a truncated or replaced one.
+    pub const DEFAULT: Self = Self(0.5);
+
+    /// Creates a ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CollapseRatioError`] for a value outside `(0.0, 1.0]`, or not a number.
+    pub fn new(value: f64) -> Result<Self, CollapseRatioError> {
+        if value > 0.0 && value <= 1.0 {
+            return Ok(Self(value));
+        }
+        Err(CollapseRatioError(value))
+    }
+
+    /// Returns the ratio.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+
+    fn is_collapse(self, found: usize, previous: usize) -> bool {
+        as_f64(found) < as_f64(previous) * self.0
+    }
+}
+
+/// Converts a count exactly. One above `u32::MAX` is clamped, far beyond what a list whose
+/// body is bounded in memory can hold.
+fn as_f64(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// The checks a staged body must pass, all of them, before it replaces anything.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SanityChecks {
+    /// The fewest valid domains a list may have.
+    pub min_valid_domains: usize,
+    /// How far a list may shrink from its last good copy.
+    pub collapse_ratio: CollapseRatio,
+}
+
+impl Default for SanityChecks {
+    /// 50 domains is above what an error page yields and below any list worth subscribing to.
+    fn default() -> Self {
+        Self {
+            min_valid_domains: 50,
+            collapse_ratio: CollapseRatio::DEFAULT,
+        }
+    }
+}
+
+impl SanityChecks {
+    /// Accepts or rejects a staged body whole, and drops it either way.
+    ///
+    /// `previous_count` is the size of the last good copy. A first ingest has none, so only
+    /// the minimum count applies to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`RejectReason`] of the first check that fails.
+    pub fn evaluate(
+        &self,
+        buffer: StagingBuffer,
+        previous_count: Option<usize>,
+    ) -> Result<ParsedAdlist, RejectReason> {
+        if let Some(declared) = buffer.content_type().filter(|kind| kind.is_html()) {
+            return Err(RejectReason::HtmlContentType(declared.as_str().to_owned()));
+        }
+        if starts_like_markup(buffer.bytes()) {
+            return Err(RejectReason::HtmlBodySniffed);
+        }
+        let parsed = ParsedAdlist::parse(buffer.bytes());
+        let found = parsed.domains().len();
+        if found < self.min_valid_domains {
+            return Err(RejectReason::TooFewValidDomains {
+                found,
+                required: self.min_valid_domains,
+            });
+        }
+        match previous_count {
+            Some(previous) if self.collapse_ratio.is_collapse(found, previous) => {
+                Err(RejectReason::CountCollapsed { found, previous })
+            }
+            _ => Ok(parsed),
+        }
+    }
+}
+
+fn starts_like_markup(body: &[u8]) -> bool {
+    let start = without_byte_order_mark(body.trim_ascii_start()).trim_ascii_start();
+    MARKUP_PREFIXES.iter().any(|prefix| {
+        start
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::adlist::ContentType;
+
+    fn staged(content_type: Option<&str>, body: &[u8]) -> StagingBuffer {
+        let content_type = content_type.map(|value| ContentType::new(value.to_owned()));
+        let mut buffer = StagingBuffer::new(content_type, body.len());
+        buffer.push(body).unwrap();
+        buffer
+    }
+
+    fn list_of(count: usize) -> String {
+        (0..count)
+            .map(|index| format!("0.0.0.0 ads{index}.example.com\n"))
+            .collect()
+    }
+
+    fn evaluate(count: usize, previous: Option<usize>) -> Result<ParsedAdlist, RejectReason> {
+        SanityChecks::default().evaluate(staged(None, list_of(count).as_bytes()), previous)
+    }
+
+    #[test]
+    fn a_body_served_as_html_is_rejected_even_when_it_holds_a_full_list() {
+        for declared in [
+            "text/html",
+            "Text/HTML; charset=utf-8",
+            "application/xhtml+xml",
+        ] {
+            let verdict = SanityChecks::default()
+                .evaluate(staged(Some(declared), list_of(100).as_bytes()), None);
+            assert_eq!(
+                verdict,
+                Err(RejectReason::HtmlContentType(declared.to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_that_starts_like_a_page_is_rejected_whatever_its_declared_type() {
+        for start in [
+            "<!DOCTYPE html>",
+            "<!doctype html>",
+            "\u{feff}\r\n <html>",
+            "\n\u{feff}<HEAD>",
+            "<?xml version=\"1.0\"?>",
+        ] {
+            let body = format!("{start}\n{}", list_of(100));
+            let verdict =
+                SanityChecks::default().evaluate(staged(Some("text/plain"), body.as_bytes()), None);
+            assert_eq!(verdict, Err(RejectReason::HtmlBodySniffed), "{start:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_text_list_is_accepted() {
+        let buffer = staged(Some("text/plain; charset=utf-8"), list_of(100).as_bytes());
+        let parsed = SanityChecks::default().evaluate(buffer, None).unwrap();
+        assert_eq!(parsed.domains().len(), 100);
+    }
+
+    #[test]
+    fn a_list_needs_fifty_valid_domains() {
+        assert_eq!(
+            evaluate(49, None),
+            Err(RejectReason::TooFewValidDomains {
+                found: 49,
+                required: 50
+            })
+        );
+        assert_eq!(evaluate(50, None).unwrap().domains().len(), 50);
+    }
+
+    #[test]
+    fn malformed_lines_do_not_reject_a_list_and_do_not_count_towards_the_minimum() {
+        let mut body = list_of(50);
+        body.push_str("not a domain\n");
+        let parsed = SanityChecks::default()
+            .evaluate(staged(None, body.as_bytes()), None)
+            .unwrap();
+        assert_eq!(parsed.skipped_lines(), 1);
+
+        let mut body = list_of(49);
+        body.push_str("not a domain\n");
+        assert!(SanityChecks::default()
+            .evaluate(staged(None, body.as_bytes()), None)
+            .is_err());
+    }
+
+    #[test]
+    fn a_list_may_shrink_to_half_and_no_further() {
+        assert!(evaluate(500, Some(1000)).is_ok());
+        assert_eq!(
+            evaluate(499, Some(1000)),
+            Err(RejectReason::CountCollapsed {
+                found: 499,
+                previous: 1000
+            })
+        );
+    }
+
+    #[test]
+    fn configured_thresholds_replace_the_defaults() {
+        let checks = SanityChecks {
+            min_valid_domains: 3,
+            collapse_ratio: CollapseRatio::new(1.0).unwrap(),
+        };
+        let accepts = |count: usize, previous: Option<usize>| {
+            checks
+                .evaluate(staged(None, list_of(count).as_bytes()), previous)
+                .is_ok()
+        };
+        assert!(accepts(3, None));
+        assert!(!accepts(2, None));
+        assert!(accepts(10, Some(10)));
+        assert!(!accepts(9, Some(10)));
+    }
+
+    #[test]
+    fn a_collapse_ratio_outside_its_range_is_refused() {
+        for value in [0.0, -0.5, 1.01, f64::NAN, f64::INFINITY] {
+            assert!(CollapseRatio::new(value).is_err(), "{value}");
+        }
+        assert_eq!(CollapseRatio::new(1.0).unwrap().value(), 1.0);
+    }
+
+    #[test]
+    fn a_reason_tells_the_operator_what_happened() {
+        let reason = RejectReason::CountCollapsed {
+            found: 499,
+            previous: 1000,
+        };
+        assert_eq!(
+            reason.describe(),
+            "the list fell from 1000 to 499 valid domains"
+        );
+    }
+}
