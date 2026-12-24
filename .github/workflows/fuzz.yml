@@ -1,7 +1,8 @@
 name: fuzz
 
-# Scheduled continuous fuzzing on the wire codec (ROADMAP.md:78) and on the
-# stream framing and DoH request extraction of the inbound listeners.
+# Scheduled continuous fuzzing on the wire codec (ROADMAP.md:78), on the
+# stream framing and DoH request extraction of the inbound listeners, and on
+# the adlist parser.
 # Fuzzing is non-deterministic and requires nightly, so it runs separately
 # from the per-push gate to keep the push path hermetic and fast.
 on:
@@ -38,6 +39,8 @@ jobs:
             target: stream_framing
           - crate: styx-resolution
             target: doh_extract
+          - crate: styx-filtering
+            target: parse_adlist
     steps:
       - uses: actions/checkout@v7
 

@@ -1,0 +1,20 @@
+[package]
+name = "styx-filtering-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+styx-filtering = { path = ".." }
+
+[[bin]]
+name = "parse_adlist"
+path = "fuzz_targets/parse_adlist.rs"
+test = false
+doc = false
+
+[workspace]
