@@ -50,6 +50,12 @@ pub enum RejectReason {
         /// Domains in the last good copy.
         previous: usize,
     },
+    /// The checks stopped before they reached a verdict.
+    #[error("the list could not be checked: {reason}")]
+    ChecksFailed {
+        /// What stopped them.
+        reason: String,
+    },
 }
 
 impl RejectReason {

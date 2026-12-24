@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::pin::pin;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use styx_core::TestClock;
@@ -332,4 +333,39 @@ async fn a_store_outage_fails_the_ingest_and_is_never_a_first_ingest() {
         harness.store.break_operation(operation);
         assert_eq!(harness.try_ingest().await, Err(outage()), "{operation:?}");
     }
+}
+
+/// The only blocking thread is taken, so checks that run on one have to wait for it, and
+/// checks that run on the runtime's own thread would finish on the first poll.
+#[test]
+fn a_body_is_checked_off_the_thread_that_polls_the_ingest() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (release, held) = mpsc::channel::<()>();
+    runtime.spawn_blocking(move || held.recv());
+
+    let harness = Harness::new(&[FIRST]);
+    harness.fetcher.serve(FIRST, list_of("ads", 60));
+    runtime.block_on(async {
+        let mut ingest = pin!(harness.ingest());
+        tokio::select! {
+            biased;
+            _ = &mut ingest => panic!("the body was checked on the runtime's thread"),
+            () = std::future::ready(()) => {}
+        }
+        drop(release);
+        assert_eq!(ingest.await.len(), 1);
+    });
+    assert_eq!(harness.store.stored_count(FIRST), Some(60));
+}
+
+#[tokio::test]
+async fn checks_that_panic_reject_the_list_and_spare_the_caller() {
+    let verdict = on_blocking_thread(|| panic!("broken by the test")).await;
+    assert!(
+        matches!(&verdict, Err(RejectReason::ChecksFailed { reason }) if reason.contains("broken by the test")),
+        "{verdict:?}"
+    );
 }

@@ -76,6 +76,9 @@ where
     /// The lists run in sequence so that at most one body is staged at a time: a reload
     /// already holds the old and the new matcher in memory.
     ///
+    /// Each body is parsed on a blocking thread, so a large list holds up no other task of
+    /// the runtime. This must be called from within a Tokio runtime.
+    ///
     /// # Errors
     ///
     /// Returns [`StoreError`] if the store cannot be read or written. Without the previous
@@ -103,7 +106,8 @@ where
         previous_count: Option<usize>,
     ) -> Result<ParsedAdlist, RejectReason> {
         let staged = self.fetcher.fetch(definition, self.byte_limit).await?;
-        self.checks.evaluate(staged, previous_count)
+        let checks = self.checks;
+        on_blocking_thread(move || checks.evaluate(staged, previous_count)).await
     }
 
     async fn accept(
@@ -161,6 +165,20 @@ where
             in_force: previous,
         })
     }
+}
+
+/// Runs the checks of one list away from the workers that also answer DNS queries. Checks that
+/// panic reject their list and leave the others alone.
+async fn on_blocking_thread(
+    checks: impl FnOnce() -> Result<ParsedAdlist, RejectReason> + Send + 'static,
+) -> Result<ParsedAdlist, RejectReason> {
+    tokio::task::spawn_blocking(checks)
+        .await
+        .unwrap_or_else(|error| {
+            Err(RejectReason::ChecksFailed {
+                reason: error.to_string(),
+            })
+        })
 }
 
 #[cfg(test)]
