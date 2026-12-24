@@ -27,6 +27,12 @@ impl LastKnownGood {
     pub fn count(&self) -> usize {
         self.domains.len()
     }
+
+    /// Returns how long ago the copy was accepted, or zero if the clock stepped back.
+    #[must_use]
+    pub fn age(&self, now: SystemTime) -> Duration {
+        now.duration_since(self.fetched_at).unwrap_or_default()
+    }
 }
 
 /// The record that a list's last ingest was rejected.

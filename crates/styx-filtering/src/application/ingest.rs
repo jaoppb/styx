@@ -86,7 +86,12 @@ where
     pub async fn ingest_all(&self) -> Result<Vec<IngestedList>, StoreError> {
         let mut ingested = Vec::new();
         for definition in self.store.adlists().await? {
-            ingested.push(self.ingest(definition).await?);
+            let list = definition.id;
+            let result = self.ingest(definition).await;
+            if let Err(error) = &result {
+                tracing::error!(%list, %error, "adlist ingest stopped before the lists after this one");
+            }
+            ingested.push(result?);
         }
         Ok(ingested)
     }
@@ -142,23 +147,24 @@ where
         reason: RejectReason,
         previous: Option<LastKnownGood>,
     ) -> Result<IngestedList, StoreError> {
+        let now = self.clock.now_utc();
         let marker = StaleMarker {
             list: definition.id,
             reason,
-            since: definition
-                .stale
-                .map_or_else(|| self.clock.now_utc(), |earlier| earlier.since),
+            since: definition.stale.map_or(now, |earlier| earlier.since),
             last_good_at: previous.as_ref().map(|copy| copy.fetched_at),
             last_good_count: previous.as_ref().map(LastKnownGood::count),
         };
-        self.journal.record_stale(marker.clone()).await?;
         tracing::warn!(
             list = %definition.id,
             source = %definition.source,
             reason = %marker.reason,
+            stale_for_secs = marker.age(now).as_secs(),
             domains_in_force = marker.last_good_count.unwrap_or_default(),
+            copy_age_secs = previous.as_ref().map(|copy| copy.age(now).as_secs()),
             "adlist rejected"
         );
+        self.journal.record_stale(marker.clone()).await?;
         Ok(IngestedList {
             list: definition.id,
             outcome: IngestOutcome::Rejected(marker),

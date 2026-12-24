@@ -11,6 +11,8 @@ use styx_core::TestClock;
 use super::*;
 use crate::domain::adlist::{AdlistSource, ContentType, FetchError, StagingBuffer};
 
+mod events;
+
 const BYTE_LIMIT: usize = 64 * 1024;
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -162,18 +164,26 @@ fn outage() -> StoreError {
     }
 }
 
+/// Every test captures its events, not only the ones that read them. `tracing` caches whether
+/// an event is wanted by asking the first thread that reaches it, so a test with no subscriber
+/// would turn the event off for the others.
 struct Harness {
     fetcher: ScriptedFetcher,
     store: MemoryStore,
     clock: Arc<TestClock>,
+    events: events::Capture,
+    _capturing: tracing::subscriber::DefaultGuard,
 }
 
 impl Harness {
     fn new(lists: &[AdlistId]) -> Self {
+        let events = events::Capture::default();
         Self {
             fetcher: ScriptedFetcher::default(),
             store: MemoryStore::new(lists),
             clock: Arc::new(TestClock::new()),
+            _capturing: events.install(),
+            events,
         }
     }
 
