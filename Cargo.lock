@@ -1441,6 +1441,11 @@ dependencies = [
 [[package]]
 name = "styx-filtering"
 version = "0.1.0"
+dependencies = [
+ "stats_alloc",
+ "styx-proto",
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "styx-net"

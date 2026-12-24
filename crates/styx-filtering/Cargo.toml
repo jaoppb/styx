@@ -8,6 +8,11 @@ repository.workspace = true
 description = "styx filtering feature crate."
 
 [dependencies]
+styx-proto = { path = "../styx-proto" }
+thiserror.workspace = true
+
+[dev-dependencies]
+stats_alloc.workspace = true
 
 [lints]
 workspace = true

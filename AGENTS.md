@@ -146,8 +146,11 @@ styx/
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
 │   │   └── differential/       # unbound config and corpus for `just differential`
-│   ├── styx-filtering/         # Filtering & blocklist policy engine (skeleton)
-│   │   └── src/{domain, application, infrastructure}/
+│   ├── styx-filtering/         # Filtering & blocklist policy engine (not wired in yet)
+│   │   └── src/
+│   │       ├── domain/         # matcher/ (groups, rules, label trie, snapshot, verdict)
+│   │       ├── application/    # Empty
+│   │       └── infrastructure/ # Empty
 │   └── styx-dnssec/            # DNSSEC validation engine and denial-of-existence verifier
 │       ├── differential/       # corpus of names with expected verdicts (6d.7)
 │       └── src/

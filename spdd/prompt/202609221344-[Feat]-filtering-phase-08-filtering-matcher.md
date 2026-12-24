@@ -1095,6 +1095,68 @@ immediately: it is never cached and never validated.
 
 ### Work stream 1 — Matcher (trie, regex set, snapshot, lookup)
 
+*(Amendment, issue #159: the first slice of streams 1 and 2 was built without wildcard
+syntax and without regexes, and differs from the text and diagrams of this canvas as
+follows. What it leaves out stays with #10.)*
+
+- *One rule form.* A rule on `ads.example.com` covers that name and every name below it.
+  A node therefore holds one `MaskPair` instead of a `Terminal` with an exact and a
+  wildcard pair, and `RuleForm`, `MatchedForm` and the regex modules do not exist. #10
+  has to add the exact pair if it brings back rules that cover a single name.
+- *Modules.* Everything is in `domain::matcher` (`mask`, `rule`, `trie`, `snapshot`,
+  `verdict`, `error`), beside the `domain::adlist` of #160.
+- *No `CanonicalName`.* `styx-proto`'s `Name` already bounds labels and names, and its
+  `labels()` runs from right to left with `rev()`. The trie stores labels in lowercase and
+  a lookup folds the case of the query while it compares, so a query is never copied. A
+  lookup cannot fail, so `MatchError` is gone.
+- *`DomainRule`* borrows its name and holds the action and the groups. It has no `RuleId`
+  and no `RuleOrigin`: the verdict tells which domain matched, not which list it came from.
+- *A rule on the root is refused* with `RuleError::RootDomain`. The canvas accepted it only
+  as an explicit wildcard.
+- *Trie layout.* The nodes are in one `Vec` per depth, where siblings are contiguous and
+  sorted, instead of one `Vec` per parent, which took 73 MB of live memory for a million
+  names. The lookup is still a binary search per label. Labels are ordered by length and
+  then by octets, and a node holds the length and the first seven octets of its label, so
+  that the search leaves the nodes only for a label that shares them. Offsets are `usize`:
+  `u32` would save memory but give compiling a way to fail, and the budget holds without
+  it.
+- *Measured.* Names from public lists of December 2026, release build, one thread of an
+  i5-12600K shared with other builds (load average 14 to 35). Times are thread CPU time,
+  the median of seven runs. Memory is bytes requested from the allocator. The build peak is
+  given twice: with a reallocation counted as a resize, and with its old and new buffers
+  counted together, as when the allocator has to copy. The figures are indicative.
+
+  | Corpus | Live | Peak, resize | Peak, copy | Build | Blocked | Allowed |
+  |---|---|---|---|---|---|---|
+  | home, 287 741 | 14.2 MB | 26.3 MB | 34.4 MB | 161 ms | 592 ns | 109 ns |
+  | 1 M | 48.8 MB | 86.9 MB | 123.5 MB | 720 ms | 979 ns | 116 ns |
+
+  The live memory is inside the 45 to 75 MB of the budget. The higher peak comes from
+  `shrink_to_fit` at the end of the build: for a million names it copies the largest level
+  into a buffer of 36.6 MB while the old one, of 41.9 MB, and the 24 MB of rules are still
+  alive. The sort keys are not part of either peak: they are freed before the first node is
+  added, and the sort reaches 75.4 MB. ADR 0033 gives 94.4 MB for its prototype without
+  saying how it counted, so the two cannot be ranked. By the same estimate, a reload of a
+  million names holds 136 or 172 MB with the old snapshot, where the ADR has 151 MB. That
+  leaves out the names that the rules borrow, another 35.4 MB. In one run the peak resident
+  set grew by 138 MB during the build of a million names.
+
+  A blocked lookup takes about 2.2 times as long as the 274 and 430 ns of the ADR's
+  prototype, and at a million names it is not reliably under a microsecond on a loaded
+  machine (1.3 to 1.6 µs at a load average near 40): whether that is fast enough is for
+  #10 to decide, which measures on the target device.
+- *`Verdict`* is an enum. `Blocked` carries the rule, and `Allowed` carries both rules when
+  an allow beat a block, in place of `Decision`, `MatchProvenance` and
+  `allow_overrode_block`. `MatchedRule` is a suffix of the queried name. When several rules
+  of one action match, it is the longest one, which is only a choice of what to report:
+  blocks still have no precedence among them.
+- *Building.* `MatcherSnapshot::from_rules` takes the place of `MatcherBuilder::build` (5.2)
+  and cannot fail, because a rule is checked when it is created. It sorts the rules and
+  adds them in order. `SnapshotStats` and `heap_size()` wait for a reader.
+- *Tests.* The property test of 2.2 goes through every combination of rules over a small
+  set of names instead of generating random ones, and a second one compares the matcher
+  with a scan of the rules.
+
 #### 1.0 Scaffold the crate and confirm its arch-lint registration
 
 1. **Responsibility**: bring `crates/styx-filtering` into the workspace with its
