@@ -1263,13 +1263,14 @@ client query
      type becomes a `CachedRRset`; anything else — a CNAME chain, a referral-shaped
      response — becomes a `CachedMessage`.
 3. **`AdmissionOutcome`** (`admission_outcome.rs`, all fields private): the key it was judged
-   for, the admitted entries, the rejected records with reasons, and `refusal:
-   Option<Refusal>`, set when the answer was refused whole rather than record by record.
+   for, the admitted entry, if any (a shard keeps one entry per key), the rejected records
+   with reasons, and `refusal: Option<Refusal>`, set when the answer was refused whole
+   rather than record by record.
    A `Refusal` is the reason plus the echoed questions (`Arc<[Question]>`), built in one
    step. Everything is read through accessors, and `AnswerCache::admit` consumes the
-   outcome, so it cannot be stored under another key. While evaluating, the entries,
-   rejections and refusal accumulate in the crate-private `Tally`, which the outcome takes
-   together with the key at the end. The rejection list drives the
+   outcome, so it cannot be stored under another key. While evaluating, the entry,
+   rejections and refusal are gathered in the crate-private `Tally`, which the outcome
+   takes together with the key at the end. The rejection list drives the
    `rejected_out_of_bailiwick` counter and the store-introspection tests; `refusal`
    drives `rejected_incomplete_chain`, `rejected_question_mismatch` and
    `rejected_multiple_questions`, so an answer counts once however many records it carried.
@@ -1355,7 +1356,7 @@ client query
    freshness; on a stale entry upgrade to write lock, remove it, count an expiry, return
    `Expired`. Bump recency on a hit. Increment hit/miss/negative-hit counters via
    `AtomicCacheCounters`.
-6. **`admit`**: first `record_rejections`, then write-lock the shard, insert the admitted entries, fold each entry's
+6. **`admit`**: first `record_rejections`, then write-lock the shard, insert the admitted entry, fold its
    `heap_size()` into `ShardInner::bytes` via `HeapBytes::checked_add` — the resulting
    `CacheError::ByteAccountingOverflow`, like every `CacheError`, degrades to "not
    admitted" rather than failing the query — then call `Eviction::evict` if the capacity

@@ -1,4 +1,4 @@
-//! What admission decided about a response: the entries it let in, and the records
+//! What admission decided about a response: the entry it let in, if any, and the records
 //! and answers it refused, each with the reason.
 
 use styx_core::ReplyFault;
@@ -92,14 +92,14 @@ impl RejectedRecord {
 /// What admission has admitted and refused so far, before it is bound to a key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
-    admitted: Vec<CacheEntry>,
+    admitted: Option<CacheEntry>,
     rejected: Vec<RejectedRecord>,
     refusal: Option<Refusal>,
 }
 
 impl Tally {
     pub(crate) fn admit_entry(&mut self, entry: CacheEntry) {
-        self.admitted.push(entry);
+        self.admitted = Some(entry);
     }
 
     pub(crate) fn reject(&mut self, record: RejectedRecord) {
@@ -123,10 +123,11 @@ pub struct AdmissionOutcome {
     tally: Tally,
 }
 
-/// What a cache stores from an outcome: the key it was judged for and its entries.
+/// What a cache stores from an outcome: the key it was judged for and the entry admitted
+/// under it, if any. A cache holds one entry per key, so an outcome carries no more.
 pub(crate) struct AdmittedEntries {
     pub(crate) key: CacheKey,
-    pub(crate) entries: Vec<CacheEntry>,
+    pub(crate) entry: Option<CacheEntry>,
 }
 
 impl AdmissionOutcome {
@@ -135,16 +136,16 @@ impl AdmissionOutcome {
         Self { key, tally }
     }
 
-    /// The key the response was judged for, and the one its entries are stored under.
+    /// The key the response was judged for, and the one its entry is stored under.
     #[must_use]
     pub const fn key(&self) -> &CacheKey {
         &self.key
     }
 
-    /// Admitted entries ready for storage in the answer cache.
+    /// The admitted entry ready for storage in the answer cache: one, or none.
     #[must_use]
     pub fn admitted(&self) -> &[CacheEntry] {
-        &self.tally.admitted
+        self.tally.admitted.as_slice()
     }
 
     /// Records rejected during admission evaluation.
@@ -166,11 +167,11 @@ impl AdmissionOutcome {
         self.tally.refusal.as_ref().map(Refusal::reason)
     }
 
-    /// Gives up the entries together with the key they were judged for.
+    /// Gives up the entry together with the key it was judged for.
     pub(crate) fn into_admitted(self) -> AdmittedEntries {
         AdmittedEntries {
             key: self.key,
-            entries: self.tally.admitted,
+            entry: self.tally.admitted,
         }
     }
 }
