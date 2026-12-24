@@ -10,9 +10,13 @@ pub mod infrastructure;
 
 pub use application::ingest::{IngestOutcome, IngestService, IngestedList};
 pub use domain::adlist::{
-    AdlistDefinition, AdlistId, AdlistSource, CollapseRatio, CollapseRatioError, ContentType,
-    FetchError, LastKnownGood, ParsedAdlist, RejectReason, SanityChecks, StagingBuffer,
-    StaleMarker,
+    AdlistDefinition, AdlistHost, AdlistId, AdlistSource, AdlistUrl, AdlistUrlError, CollapseRatio,
+    CollapseRatioError, ContentType, FetchError, LastKnownGood, ParsedAdlist, RejectReason,
+    SanityChecks, StagingBuffer, StaleMarker,
 };
-pub use domain::ports::{AdlistFetcher, IngestJournal, RuleStore, StoreError};
+pub use domain::ports::{
+    AdlistFetcher, HostResolutionError, HostResolver, IngestJournal, RuleStore, StoreError,
+};
 pub use infrastructure::file_fetcher::FileAdlistFetcher;
+pub use infrastructure::http_fetcher::{HttpAdlistFetcher, HttpFetcherError};
+pub use infrastructure::source_fetcher::SourceAdlistFetcher;

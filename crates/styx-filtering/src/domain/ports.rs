@@ -1,7 +1,9 @@
 //! Ports of adlist ingestion: where a body comes from, and where its result is kept.
 
 use std::future::Future;
+use std::net::IpAddr;
 
+use styx_proto::Name;
 use thiserror::Error;
 
 use crate::domain::adlist::{
@@ -24,6 +26,33 @@ pub trait AdlistFetcher: Send + Sync {
         definition: &AdlistDefinition,
         byte_limit: usize,
     ) -> impl Future<Output = Result<StagingBuffer, FetchError>> + Send;
+}
+
+/// Resolves the host of an adlist URL.
+///
+/// The system resolver never stands behind this port: on the network styx serves, it is
+/// often styx itself, which may not be listening yet or may block the host of the list.
+pub trait HostResolver: Send + Sync {
+    /// Returns the addresses of `host`, in the order to try them. The caller bounds the time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostResolutionError`] when no answer came, or none with an address.
+    fn resolve(
+        &self,
+        host: &Name,
+    ) -> impl Future<Output = Result<Vec<IpAddr>, HostResolutionError>> + Send;
+}
+
+/// The host of an adlist could not be resolved.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum HostResolutionError {
+    /// No address was obtained.
+    #[error("the host could not be resolved: {reason}")]
+    Failed {
+        /// What the resolver reported.
+        reason: String,
+    },
 }
 
 /// Supplies the configured adlists and their last good copies.

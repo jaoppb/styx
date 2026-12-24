@@ -145,6 +145,7 @@ mod tests {
         for (declared, reported) in [
             ("text/html", "text/html"),
             ("Text/HTML ; charset=utf-8", "Text/HTML"),
+            ("text/html\t;charset=utf-8", "text/html"),
             ("application/xhtml+xml", "application/xhtml+xml"),
             (long_parameter.as_str(), "text/html"),
         ] {

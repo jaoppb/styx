@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::domain::adlist::StaleMarker;
+use crate::domain::adlist::{AdlistUrl, StaleMarker};
 
 /// Identifies one configured adlist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,12 +34,15 @@ impl fmt::Display for AdlistId {
 pub enum AdlistSource {
     /// A file on this host.
     File(PathBuf),
+    /// An `http://` or `https://` URL.
+    Url(AdlistUrl),
 }
 
 impl fmt::Display for AdlistSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::File(path) => path.display().fmt(f),
+            Self::Url(url) => url.fmt(f),
         }
     }
 }

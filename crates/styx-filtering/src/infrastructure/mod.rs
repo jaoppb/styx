@@ -5,3 +5,5 @@
 //! adapter wired in the `styx` binary.
 
 pub mod file_fetcher;
+pub mod http_fetcher;
+pub mod source_fetcher;
