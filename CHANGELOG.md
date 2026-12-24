@@ -85,6 +85,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the default `query_timeout_secs` is now 5 (it was 2). A dead upstream can
   take up to 5 seconds to answer SERVFAIL, and graceful shutdown can wait up to 5
   seconds. The deadline still has to exceed every pool member's own timeout.
+- **Breaking:** a recursor member whose merged `wall_clock_ms` (its override, then
+  `[recursion]`, then the built-in 4000) is not below `query_timeout_secs` is now a startup
+  error naming the member. One descent could use the whole query deadline and leave no
+  time to try another member. A config with a recursor and a `query_timeout_secs` of 4 or
+  less must raise it to 5 or set a lower `wall_clock_ms`.
 - **Breaking:** a misspelled key is now a startup error instead of being ignored. The
   server, `[supervisor]`, `[upstream]`, member, canary, probe and circuit tables reject
   unknown keys, and so does the top level of the file, except for tables, which belong to

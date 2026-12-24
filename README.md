@@ -82,7 +82,8 @@ cause problems, and that lets you disable IPv6.
    with "no configuration file found". A config that sets no `listen_addrs` listens on
    `127.0.0.1:53`, which needs elevated rights on most systems. The whole-query deadline,
    `query_timeout_secs`, defaults to 5 seconds and must exceed every upstream member's own
-   timeout. A misspelled key is a startup error, not a silently ignored line.
+   timeout and every recursor's `wall_clock_ms` (4000 by default). A misspelled key is a
+   startup error, not a silently ignored line.
    `config/styx.example.toml` lists every key the server, supervisor, upstream, recursion,
    cache and tls sections accept, with its built-in default. Its `root_hints` path is relative
    to the directory styx is started from, so run styx from the repository root or change
