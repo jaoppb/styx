@@ -345,7 +345,7 @@ fmt:
 
 # Runs cargo-fuzz targets for styx-proto (the wire codec), styx-resolution (the
 # stream framing and the DoH request extraction) and styx-filtering (the adlist parser).
-# Continuous from phase 1 (ROADMAP.md:78). Not part of `gate` because fuzzing
+# Continuous from phase 1 (ROADMAP.md:80). Not part of `gate` because fuzzing
 # is non-deterministic and requires the nightly toolchain.
 [doc("Run cargo-fuzz targets locally (target=all|decode_arbitrary|decode_encode_roundtrip|stream_framing|doh_extract|parse_adlist, duration in seconds).")]
 fuzz target="all" duration="60":

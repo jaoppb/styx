@@ -1,6 +1,6 @@
 name: fuzz
 
-# Scheduled continuous fuzzing on the wire codec (ROADMAP.md:78), on the
+# Scheduled continuous fuzzing on the wire codec (ROADMAP.md:80), on the
 # stream framing and DoH request extraction of the inbound listeners, and on
 # the adlist parser.
 # Fuzzing is non-deterministic and requires nightly, so it runs separately
