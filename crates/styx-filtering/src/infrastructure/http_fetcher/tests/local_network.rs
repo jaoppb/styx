@@ -1,15 +1,17 @@
 use super::redirects::found;
 use super::*;
 
-/// Stands for the one public address, since a test cannot start a server on a real one.
-const PUBLIC: Ipv4Addr = Ipv4Addr::LOCALHOST;
+/// Stands for a public address, since a test cannot start a server on a real one.
+const PUBLIC: Ipv4Addr = Ipv4Addr::new(127, 0, 3, 1);
+/// Linux connects from here to any address in `127.0.0.0/8`. It stands for a public one too.
+const OWN: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Other tests need the ports of `127.0.0.2` to be free.
 const PRIVATE: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 1);
 
 fn fetcher_resolving_to(addresses: &[Ipv4Addr]) -> HttpAdlistFetcher<FixedResolver> {
     let addresses = addresses.iter().copied().map(IpAddr::from).collect();
     let mut fetcher = HttpAdlistFetcher::new(FixedResolver(addresses), TIME_LIMIT).unwrap();
-    fetcher.is_public = |address| address == PUBLIC;
+    fetcher.is_public = |address| address == PUBLIC || address == OWN;
     fetcher
 }
 
@@ -80,6 +82,29 @@ async fn a_list_of_the_local_network_may_redirect_anywhere_until_it_leaves() {
     assert_failed_with(fetched, "may not lead to the local network");
     assert_eq!(public.requests().len(), 1);
     assert_eq!(last.requests().len(), 1);
+}
+
+/// A device of the own network may have a public address.
+#[tokio::test]
+async fn a_public_address_of_the_own_network_is_local() {
+    let own = start_on(OWN, 0, |_| ok("", BODY)).await;
+    let to_own = url_at(&own);
+    let public = start_on(PUBLIC, 0, move |_| found(&to_own)).await;
+    let fetcher = fetcher_resolving_to(&[]);
+    let url = AdlistUrl::parse(&url_at(&public)).unwrap();
+    let fetched = fetcher.fetch(&url, BYTE_LIMIT).await;
+    assert_failed_with(
+        fetched,
+        "127.0.0.1: a redirect may not lead to the local network",
+    );
+    assert!(own.requests().is_empty());
+
+    let private = start_on(PRIVATE, 0, |_| ok("", BODY)).await;
+    let to_private = url_at(&private);
+    let own = start_on(OWN, 0, move |_| found(&to_private)).await;
+    let url = AdlistUrl::parse(&url_at(&own)).unwrap();
+    let staged = fetcher.fetch(&url, BYTE_LIMIT).await;
+    assert_eq!(staged.unwrap().bytes(), BODY.as_bytes());
 }
 
 /// The other tests of this file replace the check that `new` sets.

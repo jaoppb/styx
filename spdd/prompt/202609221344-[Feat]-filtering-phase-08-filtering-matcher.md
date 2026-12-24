@@ -1713,12 +1713,15 @@ follows.)*
   them.
 - *A redirect from the internet does not lead into the local network.* An `http` list is
   not authenticated, so anyone on the way could answer it with a redirect to a router, and
-  styx would send that request from inside. From the first public address on, a hop
-  contacts only public ones, by the special-purpose registries of the IANA. What is
-  checked is the address about to be contacted and not the URL, since a public name may
-  resolve to a private address. The configured URL may be local, and a local server may
-  redirect to another. Two cases are not covered, because styx does not know the network's
-  own prefix: a device with a public IPv6 address, and the router by its public IPv4 one.
+  styx would send that request from inside. From the first public address on, a hop sends
+  requests only to public ones, by the special-purpose registries of the IANA, and to none
+  on the network of styx itself. The latter matters over IPv6, where the devices of a home
+  have public addresses: one with the first 64 bits of the address that styx connects from
+  is refused. What is checked is the address contacted and not the URL, since a public
+  name may resolve to a private address. The configured URL may be local, and a local
+  server may redirect to another. Not covered, because nothing tells styx that they are
+  local: a public IPv4 address of the router, and an IPv6 network of the home other than
+  the one styx is on, as when it runs in a container with a network of its own.
 - *Addresses.* The next one is tried when the previous one fails or stays silent for
   250 ms, the delay that RFC 8305 recommends, and the first to accept wins. A share of the
   time limit for each address was refused: every redirect resolves and connects again, so

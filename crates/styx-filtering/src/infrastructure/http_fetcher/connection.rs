@@ -1,6 +1,7 @@
 //! Opens the connection a request runs over.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::client::TlsStream;
 
+use super::public_address::is_on_own_network;
 use super::{failed, HttpAdlistFetcher};
 use crate::domain::adlist::{AdlistHost, AdlistUrl, FetchError};
 use crate::domain::ports::HostResolver;
@@ -40,6 +42,7 @@ pub(super) enum Reach {
 pub(super) struct Connection {
     pub(super) stream: TcpStream,
     pub(super) address: IpAddr,
+    pub(super) is_on_own_network: bool,
 }
 
 struct FailedAttempt {
@@ -52,8 +55,9 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
     /// If none does, the error names each address in the order given: the useful cause may be
     /// any of them.
     ///
-    /// An address out of `reach` fails without being contacted. The addresses are checked and
-    /// not the URL, because a public name may resolve to a private address.
+    /// An address out of `reach` fails, and is sent no request. The addresses are checked and
+    /// not the URL, because a public name may resolve to a private address. One on the network
+    /// of this host is known only once connected, by the address that this end was given.
     pub(super) async fn connect(
         &self,
         url: &AdlistUrl,
@@ -74,7 +78,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         loop {
             if let Some((order, address)) = waiting.next() {
                 tracing::debug!(%address, "connecting");
-                attempts.spawn(attempt(order, address, url.port()));
+                attempts.spawn(attempt(order, address, url.port(), reach));
             }
             let Ok(finished) = timeout(NEXT_ATTEMPT_DELAY, attempts.join_next()).await else {
                 continue;
@@ -138,12 +142,26 @@ fn refusal(address: IpAddr) -> String {
     format!("{address}: a redirect may not lead to the local network")
 }
 
-async fn attempt(order: usize, address: IpAddr, port: u16) -> Result<Connection, FailedAttempt> {
-    match TcpStream::connect((address, port)).await {
-        Ok(stream) => Ok(Connection { stream, address }),
-        Err(error) => Err(FailedAttempt {
-            order,
-            error: format!("{address}: {error}"),
-        }),
+async fn attempt(
+    order: usize,
+    address: IpAddr,
+    port: u16,
+    reach: Reach,
+) -> Result<Connection, FailedAttempt> {
+    let failed = |error: io::Error| FailedAttempt {
+        order,
+        error: format!("{address}: {error}"),
+    };
+    let stream = TcpStream::connect((address, port)).await.map_err(failed)?;
+    let own = stream.local_addr().map_err(failed)?.ip();
+    let is_on_own_network = is_on_own_network(own, address);
+    if reach == Reach::Internet && is_on_own_network {
+        let error = refusal(address);
+        return Err(FailedAttempt { order, error });
     }
+    Ok(Connection {
+        stream,
+        address,
+        is_on_own_network,
+    })
 }

@@ -112,7 +112,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         let mut reach = Reach::Anywhere;
         for _ in 0..=MAX_REDIRECTS {
             let connection = self.connect(&current, reach).await?;
-            if (self.is_public)(connection.address) {
+            if (self.is_public)(connection.address) && !connection.is_on_own_network {
                 reach = Reach::Internet;
             }
             let reply = self.request(connection.stream, &current, byte_limit);

@@ -3,8 +3,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Returns true for an address that the IANA special-purpose registries leave to the internet
-/// at large. IPv6 is unicast only in `2000::/3` so far, which keeps out loopback, unique local,
-/// link-local and multicast addresses. An IPv4 address inside an IPv6 one counts as itself.
+/// at large. IPv6 has its global unicast addresses only in `2000::/3` so far, which keeps out
+/// loopback, unique local, link-local and multicast ones. An IPv4 address inside an IPv6 one counts as itself.
 pub(super) fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_v4(address),
@@ -12,6 +12,18 @@ pub(super) fn is_public(address: IpAddr) -> bool {
             || matches!(address.segments(), [0x2000..=0x3fff, ..]) && !is_reserved_v6(address),
             is_public_v4,
         ),
+    }
+}
+
+/// Returns true for an address on the network of the host itself, whose own address is `own`.
+/// Over IPv6 the devices of a home have public addresses, and what they share is the first 64
+/// bits. An IPv4 address says nothing about its network, so only the host itself is told.
+pub(super) fn is_on_own_network(own: IpAddr, address: IpAddr) -> bool {
+    match (own.to_canonical(), address.to_canonical()) {
+        (IpAddr::V6(own), IpAddr::V6(address)) => {
+            own.to_bits().wrapping_shr(64) == address.to_bits().wrapping_shr(64)
+        }
+        (own, address) => own == address,
     }
 }
 
@@ -27,7 +39,11 @@ const fn is_reserved_v6(address: Ipv6Addr) -> bool {
 const fn is_public_v4(address: Ipv4Addr) -> bool {
     let is_reserved = matches!(
         address.octets(),
-        [0 | 224..=255, ..] | [100, 64..=127, ..] | [192, 0, 0, _] | [198, 18 | 19, ..]
+        [0 | 224..=255, ..]
+            | [100, 64..=127, ..]
+            | [192, 0, 0, _]
+            | [192, 88, 99, _]
+            | [198, 18 | 19, ..]
     );
     !(is_reserved
         || address.is_private()
@@ -61,6 +77,8 @@ mod tests {
             "172.15.255.255",
             "172.32.0.0",
             "192.0.1.0",
+            "192.88.98.255",
+            "192.88.100.0",
             "192.167.255.255",
             "192.169.0.0",
             "198.17.255.255",
@@ -93,6 +111,7 @@ mod tests {
             "172.31.255.255",
             "192.0.0.1",
             "192.0.2.1",
+            "192.88.99.2",
             "192.168.1.1",
             "198.18.0.0",
             "198.19.255.255",
@@ -121,6 +140,23 @@ mod tests {
             "ff02::1",
         ] {
             assert!(!is_public(address.parse().unwrap()), "{address}");
+        }
+    }
+    #[test]
+    fn an_ipv6_address_is_on_the_own_network_when_the_first_64_bits_are_equal() {
+        for (own, address, expected) in [
+            ("2600:1:2:3::50", "2600:1:2:3::1", true),
+            ("2600:1:2:3::50", "2600:1:2:3:ffff:ffff:ffff:ffff", true),
+            ("2600:1:2:3::50", "2600:1:2:4::1", false),
+            ("2600:1:2:3::50", "2600:1:2:2:ffff:ffff:ffff:ffff", false),
+            ("1.1.1.1", "1.1.1.1", true),
+            ("1.1.1.1", "1.1.1.2", false),
+            ("::ffff:1.1.1.1", "1.1.1.1", true),
+            ("::ffff:192.168.1.5", "::ffff:1.1.1.1", false),
+        ] {
+            let (own_address, other) = (own.parse().unwrap(), address.parse().unwrap());
+            let found = is_on_own_network(own_address, other);
+            assert_eq!(found, expected, "{own} {address}");
         }
     }
 }
