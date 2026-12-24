@@ -104,11 +104,11 @@ async fn a_retry_does_not_join_a_fetch_that_still_holds_the_pushed_ds() {
         _ = &mut misled => panic!("judged before the first fetch ended"),
     }
     // Joins the fetch `misled` waits for, which has published its result once this returns.
-    assert!(validator
+    let first_fetch = validator
         .source
-        .material(&fixture.com.zone, AcceptedDs::PushedOrPulled)
-        .await
-        .is_ok());
+        .material(&fixture.com.zone, AcceptedDs::PushedOrPulled);
+    let first_fetched = tokio::time::timeout(QUERY_TIMEOUT, first_fetch).await;
+    assert!(first_fetched.expect("the first fetch had ended").is_ok());
     let mut other = pin!(validator
         .source
         .material(&fixture.com.zone, AcceptedDs::PushedOrPulled));
