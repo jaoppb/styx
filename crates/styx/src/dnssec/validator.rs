@@ -13,7 +13,7 @@ use styx_resolution::{
     Disposition, ResponseValidator, SecurityStatus, SelectionStrategy, Validation,
 };
 
-use crate::dnssec::material_cache::FAILURE_TTL;
+use crate::dnssec::material_cache::{AcceptedDs, FAILURE_TTL};
 use crate::dnssec::pull::{ConsultedZone, PoolChainSource};
 use crate::dnssec::verdict_warning::VerdictWarning;
 
@@ -69,17 +69,20 @@ where
     }
 
     /// Validates `response`, and once more when it ends Bogus on a DS RRset a recursor
-    /// pushed: that DS is dropped, so the second validation asks the pool for it.
+    /// pushed: that DS is dropped, and the second validation takes every DS from the pool.
     async fn judge(&self, response: &Message) -> ValidationOutcome {
-        let first = self.judge_once(response).await;
+        let first = self.judge_once(response, AcceptedDs::PushedOrPulled).await;
         if first.may_differ {
-            return self.judge_once(response).await.outcome;
+            return self
+                .judge_once(response, AcceptedDs::PulledOnly)
+                .await
+                .outcome;
         }
         first.outcome
     }
 
-    async fn judge_once(&self, response: &Message) -> Judged {
-        let consulted = ConsultedZones::new(&self.source);
+    async fn judge_once(&self, response: &Message, accepted: AcceptedDs) -> Judged {
+        let consulted = ConsultedZones::new(&self.source, accepted);
         let outcome = self.validator.validate(response, &consulted).await;
         let may_differ = outcome.verdict == ValidationVerdict::Bogus
             && self.source.distrust(&consulted.into_zones());
@@ -151,13 +154,15 @@ where
 /// verdict can be held against what it rests on.
 struct ConsultedZones<'a, S, U, C> {
     source: &'a PoolChainSource<S, U, C>,
+    accepted: AcceptedDs,
     zones: Mutex<Vec<ConsultedZone>>,
 }
 
 impl<'a, S, U, C> ConsultedZones<'a, S, U, C> {
-    fn new(source: &'a PoolChainSource<S, U, C>) -> Self {
+    fn new(source: &'a PoolChainSource<S, U, C>, accepted: AcceptedDs) -> Self {
         Self {
             source,
+            accepted,
             zones: Mutex::new(Vec::new()),
         }
     }
@@ -176,7 +181,10 @@ where
     C: Clock,
 {
     async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
-        let found = self.source.material_for(zone).await?;
+        let found = match self.accepted {
+            AcceptedDs::PushedOrPulled => self.source.material_for(zone).await?,
+            AcceptedDs::PulledOnly => self.source.pulled_material_for(zone).await?,
+        };
         self.zones
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

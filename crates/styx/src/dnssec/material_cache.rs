@@ -75,6 +75,26 @@ pub enum DsOrigin {
     Pulled,
 }
 
+/// Which DS RRsets a validation takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AcceptedDs {
+    /// A pushed one when there is one, and the pool's otherwise.
+    PushedOrPulled,
+    /// The pool's alone, even where a pushed one is held or being used by a fetch in flight.
+    PulledOnly,
+}
+
+impl AcceptedDs {
+    /// Whether material with a DS RRset from `origin` may be used.
+    #[must_use]
+    pub fn accepts(self, origin: DsOrigin) -> bool {
+        match self {
+            Self::PushedOrPulled => true,
+            Self::PulledOnly => origin == DsOrigin::Pulled,
+        }
+    }
+}
+
 /// What a fetch found, and where its DS RRset, if any, came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourcedMaterial {

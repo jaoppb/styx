@@ -1,4 +1,5 @@
-//! One fetch per zone, shared by every validation waiting for that zone's material.
+//! One fetch per zone, shared by every validation waiting for that zone's material that takes
+//! DS RRsets of the same origins.
 //!
 //! Built on [`styx_core::SingleFlight`] with a concurrency cap: a client that gives up
 //! neither strands other waiters nor wastes what was fetched, and detached fetches cannot
@@ -11,17 +12,25 @@ use styx_core::{Clock, FlightError, SingleFlight};
 use styx_dnssec::ChainSourceError;
 use styx_proto::Name;
 
-use crate::dnssec::material_cache::Fetched;
+use crate::dnssec::material_cache::{AcceptedDs, Fetched};
 use crate::dnssec::throttled_warning::ThrottledWarning;
 
 /// How many fetches run at once. A client that resets its stream frees its query slot while
 /// the fetch it started goes on, so the query budget does not bound them.
 const MAX_FLIGHTS: usize = 512;
 
-/// The fetches in flight, by zone.
+/// What tells one fetch from another. A validation that takes no pushed DS must not be handed
+/// the result of a fetch that may have used one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FlightKey {
+    zone: Name,
+    accepted: AcceptedDs,
+}
+
+/// The fetches in flight, by zone and accepted DS RRsets.
 #[derive(Debug)]
 pub struct ZoneFlights<C> {
-    flights: SingleFlight<Name, Fetched>,
+    flights: SingleFlight<FlightKey, Fetched>,
     capacity: usize,
     saturated: Arc<ThrottledWarning<C>>,
 }
@@ -42,17 +51,22 @@ impl<C: Clock> ZoneFlights<C> {
         }
     }
 
-    /// Joins the fetch in flight for `zone`, or hands `fetch()` to a task and awaits that.
+    /// Joins the fetch in flight for `zone` that takes the same `accepted` DS RRsets, or hands
+    /// `fetch()` to a task and awaits that.
     ///
     /// The entry goes before the result is published, so `fetch` must have stored the
     /// result wherever a later caller looks first. With every slot taken, a zone not in
     /// flight is unavailable at once, and nothing remembers it as failed.
-    pub async fn join_or_lead<F, Fut>(&self, zone: &Name, fetch: F) -> Fetched
+    pub async fn join_or_lead<F, Fut>(&self, zone: &Name, accepted: AcceptedDs, fetch: F) -> Fetched
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Fetched> + Send + 'static,
     {
-        match self.flights.join_or_lead(zone.clone(), fetch).await {
+        let key = FlightKey {
+            zone: zone.clone(),
+            accepted,
+        };
+        match self.flights.join_or_lead(key, fetch).await {
             Ok(outcome) => return outcome.value,
             Err(FlightError::Saturated) => self.warn_saturated(),
             Err(FlightError::Interrupted { .. } | FlightError::TimedOut { .. }) => {
@@ -110,10 +124,14 @@ mod tests {
         let zone = name("panics.example.");
 
         let panicked = flights
-            .join_or_lead(&zone, || async { panic!("fetch bug") })
+            .join_or_lead(&zone, AcceptedDs::PushedOrPulled, || async {
+                panic!("fetch bug")
+            })
             .await;
         let retried = flights
-            .join_or_lead(&zone, || std::future::ready(not_a_cut(&zone)))
+            .join_or_lead(&zone, AcceptedDs::PushedOrPulled, || {
+                std::future::ready(not_a_cut(&zone))
+            })
             .await;
 
         assert_eq!(panicked, Err(ChainSourceError::Unavailable(zone.clone())));
@@ -131,15 +149,17 @@ mod tests {
     async fn refused_fetches_are_unavailable_and_warned_about_once_per_interval() {
         let flights = flights(1);
         let held = name("held.example.");
-        let abandoned = flights.join_or_lead(&held, std::future::pending);
+        let abandoned =
+            flights.join_or_lead(&held, AcceptedDs::PushedOrPulled, std::future::pending);
         assert!(tokio::time::timeout(Duration::from_millis(20), abandoned)
             .await
             .is_err());
 
+        let fetch = || std::future::ready(not_a_cut(&name(".")));
         for index in 0..5 {
             let zone = name(&format!("n{index}.refused.example."));
             let refused = flights
-                .join_or_lead(&zone, || std::future::ready(not_a_cut(&name("."))))
+                .join_or_lead(&zone, AcceptedDs::PushedOrPulled, fetch)
                 .await;
             assert_eq!(refused, Err(ChainSourceError::Unavailable(zone)));
         }

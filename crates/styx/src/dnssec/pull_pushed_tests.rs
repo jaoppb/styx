@@ -8,7 +8,7 @@ use styx_proto::{DsRdata, RData, RecordType, Ttl};
 use styx_testkit::ZoneScript;
 
 use super::{delegation_script, Fixture};
-use crate::dnssec::material_cache::SourcedMaterial;
+use crate::dnssec::material_cache::{DsOrigin, SourcedMaterial};
 use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::pull::ConsultedZone;
 use crate::dnssec::test_log;
@@ -120,6 +120,25 @@ async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
     let consulted = [consulted_zone(&pulled)];
     assert_eq!(ds_of(pulled.material.delegation), vec![com.ds_record()]);
     assert!(!fixture.source.distrust(&consulted));
+}
+
+/// The second opinion on a pushed DS must not come from another one, wherever it is held.
+#[tokio::test]
+async fn pulled_material_passes_over_a_pushed_ds_and_what_was_built_on_it() {
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
+    fixture.push_ds(&root, &com, &zone_key("com."));
+    let held = fixture.source.material_for(&com.zone).await.unwrap();
+    assert!(matches!(held.ds_origin, DsOrigin::Pushed { .. }));
+
+    let pulled = fixture.source.pulled_material_for(&com.zone).await.unwrap();
+
+    assert_eq!(pulled.ds_origin, DsOrigin::Pulled);
+    let Delegation::Signed { ds, .. } = pulled.material.delegation else {
+        panic!("expected a signed delegation");
+    };
+    assert_eq!(ds.records, vec![com.ds_record()]);
 }
 
 /// Material the pool itself gave says nothing against a DS pushed since.

@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use styx_core::test_util::TestClock;
 use styx_core::Clock;
-use styx_dnssec::{FailureMode, TrustAnchors, ValidationOutcome, ValidationPolicy, VerdictReason};
+use styx_dnssec::{
+    FailureMode, TrustAnchors, ValidationOutcome, ValidationPolicy, ValidationVerdict,
+    VerdictReason,
+};
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType, ResponseCode};
 use styx_resolution::{
     Disposition, Do53Forwarder, OrderedFailover, ResponseValidator, SecurityStatus, Validation,
@@ -396,3 +399,6 @@ async fn a_run_of_indeterminate_verdicts_does_not_hide_a_bogus_one() {
     assert_eq!(warned("Indeterminate"), 1, "{logged}");
     assert_eq!(warned("Bogus"), 1, "{logged}");
 }
+
+#[path = "validator_retry_tests.rs"]
+mod retry;

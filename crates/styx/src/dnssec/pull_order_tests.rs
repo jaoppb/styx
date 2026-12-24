@@ -8,6 +8,7 @@ use styx_proto::Question;
 use tokio::sync::Notify;
 
 use super::*;
+use crate::dnssec::material_cache::AcceptedDs;
 use crate::dnssec::test_support::{forwarder_to, pool_of};
 use crate::dnssec::zone_flights::ZoneFlights;
 
@@ -93,10 +94,12 @@ async fn a_fetch_refused_for_want_of_a_slot_is_not_remembered_as_a_failure() {
     let held_outcome = unavailable(&held);
 
     let (_, refused) = tokio::join!(
-        source.flights.join_or_lead(&held, || async move {
-            released.notified().await;
-            held_outcome
-        }),
+        source
+            .flights
+            .join_or_lead(&held, AcceptedDs::PushedOrPulled, || async move {
+                released.notified().await;
+                held_outcome
+            }),
         async {
             let refused = source.material_for(&com.zone).await;
             release.notify_one();

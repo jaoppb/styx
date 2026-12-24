@@ -22,7 +22,9 @@ use styx_proto::{Message, Name, Question, RData, RecordClass, RecordType, Resour
 use styx_resolution::{SelectionStrategy, UpstreamPool};
 use tracing::{Instrument, Span};
 
-use crate::dnssec::material_cache::{DsOrigin, Fetched, MaterialCache, SourcedMaterial};
+use crate::dnssec::material_cache::{
+    AcceptedDs, DsOrigin, Fetched, MaterialCache, SourcedMaterial,
+};
 use crate::dnssec::material_size::within_limit;
 use crate::dnssec::pushed::{PushedDs, PushedReferrals};
 use crate::dnssec::signed_rrset::signed_rrset;
@@ -30,8 +32,8 @@ use crate::dnssec::zone_flights::ZoneFlights;
 
 /// Fetches chain material through the pool, preferring DS RRsets pushed by recursors.
 ///
-/// Concurrent validations that need the same zone share one fetch, and what it ends with,
-/// a failure included, is kept for the next ones.
+/// Concurrent validations that need the same zone and take DS RRsets of the same origins share
+/// one fetch, and what it ends with, a failure included, is kept for the next ones.
 pub struct PoolChainSource<S, U, C> {
     fetcher: Arc<Fetcher<S, U, C>>,
     flights: ZoneFlights<C>,
@@ -93,16 +95,26 @@ where
 
     /// What the chain needs of `zone`: held already, or fetched now.
     pub async fn material_for(&self, zone: &Name) -> Fetched {
-        if let Some(fetched) = self.fetcher.cache.get(zone) {
+        self.material(zone, AcceptedDs::PushedOrPulled).await
+    }
+
+    /// [`material_for`](Self::material_for) `zone` with no pushed DS in it, even one held or
+    /// taken by a fetch in flight.
+    pub async fn pulled_material_for(&self, zone: &Name) -> Fetched {
+        self.material(zone, AcceptedDs::PulledOnly).await
+    }
+
+    async fn material(&self, zone: &Name, accepted: AcceptedDs) -> Fetched {
+        if let Some(fetched) = self.fetcher.held(zone, accepted) {
             return fetched;
         }
         let fetcher = Arc::clone(&self.fetcher);
         let wanted = zone.clone();
         self.flights
-            .join_or_lead(zone, || {
+            .join_or_lead(zone, accepted, || {
                 let span = tracing::debug_span!("chain_fetch", zone = %wanted);
                 span.follows_from(Span::current());
-                async move { fetcher.fetch_once(&wanted).await }.instrument(span)
+                async move { fetcher.fetch_once(&wanted, accepted).await }.instrument(span)
             })
             .await
     }
@@ -113,17 +125,18 @@ where
     ///
     /// Validations share material, so another may have dropped that DS already. This one was
     /// misled by it all the same.
+    ///
+    /// The pushed DS goes before the material built on it: the other way round, a fetch that
+    /// starts in between would build that material again.
     pub fn distrust(&self, consulted: &[ConsultedZone]) -> bool {
         let mut used_pushed_ds = false;
         for ConsultedZone { zone, ds_origin } in consulted {
-            self.fetcher.cache.distrust(zone, *ds_origin);
-            if *ds_origin == DsOrigin::Pulled {
-                continue;
-            }
-            used_pushed_ds = true;
-            if self.fetcher.pushed.forget(zone) {
+            let was_pushed = matches!(ds_origin, DsOrigin::Pushed { .. });
+            used_pushed_ds |= was_pushed;
+            if was_pushed && self.fetcher.pushed.forget(zone) {
                 tracing::debug!(%zone, "pushed DS dropped: a validation that used it ended Bogus");
             }
+            self.fetcher.cache.distrust(zone, *ds_origin);
         }
         used_pushed_ds
     }
@@ -135,13 +148,21 @@ where
     U: Upstream + Clone + 'static,
     C: Clock,
 {
+    /// What the cache holds for `zone`, unless it is built on a DS RRset not `accepted`.
+    fn held(&self, zone: &Name, accepted: AcceptedDs) -> Option<Fetched> {
+        self.cache.get(zone).filter(|held| match held {
+            Ok(found) => accepted.accepts(found.ds_origin),
+            Err(_) => true,
+        })
+    }
+
     /// Fetches `zone`'s material and keeps the outcome, unless a fetch that ended between
     /// the caller's cache lookup and this task has just done so.
-    async fn fetch_once(&self, zone: &Name) -> Fetched {
-        if let Some(fetched) = self.cache.get(zone) {
+    async fn fetch_once(&self, zone: &Name, accepted: AcceptedDs) -> Fetched {
+        if let Some(fetched) = self.held(zone, accepted) {
             return fetched;
         }
-        match self.fetch(zone).await {
+        match self.fetch(zone, accepted).await {
             Ok(found) => {
                 self.cache.keep(found.clone());
                 Ok(found)
@@ -153,14 +174,20 @@ where
         }
     }
 
-    async fn fetch(&self, zone: &Name) -> Result<SourcedMaterial, ChainSourceError> {
+    async fn fetch(
+        &self,
+        zone: &Name,
+        accepted: AcceptedDs,
+    ) -> Result<SourcedMaterial, ChainSourceError> {
         if self.anchored.contains(zone) {
             let dnskey = self.dnskey(zone).await?;
             let apex = within_limit(zone, Delegation::Apex { dnskey })?;
             return Ok(SourcedMaterial::pulled(zone, apex));
         }
-        if let Some(pushed) = self.pushed_material(zone).await? {
-            return Ok(pushed);
+        if accepted == AcceptedDs::PushedOrPulled {
+            if let Some(pushed) = self.pushed_material(zone).await? {
+                return Ok(pushed);
+            }
         }
         let delegation = within_limit(zone, self.pulled_delegation(zone).await?)?;
         Ok(SourcedMaterial::pulled(zone, delegation))
