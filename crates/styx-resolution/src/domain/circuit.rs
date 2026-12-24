@@ -31,7 +31,8 @@ impl FailureCount {
 /// Identity of one half-open trial.
 ///
 /// Minted on every admission into `HalfOpen`, so a cancelled trial can release only the
-/// slot it was issued and never a newer trial's.
+/// slot it was issued and never a newer trial's. While a trial runs, it also decides whose
+/// outcome counts: only that trial's may close or reopen the circuit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrialId(u64);
 

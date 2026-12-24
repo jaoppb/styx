@@ -7,6 +7,8 @@
   Its `HalfOpen` mechanism, "a single probe query or trial request at a time
   (`in_flight: true`)", a flag that only a recorded outcome could clear. ADR 0014 carries only a
   superseded-by link; read it with this record.
+- **Superseded in part by**: [ADR 0034](0034-a-running-trial-is-judged-by-its-own-outcome.md),
+  the claim that every outcome clears the slot itself.
 
 ## Context
 
