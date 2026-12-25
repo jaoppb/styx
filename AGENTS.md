@@ -155,11 +155,12 @@ styx/
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
 │   │   └── differential/       # unbound config and corpus for `just differential`
-│   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion; no
-│   │   │                       # matcher yet)
+│   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion and
+│   │   │                       # the matcher; neither is wired in yet)
 │   │   ├── src/
 │   │   │   ├── domain/         # adlist/ (definition, staging buffer, hosts and domain-list
-│   │   │   │                   # parser, sanity checks, last good copy), ports
+│   │   │   │                   # parser, sanity checks, last good copy), matcher/ (groups,
+│   │   │   │                   # rules, label trie, snapshot, verdict), ports
 │   │   │   ├── application/    # IngestService
 │   │   │   └── infrastructure/ # FileAdlistFetcher
 │   │   └── fuzz/               # cargo-fuzz target: adlist parser
