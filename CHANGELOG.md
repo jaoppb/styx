@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `CacheStage::new` is gone from `styx-resolution`. It ignored the `[cache]`
+  TTL bounds; build the stage with `CacheStage::from_config`, passing
+  `&CacheConfig::default()` for the defaults `new` used.
 - A reply carries AD only when the query set DO or AD (RFC 6840 §5.8), cache hits
   included.
 - Forwarders now ask every upstream query with DO=1, whatever the client sent, so
