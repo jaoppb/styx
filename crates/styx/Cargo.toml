@@ -39,6 +39,7 @@ rustix.workspace = true
 styx-core = { path = "../styx-core", features = ["test-support"] }
 styx-dnssec = { path = "../styx-dnssec", features = ["test-support"] }
 styx-testkit = { path = "../styx-testkit" }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

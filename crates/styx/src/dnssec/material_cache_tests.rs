@@ -6,7 +6,10 @@ use styx_core::Clock;
 use styx_dnssec::{ChainSourceError, Delegation, DenialProof, SignedRrset};
 use styx_proto::{Name, RData, RecordType, ResourceRecord, RrsigRdata, Ttl};
 
-use super::{DsOrigin, MaterialCache, SourcedMaterial, DEAD_ENDS, SIGNED_CUTS, UNSIGNED_CUTS};
+use super::{
+    AcceptedDs, DsOrigin, Fetched, MaterialCache, SourcedMaterial, DEAD_ENDS, SIGNED_CUTS,
+    UNSIGNED_CUTS,
+};
 use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::test_zone::{
     clock, dnskey_answer, name, nsec, record, zone_key, EXPIRATION, INCEPTION,
@@ -32,11 +35,16 @@ fn apex(ttl: u32) -> SourcedMaterial {
     SourcedMaterial::pulled(&com.zone, Delegation::Apex { dnskey })
 }
 
+/// What `cache` gives a first validation for `zone`.
+fn held(cache: &MaterialCache<TestClock>, zone: &Name) -> Option<Fetched> {
+    cache.get(zone, AcceptedDs::PushedOrPulled)
+}
+
 fn assert_lasts(clock: &TestClock, cache: &MaterialCache<TestClock>, zone: &Name, lasts: Duration) {
     clock.advance(lasts.checked_sub(SECOND).unwrap());
-    assert!(cache.get(zone).is_some(), "gone before {lasts:?}");
+    assert!(held(cache, zone).is_some(), "gone before {lasts:?}");
     clock.advance(SECOND);
-    assert!(cache.get(zone).is_none(), "still held after {lasts:?}");
+    assert!(held(cache, zone).is_none(), "still held after {lasts:?}");
 }
 
 #[test]
@@ -89,7 +97,7 @@ fn distrusted_material_built_on_a_pushed_ds_is_dropped_at_once() {
 
     cache.distrust(&com, pushed);
 
-    assert_eq!(cache.get(&com), None);
+    assert_eq!(held(&cache, &com), None);
 }
 
 /// Several validations may use one zone's material and end Bogus after another has replaced
@@ -122,7 +130,7 @@ fn a_name_that_is_not_a_cut_lasts_a_minute_and_a_failure_five_seconds() {
 
     let error = ChainSourceError::Unavailable(www.clone());
     cache.keep_failure(&www, error.clone());
-    assert_eq!(cache.get(&www), Some(Err(error)));
+    assert_eq!(held(&cache, &www), Some(Err(error)));
     assert_lasts(&clock, &cache, &www, Duration::from_secs(5));
 }
 
@@ -137,8 +145,8 @@ fn names_that_are_no_cut_never_push_out_a_zone_cut() {
         cache.keep(SourcedMaterial::pulled(&random, Delegation::NotACut));
     }
 
-    assert!(cache.get(&name("com.")).is_some());
-    assert!(cache.get(&name("n0.com.")).is_none());
+    assert!(held(&cache, &name("com.")).is_some());
+    assert!(held(&cache, &name("n0.com.")).is_none());
 }
 
 /// Nor must the names an opt-out parent "proves" unsigned, which need not exist.
@@ -155,8 +163,8 @@ fn unsigned_delegations_never_push_out_a_signed_cut() {
         ));
     }
 
-    assert!(cache.get(&name("com.")).is_some());
-    assert!(cache.get(&name("n0.com.")).is_none());
+    assert!(held(&cache, &name("com.")).is_some());
+    assert!(held(&cache, &name("n0.com.")).is_none());
 }
 
 /// Zones may be signed validly and still be built to fill memory: the octets are bounded too.
@@ -175,8 +183,8 @@ fn large_material_is_evicted_long_before_the_zones_run_out() {
         cache.keep(SourcedMaterial::pulled(&zone, Delegation::Apex { dnskey }));
     }
 
-    assert!(cache.get(&name("n0.com.")).is_none());
-    assert!(cache.get(&name(&format!("n{fitting}.com."))).is_some());
+    assert!(held(&cache, &name("n0.com.")).is_none());
+    assert!(held(&cache, &name(&format!("n{fitting}.com."))).is_some());
 }
 
 /// The proofs of unsigned delegations have an octet budget of their own.
@@ -196,8 +204,8 @@ fn large_unsigned_proofs_are_evicted_long_before_the_zones_run_out() {
         cache.keep(SourcedMaterial::pulled(&zone, delegation.clone()));
     }
 
-    assert!(cache.get(&name("n0.com.")).is_none());
-    assert!(cache.get(&name(&format!("n{fitting}.com."))).is_some());
+    assert!(held(&cache, &name("n0.com.")).is_none());
+    assert!(held(&cache, &name(&format!("n{fitting}.com."))).is_some());
 }
 
 /// An RRSIG with `octets` of signature, valid as long as the fixture's.
@@ -319,7 +327,7 @@ fn distrust_shortens_not_a_cut_entries_in_dead_ends_to_failure_lifetime() {
     let (clock, store) = cache();
     let zone = name("www.com.");
     store.keep(SourcedMaterial::pulled(&zone, Delegation::NotACut));
-    assert!(store.get(&zone).is_some());
+    assert!(held(&store, &zone).is_some());
 
     store.distrust(&zone, DsOrigin::Pulled);
     assert_lasts(&clock, &store, &zone, Duration::from_secs(5));

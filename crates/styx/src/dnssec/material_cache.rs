@@ -148,13 +148,16 @@ impl<C: Clock> MaterialCache<C> {
         }
     }
 
-    /// What the last fetch for `zone` ended with, unless it has expired.
+    /// What is kept of `zone`, unless it has expired. A cut built on a DS RRset not `accepted`
+    /// hides nothing: the pool may since have shown that there is no such cut, or failed.
     #[must_use]
-    pub fn get(&self, zone: &Name) -> Option<Fetched> {
-        for cuts in [&self.signed_cuts, &self.unsigned_cuts] {
-            if let Some(kept) = cuts.get(zone) {
-                return Some(Ok((*kept.value).clone()));
-            }
+    pub fn get(&self, zone: &Name, accepted: AcceptedDs) -> Option<Fetched> {
+        let signed = self.signed_cuts.get(zone);
+        let cut = signed
+            .filter(|cut| accepted.accepts(cut.value.ds_origin))
+            .or_else(|| self.unsigned_cuts.get(zone));
+        if let Some(cut) = cut {
+            return Some(Ok((*cut.value).clone()));
         }
         self.dead_ends.get(zone).map(|kept| (*kept.value).clone())
     }

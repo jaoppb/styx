@@ -8,7 +8,7 @@ use styx_proto::{DsRdata, RData, RecordType, Ttl};
 use styx_testkit::ZoneScript;
 
 use super::{delegation_script, Fixture};
-use crate::dnssec::material_cache::{DsOrigin, SourcedMaterial};
+use crate::dnssec::material_cache::{AcceptedDs, DsOrigin, SourcedMaterial};
 use crate::dnssec::material_size::MAX_MATERIAL;
 use crate::dnssec::pull::ConsultedZone;
 use crate::dnssec::test_log;
@@ -23,12 +23,7 @@ async fn a_pushed_ds_rrset_saves_the_ds_query() {
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
     fixture.push_ds(&root, &com, &com);
 
-    let material = fixture
-        .source
-        .material_for(&com.zone)
-        .await
-        .unwrap()
-        .material;
+    let material = fixture.material(&com.zone).await.unwrap().material;
 
     assert!(matches!(material.delegation, Delegation::Signed { .. }));
     assert_eq!(
@@ -51,10 +46,10 @@ async fn a_pushed_ds_used_just_before_it_expires_is_not_kept_past_its_expiry() {
     };
 
     fixture.clock.advance(Duration::from_secs(299));
-    assert!(fixture.source.material_for(&com.zone).await.is_ok());
+    assert!(fixture.material(&com.zone).await.is_ok());
     assert!(!asked_for_ds());
     fixture.clock.advance(Duration::from_secs(1));
-    assert!(fixture.source.material_for(&com.zone).await.is_ok());
+    assert!(fixture.material(&com.zone).await.is_ok());
 
     assert!(asked_for_ds());
 }
@@ -76,12 +71,7 @@ async fn a_pushed_ds_that_leaves_no_room_for_the_dnskey_gives_way_to_the_pools()
     push_referral(&fixture.pushed, oversized);
     assert!(fixture.pushed.ds_for(&com.zone).is_some());
 
-    let pulled = fixture
-        .source
-        .material_for(&com.zone)
-        .await
-        .unwrap()
-        .material;
+    let pulled = fixture.material(&com.zone).await.unwrap().material;
 
     let Delegation::Signed { ds, .. } = pulled.delegation else {
         panic!("expected a signed delegation, got {:?}", pulled.delegation);
@@ -110,13 +100,13 @@ async fn a_distrusted_pushed_ds_is_replaced_by_the_pools() {
         other => panic!("expected a signed delegation, got {other:?}"),
     };
 
-    let pushed = fixture.source.material_for(&com.zone).await.unwrap();
+    let pushed = fixture.material(&com.zone).await.unwrap();
     let consulted = [consulted_zone(&pushed)];
     assert_eq!(ds_of(pushed.material.delegation), vec![stale.ds_record()]);
     assert!(fixture.source.distrust(&consulted));
     assert!(test_log::logged_at_debug().contains("a validation that used it ended Bogus"));
 
-    let pulled = fixture.source.material_for(&com.zone).await.unwrap();
+    let pulled = fixture.material(&com.zone).await.unwrap();
     let consulted = [consulted_zone(&pulled)];
     assert_eq!(ds_of(pulled.material.delegation), vec![com.ds_record()]);
     assert!(!fixture.source.distrust(&consulted));
@@ -129,10 +119,14 @@ async fn pulled_material_passes_over_a_pushed_ds_and_what_was_built_on_it() {
     let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
     fixture.push_ds(&root, &com, &zone_key("com."));
-    let held = fixture.source.material_for(&com.zone).await.unwrap();
+    let held = fixture.material(&com.zone).await.unwrap();
     assert!(matches!(held.ds_origin, DsOrigin::Pushed { .. }));
 
-    let pulled = fixture.source.pulled_material_for(&com.zone).await.unwrap();
+    let pulled = fixture
+        .source
+        .material(&com.zone, AcceptedDs::PulledOnly)
+        .await
+        .unwrap();
 
     assert_eq!(pulled.ds_origin, DsOrigin::Pulled);
     let Delegation::Signed { ds, .. } = pulled.material.delegation else {
@@ -141,13 +135,52 @@ async fn pulled_material_passes_over_a_pushed_ds_and_what_was_built_on_it() {
     assert_eq!(ds.records, vec![com.ds_record()]);
 }
 
+/// A retry's fetch may find no cut, or nothing at all, where a pushed cut is held. Each later
+/// retry must find that outcome instead of asking the pool again, a failure included (RFC 9520
+/// §3.2), and the pushed cut goes on serving the validations that take it.
+#[tokio::test]
+async fn what_the_pool_gave_is_remembered_beside_a_pushed_cut() {
+    let root = zone_key(".");
+    let com = zone_key("com.");
+    let with_keys = || {
+        let script = ZoneScript::new().origin(".", 300);
+        script.answer("com.", RecordType::DNSKEY, dnskey_answer(&com))
+    };
+    let denying = |types: &[RecordType]| {
+        let proof = root.signed(vec![nsec(&com.zone, &name("zzz."), types)]);
+        with_keys().denial("com.", RecordType::DS, proof)
+    };
+    let unsigned = denying(&[RecordType::NS, RecordType::RRSIG, RecordType::NSEC]);
+    let not_a_cut = denying(&[RecordType::A, RecordType::RRSIG, RecordType::NSEC]);
+
+    for (case, script) in [
+        ("unsigned", unsigned),
+        ("not a cut", not_a_cut),
+        ("failed", with_keys()),
+    ] {
+        let fixture = Fixture::boot(script, &root).await;
+        fixture.push_ds(&root, &com, &com);
+        let pushed = fixture.material(&com.zone).await;
+        assert!(pushed.is_ok(), "{case}");
+        let pull = || fixture.source.material(&com.zone, AcceptedDs::PulledOnly);
+
+        let first = pull().await;
+        let second = pull().await;
+
+        assert_eq!(first.is_err(), case == "failed", "{case}");
+        assert_eq!(first, second, "{case}");
+        assert_eq!(fixture.ds_queries(), 1, "{case}");
+        assert_eq!(fixture.material(&com.zone).await, pushed, "{case}");
+    }
+}
+
 /// Material the pool itself gave says nothing against a DS pushed since.
 #[tokio::test]
 async fn distrusting_pulled_material_keeps_a_ds_pushed_later() {
     let root = zone_key(".");
     let com = zone_key("com.");
     let fixture = Fixture::boot(delegation_script(&root, &com), &root).await;
-    let pulled = fixture.source.material_for(&com.zone).await.unwrap();
+    let pulled = fixture.material(&com.zone).await.unwrap();
     fixture.push_ds(&root, &com, &com);
 
     assert!(!fixture.source.distrust(&[consulted_zone(&pulled)]));
@@ -164,7 +197,7 @@ async fn a_pushed_ds_outlives_a_dnskey_query_that_got_no_reply() {
     let fixture = Fixture::boot(ZoneScript::new().silent(), &root).await;
     fixture.push_ds(&root, &com, &com);
 
-    let material = fixture.source.material_for(&com.zone).await;
+    let material = fixture.material(&com.zone).await;
 
     let unavailable = Err(ChainSourceError::Unavailable(com.zone.clone()));
     assert_eq!(material, unavailable);
@@ -191,12 +224,7 @@ async fn a_pushed_ds_without_a_dnskey_gives_way_to_the_parents_denial() {
     let fixture = Fixture::boot(script, &root).await;
     fixture.push_ds(&root, &insecure, &insecure);
 
-    let material = fixture
-        .source
-        .material_for(&insecure.zone)
-        .await
-        .unwrap()
-        .material;
+    let material = fixture.material(&insecure.zone).await.unwrap().material;
 
     assert!(matches!(material.delegation, Delegation::Unsigned { .. }));
     assert_eq!(fixture.pushed.ds_for(&insecure.zone), None);
@@ -214,7 +242,7 @@ async fn a_distrusted_pushed_ds_is_dropped_even_when_its_material_was_not_held()
     let script = ZoneScript::new().answer("com.", RecordType::DNSKEY, dnskey);
     let fixture = Fixture::boot(script, &root).await;
     fixture.push_ds(&root, &com, &zone_key("com."));
-    let unheld = fixture.source.material_for(&com.zone).await.unwrap();
+    let unheld = fixture.material(&com.zone).await.unwrap();
 
     assert!(fixture.source.distrust(&[consulted_zone(&unheld)]));
 

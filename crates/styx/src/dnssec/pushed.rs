@@ -67,6 +67,12 @@ impl<C: Clock> PushedReferrals<C> {
         })
     }
 
+    /// Whether `ds` is still what is held for `zone`, neither dropped nor replaced by another.
+    #[must_use]
+    pub fn holds(&self, zone: &Name, ds: &SignedRrset) -> bool {
+        self.zones.peek(zone).is_some_and(|held| *held == *ds)
+    }
+
     /// Drops the DS RRset pushed for `zone`, so that the pool is asked for it instead.
     /// Returns whether there was one.
     pub fn forget(&self, zone: &Name) -> bool {
