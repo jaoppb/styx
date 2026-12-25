@@ -89,10 +89,13 @@ pub trait AnswerCache: Send + Sync {
     /// If an entry is expired, it is removed and [`Lookup::Expired`] is returned.
     fn lookup(&self, key: &CacheKey) -> Lookup;
 
-    /// Stores admitted cache entries from an [`AdmissionOutcome`] under the key the
+    /// Stores the entry an [`AdmissionOutcome`] admitted, if any, under the key the
     /// outcome was judged for.
     ///
-    /// Returns the count of entries successfully admitted into storage.
+    /// An admitted entry supersedes the one already under its key even when the store then
+    /// refuses it, for its size, say; only an outcome with no entry leaves the key alone.
+    ///
+    /// Returns the count of entries successfully admitted into storage: one, or zero.
     ///
     /// # Errors
     /// Returns [`CacheError`] if byte accounting overflows.

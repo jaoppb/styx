@@ -802,3 +802,61 @@ fn test_dname_without_its_synthesized_cname_is_refused() {
         Some(RejectReason::IncompleteChain)
     );
 }
+
+/// Issue #130: a shard keeps one entry per key, so `admitted` rises by exactly that one,
+/// whatever the shape of the answer and whether it is new or replaces another.
+#[test]
+fn cache_store_counts_exactly_the_entry_it_keeps_under_a_key() {
+    let (question, composite) = chain_message(ResponseCode::NOERROR, "bank.com.", true);
+    let (_, mut denial) = chain_message(ResponseCode::NXDOMAIN, "example.com.", false);
+    denial.answers.clear();
+    let mut single = Message::response_to(0x2006, question.clone());
+    single.answers.push(ResourceRecord::new(
+        name("www.example.com."),
+        RecordType::A,
+        RecordClass::In,
+        Ttl::from_secs(300),
+        RData::A(Ipv4Addr::new(192, 0, 2, 10)),
+    ));
+    let cache = ShardedAnswerCache::with_defaults(Arc::new(TestClock::new()));
+    let key = CacheKey::from_question(&question).expect("key");
+
+    for (admitted_before, message) in (0u64..).zip([single, composite, denial]) {
+        let outcome = evaluate_chain(&question, &message).expect("request");
+        let expected = outcome.admitted().first().cloned().expect("one entry");
+
+        let count = cache.admit(outcome).expect("admit");
+
+        let Lookup::Hit(stored) = cache.lookup(&key) else {
+            panic!("the admitted entry must be stored: {expected:?}");
+        };
+        assert_eq!(*stored, expected);
+        assert_eq!(count.count(), 1);
+        assert_eq!(cache.stats().admitted, admitted_before + 1);
+        assert_eq!(cache.stats().entries, 1);
+    }
+}
+
+/// Issue #130: an outcome that admits nothing is not counted, and does not disturb the
+/// entry already stored under its key.
+#[test]
+fn cache_store_is_unchanged_by_an_outcome_that_admits_nothing() {
+    let (question, stored) = chain_message(ResponseCode::NOERROR, "bank.com.", true);
+    let (_, refused) = chain_message(ResponseCode::NXDOMAIN, "attacker.org.", false);
+    let cache = ShardedAnswerCache::with_defaults(Arc::new(TestClock::new()));
+    let key = CacheKey::from_question(&question).expect("key");
+    cache
+        .admit(evaluate_chain(&question, &stored).expect("request"))
+        .expect("admit");
+    let before = cache.stats();
+    let outcome = evaluate_chain(&question, &refused).expect("request");
+    assert!(outcome.admitted().is_empty(), "{:?}", outcome.admitted());
+
+    let count = cache.admit(outcome).expect("admit");
+
+    let after = cache.stats();
+    assert_eq!(count.count(), 0);
+    assert_eq!(after.admitted, before.admitted);
+    assert_eq!(after.entries, before.entries);
+    assert!(matches!(cache.lookup(&key), Lookup::Hit(_)));
+}
