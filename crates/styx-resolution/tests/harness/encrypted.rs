@@ -103,7 +103,7 @@ impl<T: TerminalHandler + Send + Sync + 'static> EncryptedTestServer<T> {
         server_config: ServerConfig,
     ) -> Self {
         let certificate = TestCertificate::valid();
-        let scratch = Scratch::new();
+        let scratch = Scratch::new().await;
         let (cert_path, key_path) = scratch
             .write_pair(&certificate.cert_pem, &certificate.key_pem)
             .await;

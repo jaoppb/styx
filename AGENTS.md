@@ -75,9 +75,10 @@ this document revises.
   re-declaring either.
 - **Continuous fuzzing on the codec, the validator and inbound request parsing.**
   `cargo-fuzz` targets live under `fuzz/` in feature crates — today the wire codec, the
-  inbound stream framing and the DoH request extraction — running continuously in CI on a
-  scheduled workflow and locally via `just fuzz`. Fuzzing is non-deterministic and
-  requires the nightly compiler, so it is kept outside the hermetic per-push `gate`.
+  inbound stream framing, the DoH request extraction and the adlist parser — running
+  continuously in CI on a scheduled workflow and locally via `just fuzz`. Fuzzing is
+  non-deterministic and requires the nightly compiler, so it is kept outside the hermetic
+  per-push `gate`.
 - **No tuples on public interfaces.** Bare tuple types `(A, B)` must not appear on public
   interfaces (port traits, public functions, public structs, or exported type aliases).
   Tuples hide domain semantics, lack named fields, and make signature evolution breaking.
@@ -154,8 +155,14 @@ styx/
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
 │   │   └── differential/       # unbound config and corpus for `just differential`
-│   ├── styx-filtering/         # Filtering & blocklist policy engine (skeleton)
-│   │   └── src/{domain, application, infrastructure}/
+│   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion; no
+│   │   │                       # matcher yet)
+│   │   ├── src/
+│   │   │   ├── domain/         # adlist/ (definition, staging buffer, hosts and domain-list
+│   │   │   │                   # parser, sanity checks, last good copy), ports
+│   │   │   ├── application/    # IngestService
+│   │   │   └── infrastructure/ # FileAdlistFetcher
+│   │   └── fuzz/               # cargo-fuzz target: adlist parser
 │   └── styx-dnssec/            # DNSSEC validation engine and denial-of-existence verifier
 │       ├── differential/       # corpus of names with expected verdicts (6d.7)
 │       └── src/

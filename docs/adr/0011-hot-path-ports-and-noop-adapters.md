@@ -4,7 +4,8 @@
 - **Date**: 2026-09-26
 - **Phase**: 2 — Server loop and test harness
 - **Superseded in part by**: [ADR 0031](0031-dnssec-validation-on-the-resolution-path.md),
-  where every no-op adapter lives (`NoValidation` sits in `application`).
+  for `NoValidation` alone: it lives in `application`, and the other no-op adapters stay in
+  `infrastructure`.
 
 ## Context
 

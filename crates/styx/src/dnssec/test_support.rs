@@ -10,9 +10,9 @@ use styx_proto::{Header, Message, Opcode, Opt, Question, RecordClass, RecordType
 use styx_recursion::domain::chain_material::{ChainMaterial, SignedReferral};
 use styx_recursion::domain::ports::ChainMaterialSink;
 use styx_resolution::{
-    AllowAllFilter, CacheStage, CanaryConfig, CircuitConfig, DiscardObserver, Do53Forwarder,
-    EdnsBufferSize, NoLocalRecords, OrderedFailover, Pipeline, PoolMember, ProbeConfig,
-    ProbePolicy, Server, ServerConfig, ShardedAnswerCache, UpstreamPool, Weight,
+    AllowAllFilter, CacheConfig, CacheStage, CanaryConfig, CircuitConfig, DiscardObserver,
+    Do53Forwarder, EdnsBufferSize, NoLocalRecords, OrderedFailover, Pipeline, PoolMember,
+    ProbeConfig, ProbePolicy, Server, ServerConfig, ShardedAnswerCache, UpstreamPool, Weight,
 };
 use styx_testkit::{DnsClient, FakeNameServer, ZoneScript};
 
@@ -190,8 +190,14 @@ pub async fn serve<U: Upstream + Clone + 'static>(
         policy,
     );
     let cache = Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(clock)));
-    let stage = CacheStage::new(cache, pool, Arc::clone(clock), Duration::from_secs(2))
-        .with_validator(Arc::new(validator));
+    let stage = CacheStage::from_config(
+        cache,
+        pool,
+        &CacheConfig::default(),
+        Arc::clone(clock),
+        Duration::from_secs(2),
+    )
+    .with_validator(Arc::new(validator));
     let pipeline = Pipeline::new(
         Arc::new(NoLocalRecords::new()),
         Arc::new(AllowAllFilter::new()),

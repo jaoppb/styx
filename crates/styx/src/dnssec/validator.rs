@@ -1,6 +1,6 @@
 //! The resolution path's [`ResponseValidator`] port, implemented over `styx-dnssec`.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use styx_core::{Clock, Upstream};
@@ -70,9 +70,17 @@ where
 
     /// Validates `response`, and once more when it ends Bogus on a DS RRset a recursor
     /// pushed: that DS is dropped, and the second validation takes every DS from the pool.
-    async fn judge(&self, response: &Message) -> ValidationOutcome {
+    ///
+    /// The first outcome is then left in `retried`, where it outlives a second validation that
+    /// is cut off.
+    async fn judge(
+        &self,
+        response: &Message,
+        retried: &OnceLock<ValidationOutcome>,
+    ) -> ValidationOutcome {
         let first = self.judge_once(response, AcceptedDs::PushedOrPulled).await;
         if first.may_differ {
+            retried.get_or_init(|| first.outcome);
             return self
                 .judge_once(response, AcceptedDs::PulledOnly)
                 .await
@@ -119,7 +127,9 @@ where
     C: Clock,
 {
     async fn validate(&self, response: &Message, deadline: Instant) -> Validation {
-        let judged = tokio::time::timeout(self.time_for(deadline), self.judge(response)).await;
+        let retried = OnceLock::new();
+        let judging = self.judge(response, &retried);
+        let judged = tokio::time::timeout(self.time_for(deadline), judging).await;
         let out_of_time = judged.is_err();
         let outcome = judged.unwrap_or_else(|_| {
             log_out_of_time(response);
@@ -137,6 +147,13 @@ where
         );
         if unsettled {
             self.warning.record(&outcome, out_of_time);
+        }
+        // Not warned about before the retry: one that ends Secure shows that the pushed DS was
+        // at fault, not the answer.
+        if outcome.verdict == ValidationVerdict::Indeterminate {
+            if let Some(bogus) = retried.get() {
+                self.warning.record(bogus, false);
+            }
         }
         let ttl_limit = unsettled.then_some(UNSETTLED_TTL);
         let disposition = if outcome.refuses_under(self.mode) {
@@ -182,10 +199,7 @@ where
     C: Clock,
 {
     async fn material_for(&self, zone: &Name) -> Result<ZoneCutMaterial, ChainSourceError> {
-        let found = match self.accepted {
-            AcceptedDs::PushedOrPulled => self.source.material_for(zone).await?,
-            AcceptedDs::PulledOnly => self.source.pulled_material_for(zone).await?,
-        };
+        let found = self.source.material(zone, self.accepted).await?;
         self.zones
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

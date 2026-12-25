@@ -10,15 +10,21 @@ use std::time::{Duration, Instant};
 /// and the test fails, so a hang never stalls CI.
 pub const RUN_BUDGET: Duration = Duration::from_secs(30);
 
-/// A directory path no other test uses. Nothing is created there yet.
-pub fn scratch() -> PathBuf {
+/// A directory path no other running test uses, with nothing there yet.
+///
+/// A process id comes back in a later run, so a directory an earlier one left is removed.
+pub async fn scratch() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "{}-{}-{}",
         env!("CARGO_CRATE_NAME"),
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
+    ));
+    if tokio::fs::try_exists(&dir).await.unwrap() {
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+    dir
 }
 
 /// Runs `styx` with `args` until it exits, blocking the calling thread.

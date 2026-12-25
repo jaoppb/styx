@@ -1,0 +1,81 @@
+//! What the operator reads in the log when a list or the store fails.
+
+use std::fmt;
+
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+use super::*;
+
+struct Logged {
+    level: Level,
+    fields: HashMap<&'static str, String>,
+}
+
+impl Visit for Logged {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.fields.insert(field.name(), format!("{value:?}"));
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Capture(Arc<Mutex<Vec<Logged>>>);
+
+impl<S: Subscriber> Layer<S> for Capture {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut logged = Logged {
+            // Called as a path, not a method: arch-lint's no-sync-io matches a bare
+            // `.metadata()` call as if it were `std::fs::metadata`.
+            level: *Event::metadata(event).level(),
+            fields: HashMap::new(),
+        };
+        event.record(&mut logged);
+        self.0.lock().unwrap().push(logged);
+    }
+}
+
+impl Capture {
+    pub(super) fn install(&self) -> tracing::subscriber::DefaultGuard {
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(self.clone()))
+    }
+
+    /// The fields of the latest event at `level`.
+    fn latest(&self, level: Level) -> HashMap<&'static str, String> {
+        let logged = self.0.lock().unwrap();
+        let event = logged.iter().rev().find(|event| event.level == level);
+        event.unwrap().fields.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_rejection_is_logged_with_its_reason_even_when_the_store_cannot_record_it() {
+    let harness = Harness::new(&[FIRST]);
+    harness.fetcher.fail(FIRST, FetchError::TimedOut);
+    harness.store.break_operation(StoreOperation::RecordStale);
+
+    assert_eq!(harness.try_ingest().await, Err(outage()));
+
+    let rejection = harness.events.latest(Level::WARN);
+    assert_eq!(rejection["reason"], FetchError::TimedOut.to_string());
+    let failure = harness.events.latest(Level::ERROR);
+    assert_eq!(failure["list"], FIRST.to_string());
+    assert_eq!(failure["error"], outage().to_string());
+}
+
+#[tokio::test]
+async fn a_rejection_tells_how_long_the_list_was_stale_and_how_old_its_rules_are() {
+    let harness = Harness::new(&[FIRST]);
+    harness.fetcher.serve(FIRST, list_of("ads", 60));
+    harness.ingest().await;
+    harness.clock.advance(HOUR);
+    harness.fetcher.fail(FIRST, FetchError::TimedOut);
+    harness.ingest().await;
+    harness.clock.advance(HOUR);
+    harness.ingest().await;
+
+    let rejection = harness.events.latest(Level::WARN);
+    assert_eq!(rejection["stale_for_secs"], "3600");
+    assert_eq!(rejection["copy_age_secs"], "7200");
+    assert_eq!(rejection["domains_in_force"], "60");
+}

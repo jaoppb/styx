@@ -132,6 +132,8 @@ async fn a_pushed_ds_that_ends_bogus_is_retried_with_the_pools() {
 
     assert_eq!(validation.status, SecurityStatus::Secure);
     assert_eq!(fixture.pushed.ds_for(&fixture.com.zone), None);
+    let logged = test_log::logged();
+    assert!(!logged.contains("DNSSEC validation failed"), "{logged}");
 }
 
 /// A browser asks for A, AAAA and HTTPS at once. Whichever validation drops the DS they share,

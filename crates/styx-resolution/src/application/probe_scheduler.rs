@@ -87,7 +87,7 @@ where
     }
 
     async fn execute_probe(pool: &UpstreamPool<S, U, C>, clock: &C, id: &UpstreamId) {
-        let Some(_trial) = pool.try_admit_probe(id) else {
+        let Some(trial) = pool.try_admit_probe(id) else {
             return;
         };
 
@@ -136,6 +136,6 @@ where
             }
         };
 
-        pool.record(id, outcome);
+        pool.record(id, trial.admission(), outcome);
     }
 }

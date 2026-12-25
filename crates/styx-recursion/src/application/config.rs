@@ -147,14 +147,15 @@ impl RecursionSection {
 
     /// Checks that every `[recursion.members.<name>]` table names one of `recursors`
     /// and resolves every recursor's merged settings upfront, each with per-exchange
-    /// timeouts strictly shorter than `query_timeout`.
+    /// timeouts and a wall clock strictly shorter than `query_timeout`.
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::UnknownMember`] when an override names no recursor,
-    /// [`ConfigError::Member`] when a recursor's merged settings are invalid, or
+    /// [`ConfigError::Member`] when a recursor's merged settings are invalid,
     /// [`ConfigError::ExchangeTimeoutOutlastsDeadline`] when a recursor's UDP or TCP
-    /// timeout is not shorter than `query_timeout`.
+    /// timeout is not shorter than `query_timeout`, or
+    /// [`ConfigError::WallClockOutlastsDeadline`] when its wall clock is not.
     pub fn validate(
         &self,
         recursors: &[&str],
@@ -191,17 +192,26 @@ impl RecursionSection {
 
 impl RecursionConfig {
     /// Checks that the longer per-exchange timeout leaves the pool time to settle its
-    /// health accounting before the whole-query deadline fires.
+    /// health accounting before the whole-query deadline fires, and that the wall clock
+    /// keeps one descent from using the whole deadline.
     fn check_deadline(&self, member: &str, query_timeout: Duration) -> Result<(), ConfigError> {
         let timeout = self.udp_timeout.max(self.tcp_timeout);
-        if timeout < query_timeout {
-            return Ok(());
+        if timeout >= query_timeout {
+            return Err(ConfigError::ExchangeTimeoutOutlastsDeadline {
+                member: member.to_owned(),
+                timeout,
+                query_timeout,
+            });
         }
-        Err(ConfigError::ExchangeTimeoutOutlastsDeadline {
-            member: member.to_owned(),
-            timeout,
-            query_timeout,
-        })
+        let wall_clock = self.limits.wall_clock();
+        if wall_clock >= query_timeout {
+            return Err(ConfigError::WallClockOutlastsDeadline {
+                member: member.to_owned(),
+                wall_clock,
+                query_timeout,
+            });
+        }
+        Ok(())
     }
 
     /// The behaviour settings a [`crate::application::recursor::Recursor`] takes.

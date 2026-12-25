@@ -49,7 +49,7 @@ async fn styx(args: Vec<String>) -> Output {
 
 #[tokio::test]
 async fn pin_reports_missing_self_signed_material_without_generating_it() {
-    let dir = scratch();
+    let dir = scratch().await;
     let tls_dir = dir.join("tls");
     let config = write_config(&dir, &format!("self_signed_dir = {:?}\n", tls_dir)).await;
 
@@ -70,7 +70,7 @@ async fn pin_reports_missing_self_signed_material_without_generating_it() {
 
 #[tokio::test]
 async fn pin_prints_the_pin_of_the_persisted_self_signed_material() {
-    let dir = scratch();
+    let dir = scratch().await;
     let tls_dir = dir.join("tls");
     let identity = SelfSignedGenerator::new()
         .generate(&tls_dir, &["localhost".to_owned()], SystemTime::now())
@@ -86,7 +86,7 @@ async fn pin_prints_the_pin_of_the_persisted_self_signed_material() {
 
 #[tokio::test]
 async fn pin_prints_the_pin_of_an_operator_certificate() {
-    let dir = scratch();
+    let dir = scratch().await;
     let material = dir.join("material");
     let identity = SelfSignedGenerator::new()
         .generate(&material, &["localhost".to_owned()], SystemTime::now())
@@ -107,7 +107,7 @@ async fn pin_prints_the_pin_of_an_operator_certificate() {
 
 #[tokio::test]
 async fn a_configured_certificate_that_cannot_load_stops_startup_naming_the_file() {
-    let dir = scratch();
+    let dir = scratch().await;
     let tls_dir = dir.join("tls");
     let missing = dir.join("missing-fullchain.pem");
     let tls = format!(
@@ -142,7 +142,7 @@ async fn boot_until_active(config: &Path) -> String {
 
 #[tokio::test]
 async fn first_boot_logs_the_pin_once_and_second_boot_reuses_without_printing_it() {
-    let dir = scratch();
+    let dir = scratch().await;
     let tls_dir = dir.join("tls");
     let config = write_config(&dir, &format!("self_signed_dir = {:?}\n", tls_dir)).await;
 
@@ -169,7 +169,7 @@ async fn first_boot_logs_the_pin_once_and_second_boot_reuses_without_printing_it
 #[tokio::test]
 async fn pin_fails_when_encrypted_inbound_is_absent_or_disabled() {
     for section in ["", "[tls]\nenabled = false\n"] {
-        let dir = scratch();
+        let dir = scratch().await;
         let config = write_config_with_section(&dir, section).await;
 
         let output = styx(vec!["pin".into(), config.display().to_string()]).await;
@@ -196,7 +196,7 @@ async fn pin_help_prints_its_usage_instead_of_reading_a_config_named_help() {
 
 #[tokio::test]
 async fn pin_refuses_surplus_arguments_with_its_usage() {
-    let dir = scratch();
+    let dir = scratch().await;
     let config = write_config(&dir, "").await;
 
     let output = styx(vec![

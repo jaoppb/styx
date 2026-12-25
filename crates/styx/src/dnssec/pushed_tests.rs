@@ -44,6 +44,29 @@ fn a_child_not_below_the_referring_zone_is_dropped() {
     assert_eq!(store.ds_for(&example.zone), None);
 }
 
+/// Descents push the same DS over and over, which must not pass for a change of DS.
+#[test]
+fn a_ds_is_held_until_another_is_pushed_or_it_is_dropped() {
+    let (_, store) = store();
+    let com = zone_key("com.");
+    let example = zone_key("example.com.");
+    push(&store, referral(&com, &example));
+    let pushed = store.ds_for(&example.zone).expect("pushed DS").rrset;
+
+    push(&store, referral(&com, &example));
+    assert!(store.holds(&example.zone, &pushed));
+
+    push(
+        &store,
+        referral_with_ds(&com, &example, &zone_key("example.com.")),
+    );
+    assert!(!store.holds(&example.zone, &pushed));
+
+    push(&store, referral(&com, &example));
+    store.forget(&example.zone);
+    assert!(!store.holds(&example.zone, &pushed));
+}
+
 /// A server for `com.` cannot vouch for `example.com.`'s DS with another zone's signature,
 /// nor slip in a DS record owned by some other name.
 #[test]

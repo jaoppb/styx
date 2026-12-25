@@ -114,7 +114,7 @@ impl ProbePolicy {
 mod tests {
     use super::*;
     use crate::domain::circuit::CircuitConfig;
-    use crate::domain::health::Outcome;
+    use crate::domain::health::{CircuitAdmission, Outcome};
     use crate::domain::refused::RefusedReplies;
     use crate::domain::weight::Weight;
     use styx_core::UpstreamId;
@@ -146,6 +146,7 @@ mod tests {
 
         // Fresh outcome within window
         health.observe(
+            CircuitAdmission::Regular,
             Outcome::Success {
                 latency: Duration::from_millis(5),
                 was_probe: false,

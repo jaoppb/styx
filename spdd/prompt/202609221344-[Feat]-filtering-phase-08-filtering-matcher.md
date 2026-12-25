@@ -272,6 +272,9 @@ inherits that commitment rather than re-deciding it.
 
 ## Entities
 
+*(Adlist ingestion was built differently: see the amendment for issue #160 in work
+stream 4.)*
+
 ```mermaid
 classDiagram
 direction TB
@@ -925,6 +928,9 @@ posture differs by half of the crate:
 
 ### Crate and module layout
 
+*(The `adlist/`, `ports.rs`, `parser.rs` and `ingest_fixtures.rs` entries were built
+differently: see the amendment for issue #160 in work stream 4.)*
+
 ```text
 styx-filtering/
 ├── src/
@@ -1500,6 +1506,59 @@ immediately: it is never cached and never validated.
 
 > Depends on nothing on the hot path. **The most naturally severable stream**, and the
 > obvious first cut if this phase is split.
+
+*(Amendment, issue #160: the first slice was built before the matcher (#159) and differs
+from the text and diagrams of this canvas as follows.)*
+
+- *Rules are names.* `LastKnownGood` holds the domains of a list as lowercased
+  `styx-proto` `Name`s, not `DomainRule`s: every entry of an adlist is a block. The
+  builder adds the action, the groups and the origin.
+- *The parser is in `domain::adlist::parser`*, not in `infrastructure`. `SanityChecks`
+  calls it, `domain` may not name `infrastructure`, and it does no I/O. `ParsedAdlist`
+  replaces `HostsParser` and `DomainListParser`: it tells the format line by line, so a
+  list needs no format setting.
+- *What a line may block.* A name needs two labels, and its last label may be neither
+  numeric nor `localdomain` (with or without `4` or `6`): hosts lists carry the machine's
+  own entries, such as `127.0.0.1 local`. A hosts entry counts only with an unspecified or
+  loopback address. An inline comment must follow a space, so that the adblock rule
+  `example.com##.banner` does not block `example.com`. A `*.` entry is skipped and counted.
+  A name directly under `arpa`, such as `home.arpa` or `in-addr.arpa`, is refused.
+  *Accepted risk*: a line that names a public suffix, such as `co.uk`, blocks everything
+  below it. Telling one apart needs the Public Suffix List; an allow rule is the way out.
+- *A list is bounded in domains too.* `SanityChecks` has `max_domains`, enforced while
+  parsing and reported as `RejectReason::TooManyDomains`, because a three-byte name takes
+  about 48 bytes once parsed. The default of 2,000,000 is twice the largest curated list
+  measured (HaGeZi TIF, 972,901 in December 2026) and holds one list near 100 MB. A feed of
+  newly registered domains (3.7 million a week) needs a higher limit.
+- *Counts are of distinct names.* The parser sorts the domains and keeps each one once, so
+  a repeated name satisfies neither the minimum nor the collapse check. `max_domains`
+  counts repeats, since they take memory until the body ends.
+- *The checks run on a blocking thread.* `ingest_all` hands each body to `spawn_blocking`,
+  so a large list does not hold a worker that answers queries. Checks that panic reject
+  their list with `RejectReason::ChecksFailed`.
+- *`evaluate` returns `Result<ParsedAdlist, RejectReason>`* and `AcceptedIngest` is gone.
+  `ingest_all` returns one `IngestedList` per list and fails with `StoreError` when the
+  store does. Its `IngestOutcome` carries the copy in force: the new one when accepted, the
+  previous one, if any, when rejected.
+- *Errors.* `FetchError` (failed, too large, timed out) replaces `IngestError`, and
+  `RejectReason::Fetch` wraps it. `CollapseRatio` holds an `f64`, so that a ratio such as
+  0.6 is exact enough at its boundary, and refuses a bad value with `CollapseRatioError`.
+- *Ports.* `RuleStore` has only `adlists` and `last_known_good`, and `IngestJournal` only
+  `record_success`, which also clears the stale marker, and `record_stale`. They are
+  async. `hand_written_rules` comes with the `[filtering]` section (#162), and
+  `blocking_policy` with the blocking modes other than NXDOMAIN (#10). The shrink override
+  and the fields of `AdlistDefinition` that serve it, groups or a disabled list come with
+  the storage and the UI that set them.
+- *The clock is `styx_core::Clock`.* This crate declares no `Clock` port of its own, and
+  its `domain` may use `styx-core` as well as `styx-proto`. #159 and #162 take the same one.
+- *`FileAdlistFetcher`* reads a list from a path through `AdlistFetcher`, within a time
+  limit. `AdlistDefinition` has a `source`, the enum `AdlistSource`, in place of its URL.
+  `File` is its only variant until the HTTP fetcher (#161) adds one.
+- *State kept once.* The last ingest time and the last good count are in `LastKnownGood`,
+  not in `AdlistDefinition`, and `StagingBuffer` does not name its list.
+- *Tests.* The cases of 4.7 are unit tests beside `IngestService` and `SanityChecks`, not
+  `tests/ingest_fixtures.rs`. The shrink override and the empty matcher wait for the code
+  they test.
 
 #### 4.1 Create `domain::adlist::definition` — `AdlistDefinition`, `StagingBuffer`
 
