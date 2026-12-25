@@ -70,7 +70,6 @@ async fn test_unsupported_nsec3_hash_algorithm_yields_insecure() {
     );
     let nsec3_record = support::record(
         &Name::from_ascii("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.").unwrap(),
-        RecordType::NSEC3,
         styx_proto::RData::Nsec3(nsec3_rdata),
     );
 
@@ -104,7 +103,7 @@ async fn test_mixed_ds_set_validates_through_supported_entry() {
 
     let unsupported_ds = DsRdata::new(example_key.key_tag(), 200, DIGEST_SHA256, vec![0xAA; 32]);
     let ds_records = vec![
-        record(&example, RecordType::DS, RData::Ds(unsupported_ds)),
+        record(&example, RData::Ds(unsupported_ds)),
         example_key.ds_record(),
     ];
     let ds_signatures = vec![root_key.sign(&ds_records)];
@@ -150,7 +149,7 @@ async fn test_child_zone_bad_ds_digest_is_bogus() {
         DIGEST_SHA256,
         vec![0xFF; 32],
     );
-    let ds_records = vec![record(&example, RecordType::DS, RData::Ds(bad_ds))];
+    let ds_records = vec![record(&example, RData::Ds(bad_ds))];
     let ds_signatures = vec![root_key.sign(&ds_records)];
 
     let source = InMemoryChainSource::new();

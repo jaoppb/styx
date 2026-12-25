@@ -10,7 +10,7 @@ use styx_proto::domain::rdata::{DsRdata, NsecRdata, TypeBitmap};
 use styx_proto::{Name, RData, RecordType};
 use support::{
     a_record, clock, clock_at, mark_non_cuts, name, query, record, StaticAnchorSource, ZoneKey,
-    DIGEST_SHA256,
+    DIGEST_SHA256, EXPIRATION,
 };
 
 fn signed_root_answer(root_key: &ZoneKey) -> styx_proto::Message {
@@ -85,7 +85,7 @@ async fn test_expired_signature_fails() {
     let anchors = StaticAnchorSource::new(vec![root_key.anchor()]);
 
     let validator = Validator::new(
-        clock_at(1_700_000_500),
+        clock_at(u64::from(EXPIRATION).saturating_add(1)),
         ValidationPolicy::default(),
         anchors.anchors.clone(),
     );
@@ -200,8 +200,8 @@ async fn test_cname_loop_is_rejected_as_bogus() {
     let alias = name("alias.example.");
     mark_non_cuts(&source, &www, &name("example."));
     mark_non_cuts(&source, &alias, &name("example."));
-    let c1 = record(&www, RecordType::CNAME, RData::Cname(alias.clone()));
-    let c2 = record(&alias, RecordType::CNAME, RData::Cname(www.clone()));
+    let c1 = record(&www, RData::Cname(alias.clone()));
+    let c2 = record(&alias, RData::Cname(www.clone()));
 
     let mut message = query(&www, RecordType::A);
     message
@@ -236,7 +236,7 @@ async fn test_cname_chain_and_smuggled_record_validation() {
     let alias = name("alias.example.");
     mark_non_cuts(&source, &www, &name("example."));
     mark_non_cuts(&source, &alias, &name("example."));
-    let cname = record(&www, RecordType::CNAME, RData::Cname(alias.clone()));
+    let cname = record(&www, RData::Cname(alias.clone()));
     let target_a = a_record(&alias, 9);
 
     let mut message = query(&www, RecordType::A);
@@ -304,7 +304,6 @@ async fn test_wildcard_answer_requires_signed_denial_proof() {
     // encloser is example. -> Secure.
     let nsec = record(
         &name("example."),
-        RecordType::NSEC,
         RData::Nsec(NsecRdata::new(
             name("z.example."),
             TypeBitmap::new(vec![0x00, 0x01, 0x22]),

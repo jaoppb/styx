@@ -1404,6 +1404,7 @@ dependencies = [
  "anyhow",
  "rustix",
  "styx-core",
+ "styx-dnssec",
  "styx-net",
  "styx-proto",
  "styx-recursion",
@@ -1431,6 +1432,7 @@ dependencies = [
  "data-encoding",
  "ring",
  "styx-core",
+ "styx-dnssec",
  "styx-proto",
  "styx-testkit",
  "thiserror 1.0.69",
@@ -1443,8 +1445,12 @@ name = "styx-filtering"
 version = "0.1.0"
 dependencies = [
  "stats_alloc",
+ "styx-core",
  "styx-proto",
  "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

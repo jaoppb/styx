@@ -209,7 +209,7 @@ fn sha1_nsec3(owner_hash: &[u8], next: Vec<u8>, hash_algorithm: u8) -> ResourceR
         next,
         TypeBitmap::new(Vec::new()),
     );
-    record(&owner, RecordType::NSEC3, RData::Nsec3(rdata))
+    record(&owner, RData::Nsec3(rdata))
 }
 
 #[test]

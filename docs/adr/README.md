@@ -42,5 +42,7 @@ As defined in [`AGENTS.md`](../../AGENTS.md):
 | [0028](0028-aaaa-filter-stage.md) | A file-owned switch answers every AAAA question NODATA | Phase 2 — Server loop and test harness | 2026-10-31 | Accepted |
 | [0029](0029-conditional-forwarding-routes-cache-misses.md) | Conditional forwarding is file-owned and routes cache misses by suffix | Phase 3 — Upstream pool and Do53 forwarder | 2026-11-24 | Accepted |
 | [0030](0030-encrypted-inbound-transports-and-the-serving-certificate.md) | Encrypted inbound transports and the serving certificate | Phase 7 — Encrypted inbound (DoT / DoH) | 2026-10-28 | Accepted |
+| [0031](0031-dnssec-validation-on-the-resolution-path.md) | DNSSEC validation on the resolution path | Phase 6 — DNSSEC validation | 2026-11-27 | Accepted |
 | [0032](0032-locally-served-names.md) | styx answers locally served zones, special-use names and the DoH canary itself | Phase 2 — Server loop and test harness | 2026-11-26 | Accepted |
 | [0033](0033-filtering-mvp-slice.md) | A file-configured slice of filtering lands before storage | Phase 8 — Filtering | 2026-12-02 | Accepted |
+| [0034](0034-a-running-trial-is-judged-by-its-own-outcome.md) | A running trial is judged by its own outcome only | Phase 3 — Upstream pool and Do53 forwarder | 2026-12-24 | Accepted |

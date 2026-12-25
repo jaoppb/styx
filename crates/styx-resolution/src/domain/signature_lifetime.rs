@@ -18,17 +18,15 @@
 //! The cap reads the wall clock, the entry's deadline the monotonic one: a wall clock set
 //! back after admission can keep an entry past its signatures by as much as it moved.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
-use styx_proto::{Message, RData, RrsigRdata, Ttl};
-
-/// RFC 1982 half-range: a serial-number difference at or past it means "before", not "after".
-const SERIAL_HALF_RANGE: u32 = 0x8000_0000;
+use styx_proto::{Message, RData, RrsigRdata, SerialTime, Ttl};
 
 /// What the RRSIGs of one answer allow it: the smallest of each value over all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignatureBound {
-    /// The time before the first signature expires: zero when one already has.
+    /// The time before the first signature expires: zero when one already has, or when the
+    /// clock is set before 1970 and cannot tell.
     pub remaining: Ttl,
     /// The shortest TTL a signature was received with or gives its RRset.
     pub signed_ttl: Ttl,
@@ -38,11 +36,10 @@ impl SignatureBound {
     /// What `signature`, received with a TTL of `received_ttl`, allows its RRset at `now`.
     #[must_use]
     pub fn of(signature: &RrsigRdata, received_ttl: Ttl, now: SystemTime) -> Self {
+        let expiration = SerialTime::from_secs(signature.signature_expiration());
+        let remaining = SerialTime::at(now).map_or(0, |now| now.seconds_until(expiration));
         Self {
-            remaining: Ttl::from_secs(seconds_until(
-                signature.signature_expiration(),
-                serial_seconds(now),
-            )),
+            remaining: Ttl::from_secs(remaining),
             signed_ttl: received_ttl.min(Ttl::from_secs(signature.original_ttl())),
         }
     }
@@ -82,30 +79,10 @@ pub fn cap_ttls(message: &mut Message, limit: Ttl) {
     }
 }
 
-/// Seconds from `now` to `expiration`, both RRSIG serial times (RFC 4034 §3.1.5); zero once
-/// `expiration` is not after `now`.
-fn seconds_until(expiration: u32, now: u32) -> u32 {
-    let ahead = expiration.wrapping_sub(now);
-    if ahead < SERIAL_HALF_RANGE {
-        ahead
-    } else {
-        0
-    }
-}
-
-/// `now` as an RRSIG timestamp: seconds since the epoch modulo 2^32 (RFC 4034 §3.1.5).
-fn serial_seconds(now: SystemTime) -> u32 {
-    let seconds = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let [_, _, _, _, high, upper, lower, low] = seconds.to_be_bytes();
-    u32::from_be_bytes([high, upper, lower, low])
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use styx_proto::{Name, Question, RecordClass, RecordType, ResourceRecord, RrsigRdata};
 
@@ -210,6 +187,17 @@ mod tests {
             remaining(&message, u64::from(u32::MAX - 9)),
             Some(Ttl::from_secs(20))
         );
+    }
+
+    /// Nothing says how far off the expiration is, so a clock before the epoch keeps the answer
+    /// out of the cache instead of giving it the seconds since 1970.
+    #[test]
+    fn a_clock_before_the_epoch_leaves_no_life() {
+        let before = UNIX_EPOCH.checked_sub(Duration::from_secs(1)).unwrap();
+
+        let bound = signature_bound(&signed(&[1_700_000_200]), before).unwrap();
+
+        assert_eq!(bound.remaining, Ttl::ZERO);
     }
 
     #[test]

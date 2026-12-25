@@ -98,8 +98,9 @@ impl Default for LocallyServed {
 
 impl LocallyServed {
     /// Builds the table. A name under one of `deferred` is left out of the empty zones, so
-    /// the conditional entry that covers it is asked instead; the special-use names are never
-    /// deferred. `doh_canary` answers the DoH canary NXDOMAIN.
+    /// the conditional entry that covers it is asked instead; a name between a zone's apex and
+    /// a deferred domain is NODATA, not NXDOMAIN. The special-use names are never deferred.
+    /// `doh_canary` answers the DoH canary NXDOMAIN.
     #[must_use]
     pub fn new(deferred: Vec<Name>, doh_canary: bool) -> Self {
         let mut special = vec![

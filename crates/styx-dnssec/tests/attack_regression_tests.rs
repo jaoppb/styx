@@ -72,7 +72,7 @@ fn signed_authority(message: &mut Message, key: &ZoneKey, rrset: Vec<ResourceRec
 }
 
 fn cname(owner: &str, target: &str) -> ResourceRecord {
-    record(&name(owner), RecordType::CNAME, RData::Cname(name(target)))
+    record(&name(owner), RData::Cname(name(target)))
 }
 
 /// B1: since the 2026 root rollover the root DNSKEY RRset carries a published KSK that no

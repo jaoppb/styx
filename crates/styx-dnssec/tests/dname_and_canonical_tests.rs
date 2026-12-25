@@ -19,7 +19,6 @@ use support::{a_record, clock, name, nsec, query, record, ZoneKey, EXPIRATION, I
 fn dname_record(owner: &Name, target: &Name) -> ResourceRecord {
     record(
         owner,
-        RecordType::DNAME,
         RData::Unknown(UnknownRdata::new(
             RecordType::DNAME,
             target.as_wire_bytes().to_vec(),
@@ -54,7 +53,6 @@ async fn test_dname_with_synthesized_cname_and_target_a_is_secure() {
     let dname_record = dname_record(&name("old.example."), &name("NeW.ExAmPlE."));
     let synthesized_cname = record(
         &name("www.old.example."),
-        RecordType::CNAME,
         RData::Cname(name("www.new.example.")),
     );
     let target_a = a_record(&name("www.new.example."), 42);
@@ -92,7 +90,6 @@ async fn test_dname_forged_synthesized_cname_is_bogus() {
     forged.answers.push(dname_record);
     forged.answers.push(record(
         &name("www.old.example."),
-        RecordType::CNAME,
         RData::Cname(name("evil.example.")),
     ));
 
@@ -113,7 +110,6 @@ async fn test_dname_cname_query_and_unsigned_dname() {
     let dname_record = dname_record(&name("old.example."), &name("new.example."));
     let synthesized_cname = record(
         &name("www.old.example."),
-        RecordType::CNAME,
         RData::Cname(name("www.new.example.")),
     );
     let mut cname_query = query(&name("www.old.example."), RecordType::CNAME);
@@ -148,7 +144,6 @@ async fn test_dname_dangling_target_requires_denial_and_succeeds() {
     let dname_record = dname_record(&name("old.example."), &name("new.example."));
     let synthesized_cname = record(
         &name("missing.old.example."),
-        RecordType::CNAME,
         RData::Cname(name("missing.new.example.")),
     );
     let denial = nsec(
@@ -322,7 +317,7 @@ fn canonical_rrsig_rdata_lowercases_its_signer_name() {
         name("ExAmPlE."),
         vec![0xAA, 0xBB],
     );
-    let rrsig = record(&owner, RecordType::RRSIG, RData::Rrsig(covered.clone()));
+    let rrsig = record(&owner, RData::Rrsig(covered.clone()));
     let signature = template(RecordType::RRSIG, "example.");
 
     let signed = build_canonical_signed_data(&signature, &[&rrsig]).unwrap();

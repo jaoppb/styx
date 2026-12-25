@@ -85,7 +85,6 @@ async fn test_nsec3_nodata_verification() {
     let a_only = TypeBitmap::new(vec![0x00, 0x01, 0x40]);
     let nsec3 = record(
         &owner,
-        RecordType::NSEC3,
         RData::Nsec3(Nsec3Rdata::new(1, 0, 1, salt, root_hash, a_only)),
     );
 
@@ -116,7 +115,6 @@ async fn test_unsigned_denial_rejected_as_bogus() {
     let root_key = ZoneKey::generate(&root);
     let nsec = record(
         &root,
-        RecordType::NSEC,
         RData::Nsec(NsecRdata::new(root.clone(), TypeBitmap::new(Vec::new()))),
     );
 
@@ -206,11 +204,7 @@ async fn test_signed_delegation_with_unrelated_records_ignores_them_for_budget()
     let source = root_only(&root_key);
     let ds = vec![example_key.ds_record()];
     let ds_sig = root_key.sign(&ds);
-    let unrelated = record(
-        &Name::root(),
-        RecordType::A,
-        RData::A(std::net::Ipv4Addr::LOCALHOST),
-    );
+    let unrelated = record(&Name::root(), RData::A(std::net::Ipv4Addr::LOCALHOST));
     let mut ds_records = ds;
     ds_records.push(unrelated);
     source.insert_cut(ZoneCutMaterial::new(
@@ -243,7 +237,7 @@ async fn test_multi_rrset_cname_and_authority_nsec_exceeding_per_tag_limit_succe
         let owner = name(&format!("c{idx}.example."));
         let next = name(&format!("c{}.example.", idx.saturating_add(1)));
         source.record_not_a_cut(owner.clone());
-        let cname = record(&owner, RecordType::CNAME, RData::Cname(next));
+        let cname = record(&owner, RData::Cname(next));
         message
             .answers
             .push(example_key.sign(std::slice::from_ref(&cname)));

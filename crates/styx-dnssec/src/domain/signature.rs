@@ -3,7 +3,7 @@
 use ring::signature::{self, RsaPublicKeyComponents};
 use styx_core::Clock;
 use styx_proto::domain::rdata::{DnskeyRdata, DsRdata, RrsigRdata};
-use styx_proto::{Name, ResourceRecord};
+use styx_proto::{Name, ResourceRecord, SerialTime};
 
 use crate::domain::canonical::build_canonical_signed_data;
 use crate::domain::policy::{AlgorithmSupport, DigestType, DnssecAlgorithm};
@@ -155,29 +155,18 @@ fn verify_crypto_signature(
     }
 }
 
-/// RFC 1982 serial-number comparison over 32 bits: whether `earlier` precedes `later`.
-fn serial_precedes(earlier: u32, later: u32) -> bool {
-    earlier != later && later.wrapping_sub(earlier) < 0x8000_0000
-}
-
-/// The clock's current time as an RRSIG timestamp: seconds since the epoch modulo
-/// 2^32, compared by serial arithmetic (RFC 4034 §3.1.5). `None` before the epoch.
-fn rrsig_now<C: Clock>(clock: &C) -> Option<u32> {
-    let seconds = clock
-        .now_utc()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    u32::try_from(seconds & u64::from(u32::MAX)).ok()
-}
-
 /// Checks the RRSIG validity window against the injected clock.
+///
+/// Each half asks for the order that makes the signature valid, rather than for the one that
+/// refuses it, so that a time with no order to `now` is refused.
 fn check_validity_window<C: Clock>(rrsig: &RrsigRdata, clock: &C) -> Result<(), VerdictReason> {
-    let now = rrsig_now(clock).ok_or(VerdictReason::SignatureNotYetValid)?;
-    if serial_precedes(now, rrsig.signature_inception()) {
+    let now = SerialTime::at(clock.now_utc()).ok_or(VerdictReason::SignatureNotYetValid)?;
+    let inception = SerialTime::from_secs(rrsig.signature_inception());
+    let expiration = SerialTime::from_secs(rrsig.signature_expiration());
+    if inception != now && !inception.precedes(now) {
         return Err(VerdictReason::SignatureNotYetValid);
     }
-    if serial_precedes(rrsig.signature_expiration(), now) {
+    if expiration != now && !now.precedes(expiration) {
         return Err(VerdictReason::SignatureExpired);
     }
     Ok(())
@@ -316,6 +305,7 @@ mod tests {
     use styx_proto::RecordType;
 
     use super::*;
+    use crate::test_util::clock_at;
 
     fn rrsig(inception: u32, expiration: u32) -> RrsigRdata {
         RrsigRdata::new(
@@ -329,13 +319,6 @@ mod tests {
             Name::root(),
             Vec::new(),
         )
-    }
-
-    fn clock_at(seconds: u64) -> TestClock {
-        let clock = TestClock::new();
-        let now = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds));
-        clock.set_utc(now.unwrap());
-        clock
     }
 
     #[test]
@@ -362,6 +345,40 @@ mod tests {
             check_validity_window(&window, &clock_at(0xFFFF_FE00)),
             Err(VerdictReason::SignatureNotYetValid)
         );
+    }
+
+    /// RFC 1982 §3.2 gives two times 2^31 s apart no order: nothing shows that the signature
+    /// has begun, or that it has not expired.
+    #[test]
+    fn a_window_edge_exactly_half_the_range_away_is_refused() {
+        let now = 0x9000_0000;
+        let half_away = 0x1000_0000;
+        for (inception, expiration, refusal) in [
+            (half_away, now, VerdictReason::SignatureNotYetValid),
+            (now, half_away, VerdictReason::SignatureExpired),
+        ] {
+            let window = rrsig(inception, expiration);
+
+            let checked = check_validity_window(&window, &clock_at(u64::from(now)));
+
+            assert_eq!(checked, Err(refusal));
+        }
+        let widest = rrsig(half_away + 1, half_away - 1);
+        assert_eq!(
+            check_validity_window(&widest, &clock_at(u64::from(now))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_clock_before_the_epoch_accepts_no_signature() {
+        let clock = TestClock::new();
+        let before = SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(1));
+        clock.set_utc(before.unwrap());
+
+        let checked = check_validity_window(&rrsig(0, 0x1000), &clock);
+
+        assert_eq!(checked, Err(VerdictReason::SignatureNotYetValid));
     }
 
     #[test]

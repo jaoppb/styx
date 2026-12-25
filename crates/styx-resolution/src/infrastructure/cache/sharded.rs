@@ -299,14 +299,13 @@ impl<C: Clock, S: BuildHasher + Send + Sync> AnswerCache for ShardedAnswerCache<
 
     fn admit(&self, outcome: AdmissionOutcome) -> Result<AdmittedCount, CacheError> {
         self.record_rejections(&outcome);
-        let AdmittedEntries { key, entries } = outcome.into_admitted();
-        let key = &key;
+        let AdmittedEntries { key, entry } = outcome.into_admitted();
 
-        if entries.is_empty() {
+        let Some(entry) = entry else {
             return Ok(AdmittedCount::new(0));
-        }
+        };
 
-        let Some(shard) = self.get_shard(key) else {
+        let Some(shard) = self.get_shard(&key) else {
             return Ok(AdmittedCount::new(0));
         };
 
@@ -314,16 +313,12 @@ impl<C: Clock, S: BuildHasher + Send + Sync> AnswerCache for ShardedAnswerCache<
             return Ok(AdmittedCount::new(0));
         };
 
-        let mut count: usize = 0;
-        for entry in entries {
-            if self.admit_entry(&mut guard, key, entry) {
-                count = count.saturating_add(1);
-            }
+        if !self.admit_entry(&mut guard, &key, entry) {
+            return Ok(AdmittedCount::new(0));
         }
 
-        self.counters
-            .inc_admitted(u64::try_from(count).unwrap_or(u64::MAX));
-        Ok(AdmittedCount::new(count))
+        self.counters.inc_admitted(1);
+        Ok(AdmittedCount::new(1))
     }
 
     fn purge_all(&self) -> PurgedCount {

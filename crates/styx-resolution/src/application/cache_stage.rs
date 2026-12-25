@@ -18,7 +18,6 @@ use crate::domain::cache::entry::CacheEntry;
 use crate::domain::cache::error::CacheError;
 use crate::domain::cache::key::CacheKey;
 use crate::domain::cache::port::{AnswerCache, Lookup};
-use crate::domain::cache::ttl::TtlPolicy;
 use crate::domain::client_reply::RequestedDnssec;
 use crate::domain::conditional::ConditionalRoutes;
 use crate::domain::error::PipelineError;
@@ -48,25 +47,6 @@ where
     U: Upstream + Clone + 'static,
     C: Clock,
 {
-    /// Creates a new `CacheStage` with default admission TTL policies.
-    #[must_use]
-    pub fn new(
-        cache: Arc<A>,
-        pool: Arc<UpstreamPool<S, U, C>>,
-        clock: Arc<C>,
-        query_timeout: Duration,
-    ) -> Self {
-        Self {
-            cache,
-            pool,
-            conditional: ConditionalRoutes::default(),
-            admission: Admission::new(TtlPolicy::default()),
-            validator: Arc::new(NoValidation),
-            clock,
-            query_timeout,
-        }
-    }
-
     /// Creates the `CacheStage` the `[cache]` section describes: admission clamps every
     /// answer to `config.ttl`. `cache` must already be sized from the same `config`.
     #[must_use]

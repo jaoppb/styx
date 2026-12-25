@@ -28,9 +28,10 @@ The project is in early development. v1 is planned as 12 phases in the
 [ROADMAP](ROADMAP.md), and the tree currently covers the first ones: the `styx-proto`
 DNS wire codec (fuzzed, bounds-checked), the UDP/TCP server loop with its socket-level
 test harness, the upstream pool with the Do53 forwarder, health tracking and circuit
-breaker, the sharded answer cache, the iterative recursor, and encrypted inbound (DoT and
-DoH) listeners. DNSSEC validation, filtering, storage and the admin UI are still ahead, so
-styx is not yet ready to replace a running resolver.
+breaker, the sharded answer cache, the iterative recursor, encrypted inbound (DoT and DoH)
+listeners, and DNSSEC validation of every answer from the main pool, which for now only
+warns about the answers it would refuse. Enforcing that verdict, filtering, storage and the
+admin UI are still ahead, so styx is not yet ready to replace a running resolver.
 
 Correctness is enforced mechanically: each feature is its own crate with
 `domain`/`application`/`infrastructure` layers, and `just gate` checks formatting,
@@ -82,7 +83,8 @@ cause problems, and that lets you disable IPv6.
    with "no configuration file found". A config that sets no `listen_addrs` listens on
    `127.0.0.1:53`, which needs elevated rights on most systems. The whole-query deadline,
    `query_timeout_secs`, defaults to 5 seconds and must exceed every upstream member's own
-   timeout. A misspelled key is a startup error, not a silently ignored line.
+   timeout and every recursor's `wall_clock_ms` (4000 by default). A misspelled key is a
+   startup error, not a silently ignored line.
    `config/styx.example.toml` lists every key the server, supervisor, upstream, recursion,
    cache and tls sections accept, with its built-in default. Its `root_hints` path is relative
    to the directory styx is started from, so run styx from the repository root or change

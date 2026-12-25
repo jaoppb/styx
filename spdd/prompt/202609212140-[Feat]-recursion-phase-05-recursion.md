@@ -641,7 +641,9 @@ anywhere. The shared section is optional: a member that names its own `root_hint
 none. `ServerConfig::check_deadline_covers` checks only forwarder members;
 `RecursionSection::validate` checks each recursor member's merged `udp_timeout_ms` and
 `tcp_timeout_ms` against `query_timeout_secs` before root hints are loaded, naming the
-member. (`wall_clock_ms` vs `query_timeout_secs` stays unchecked until #146.)
+member. Amended by #146: the same call also refuses a merged `wall_clock_ms` that is not
+below `query_timeout_secs`, since one descent could then use the whole query deadline and
+leave no time to try another member.
 
 ### 8. Errors and observability
 

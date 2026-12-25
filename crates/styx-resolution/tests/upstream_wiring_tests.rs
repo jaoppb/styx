@@ -11,9 +11,9 @@ use styx_proto::{
     Header, Message, Name, Opcode, Question, RData, RecordClass, RecordType, ResponseCode,
 };
 use styx_resolution::{
-    AllowAllFilter, CacheStage, CanaryConfig, ConfiguredStrategy, DiscardObserver, Do53Forwarder,
-    NoLocalRecords, Pipeline, PoolError, PoolMember, PoolTerminal, ProbePolicy, Server,
-    ServerConfig, ShardedAnswerCache, UpstreamPool,
+    AllowAllFilter, CacheConfig, CacheStage, CanaryConfig, ConfiguredStrategy, DiscardObserver,
+    Do53Forwarder, NoLocalRecords, Pipeline, PoolError, PoolMember, PoolTerminal, ProbePolicy,
+    Server, ServerConfig, ShardedAnswerCache, UpstreamPool,
 };
 
 fn make_query(name: &str) -> Message {
@@ -72,9 +72,10 @@ fn build_test_pipeline(
     ));
 
     let cache = Arc::new(ShardedAnswerCache::with_defaults(clock.clone()));
-    let cache_stage = Arc::new(CacheStage::new(
+    let cache_stage = Arc::new(CacheStage::from_config(
         cache,
         pool,
+        &CacheConfig::default(),
         clock.clone(),
         server_config.query_timeout,
     ));
