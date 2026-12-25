@@ -304,22 +304,26 @@ async fn an_unreadable_root_hints_file_fails_startup_naming_the_member() {
 
 #[tokio::test]
 async fn recursor_timeouts_must_be_shorter_than_query_timeout() {
-    assert!(load_with(2, "").await.is_ok());
+    assert!(load_with(2, "wall_clock_ms = 1000").await.is_ok());
 
-    let member_error = load_with(2, "[recursion.members.recursor-b]\ntcp_timeout_ms = 2000\n")
-        .await
-        .err()
-        .expect("tcp_timeout_ms == query_timeout must fail");
+    let member_error = load_with(
+        2,
+        "wall_clock_ms = 1000\n[recursion.members.recursor-b]\ntcp_timeout_ms = 2000\n",
+    )
+    .await
+    .err()
+    .expect("tcp_timeout_ms == query_timeout must fail");
     let message = format!("{member_error:#}");
     assert!(message.contains("recursor-b"), "{message}");
     assert!(
-        message.contains("per-exchange") && message.contains("wall_clock_ms"),
+        message.contains("per-exchange") && message.contains("tcp_timeout_ms"),
         "{message}"
     );
 
     let shared_error = load_with(
         2,
-        "udp_timeout_ms = 2500\n[recursion.members.recursor-b]\nudp_timeout_ms = 500\n",
+        "wall_clock_ms = 1000\nudp_timeout_ms = 2500\n\
+         [recursion.members.recursor-b]\nudp_timeout_ms = 500\n",
     )
     .await
     .err()
@@ -329,7 +333,7 @@ async fn recursor_timeouts_must_be_shorter_than_query_timeout() {
 
     let overridden = load_with(
         3,
-        "tcp_timeout_ms = 4000\n\
+        "wall_clock_ms = 1000\ntcp_timeout_ms = 4000\n\
          [recursion.members.recursor-a]\ntcp_timeout_ms = 1200\n\
          [recursion.members.recursor-b]\ntcp_timeout_ms = 1200\n",
     )
@@ -360,6 +364,7 @@ addr = "0.0.0.0:0"
 
 [recursion]
 root_hints = "{ROOT_HINTS}"
+wall_clock_ms = 1000
 
 [recursion.members."rec.v4"]
 tcp_timeout_ms = 2000

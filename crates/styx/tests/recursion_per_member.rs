@@ -176,3 +176,44 @@ fn without_a_shared_section_every_recursor_must_name_its_own_root_hints() {
         ConfigError::member("recursor-tight", MemberConfigError::MissingRootHints)
     );
 }
+
+#[test]
+fn a_merged_wall_clock_that_reaches_the_query_deadline_fails_naming_the_member() {
+    for wall_clock_ms in [5000, 6000] {
+        let error = recursors(&format!(
+            "{SHARED}[recursion.members.recursor-tight]\nwall_clock_ms = {wall_clock_ms}\n"
+        ))
+        .expect_err("one descent could use the whole query deadline");
+        let message = error.to_string();
+        for part in [
+            "`recursor-tight`".to_owned(),
+            "query_timeout (5000ms)".to_owned(),
+            format!("wall_clock_ms ({wall_clock_ms}ms)"),
+            "[recursion.members.recursor-tight]".to_owned(),
+        ] {
+            assert!(message.contains(&part), "no {part} in: {message}");
+        }
+    }
+}
+
+#[test]
+fn only_the_merged_wall_clock_is_judged_against_the_query_deadline() {
+    let shared = "[recursion]\nroot_hints = \"config/named.root\"\nwall_clock_ms = 6000\n\
+                  [recursion.members.recursor-v4]\nwall_clock_ms = 4999\n";
+
+    let error = recursors(shared).expect_err("recursor-tight inherits the shared 6000ms");
+    assert!(error.to_string().contains("`recursor-tight`"), "{error}");
+
+    let configs = recursors(&format!(
+        "{shared}[recursion.members.recursor-tight]\nwall_clock_ms = 3000\n"
+    ))
+    .expect("both overrides fit inside the deadline");
+    let wall_clocks: Vec<Duration> = configs
+        .iter()
+        .map(|config| config.limits.wall_clock())
+        .collect();
+    assert_eq!(
+        wall_clocks,
+        [Duration::from_millis(4999), Duration::from_millis(3000)]
+    );
+}

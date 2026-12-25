@@ -12,10 +12,11 @@
 listen_addrs = ["127.0.0.1:5300"]
 
 # Whole-query deadline in seconds. It must exceed the longest `udp_timeout_ms` or
-# `tcp_timeout_ms` of any upstream member, or styx refuses to start. Shutdown also waits
-# this long for in-flight queries, and each one holds a concurrency slot until it ends, so
-# with every upstream dead the server sustains about `max_in_flight_queries` divided by
-# this many queries per second (roughly 200 at the defaults).
+# `tcp_timeout_ms` of any upstream member, and every recursor's `wall_clock_ms`, or styx
+# refuses to start. Shutdown also waits this long for in-flight queries, and each one
+# holds a concurrency slot until it ends, so with every upstream dead the server sustains
+# about `max_in_flight_queries` divided by this many queries per second (roughly 200 at
+# the defaults).
 query_timeout_secs = 5
 
 # EDNS payload size advertised to clients that send none.
@@ -200,10 +201,12 @@ root_hints = "config/named.root"
 max_depth = 16
 max_outbound_queries = 64
 max_cname_chain = 8
+# How long one descent may take. It must stay below `query_timeout_secs`, for every member
+# after its overrides, or styx refuses to start.
 wall_clock_ms = 4000
 # Per-query timeouts toward authoritative servers. Like a forwarder's, both must stay
 # below `query_timeout_secs`, for every member after its overrides, or styx refuses to
-# start. wall_clock_ms is not checked against it.
+# start.
 udp_timeout_ms = 800
 tcp_timeout_ms = 1500
 # Set to false on a box with no IPv6 path, so AAAA glue is never tried.
