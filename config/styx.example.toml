@@ -12,10 +12,11 @@
 listen_addrs = ["127.0.0.1:5300"]
 
 # Whole-query deadline in seconds. It must exceed the longest `udp_timeout_ms` or
-# `tcp_timeout_ms` of any upstream member, or styx refuses to start. Shutdown also waits
-# this long for in-flight queries, and each one holds a concurrency slot until it ends, so
-# with every upstream dead the server sustains about `max_in_flight_queries` divided by
-# this many queries per second (roughly 200 at the defaults).
+# `tcp_timeout_ms` of any upstream member, and every recursor's `wall_clock_ms`, or styx
+# refuses to start. Shutdown also waits this long for in-flight queries, and each one
+# holds a concurrency slot until it ends, so with every upstream dead the server sustains
+# about `max_in_flight_queries` divided by this many queries per second (roughly 200 at
+# the defaults).
 query_timeout_secs = 5
 
 # EDNS payload size advertised to clients that send none.
@@ -30,8 +31,23 @@ query_timeout_secs = 5
 
 # Answer every AAAA question NOERROR with no records, without asking an upstream, so
 # clients on a network with a broken IPv6 path fall back to IPv4. A local record for the
-# name still answers, and a blocked name is still blocked.
+# name still answers, localhost still answers ::1, and a blocked name is still blocked.
 # filter_aaaa = false
+
+# doh_canary answers use-application-dns.net NXDOMAIN, which tells Firefox to keep its
+# default DNS over HTTPS off so it keeps resolving through styx. Set it to false to forward
+# the name instead. On by default.
+#
+# It toggles nothing else: styx always answers names below the RFC 6303 reverse zones
+# (10.in-addr.arpa, 168.192.in-addr.arpa, d.f.ip6.arpa, ...) NXDOMAIN, localhost with
+# 127.0.0.1 and ::1, and *.invalid NXDOMAIN, without asking an upstream. A reverse zone
+# listed under [[upstream.conditional]] goes to its forwarders instead. localhost,
+# *.invalid and, while doh_canary is on, use-application-dns.net never do.
+#
+# Two kinds of reverse name are not NXDOMAIN. The RFC 6303 zone itself answers SOA and NS,
+# and any other type with no records. A name between it and a conditional zone, such as
+# 0.10.in-addr.arpa when 1.0.10.in-addr.arpa is conditional, exists but has no records.
+# doh_canary = true
 
 # Client networks the listeners answer, in CIDR notation. Any other source gets no UDP
 # reply and its TCP connection is closed, before the query is read. The default is
@@ -185,10 +201,12 @@ root_hints = "config/named.root"
 max_depth = 16
 max_outbound_queries = 64
 max_cname_chain = 8
+# How long one descent may take. It must stay below `query_timeout_secs`, for every member
+# after its overrides, or styx refuses to start.
 wall_clock_ms = 4000
 # Per-query timeouts toward authoritative servers. Like a forwarder's, both must stay
 # below `query_timeout_secs`, for every member after its overrides, or styx refuses to
-# start. wall_clock_ms is not checked against it.
+# start.
 udp_timeout_ms = 800
 tcp_timeout_ms = 1500
 # Set to false on a box with no IPv6 path, so AAAA glue is never tried.

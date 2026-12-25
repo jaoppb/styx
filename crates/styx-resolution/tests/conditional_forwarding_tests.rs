@@ -16,10 +16,10 @@ use harness::{CommandableUpstream, FakeNameServer, FakeRole, UpstreamBehavior, Z
 use styx_core::{Clock, SystemClock, UpstreamId};
 use styx_proto::{Header, Message, Name, Opcode, Question, RecordClass, RecordType, ResponseCode};
 use styx_resolution::{
-    CacheStage, CanaryConfig, ClientId, ConditionalRoute, ConditionalRoutes, ConfiguredStrategy,
-    Do53Forwarder, MaxResponseSize, PoolConfig, PoolMember, ProbePolicy, RequestContext,
-    ServerConfig, ShardedAnswerCache, StrategyName, TerminalHandler, Transport, UpstreamConfig,
-    UpstreamPool,
+    CacheConfig, CacheStage, CanaryConfig, ClientId, ConditionalRoute, ConditionalRoutes,
+    ConfiguredStrategy, Do53Forwarder, MaxResponseSize, PoolConfig, PoolMember, ProbePolicy,
+    RequestContext, ServerConfig, ShardedAnswerCache, StrategyName, TerminalHandler, Transport,
+    UpstreamConfig, UpstreamPool,
 };
 
 type Pool = UpstreamPool<ConfiguredStrategy, Do53Forwarder<SystemClock>, SystemClock>;
@@ -148,7 +148,7 @@ fn stage(config: &ServerConfig, clock: &Arc<SystemClock>) -> Stage {
             ),
         })
         .collect();
-    CacheStage::new(
+    CacheStage::from_config(
         Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(clock))),
         pool(
             pool_config,
@@ -156,6 +156,7 @@ fn stage(config: &ServerConfig, clock: &Arc<SystemClock>) -> Stage {
             pool_config.strategy,
             clock,
         ),
+        &CacheConfig::default(),
         Arc::clone(clock),
         config.query_timeout,
     )

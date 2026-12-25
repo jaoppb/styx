@@ -59,7 +59,7 @@ this document revises.
   bookkeeping, and every caller waits under its own deadline. A caller that is cancelled
   or times out then strands no one, leaks no entry and cannot make a shared result count
   once per waiter. See `styx-core`'s `SingleFlight` (used by `styx-recursion`'s
-  `application::single_flight`).
+  `application::single_flight` and `styx`'s `dnssec::zone_flights`).
 - **No indexing, no unchecked arithmetic.** `indexing_slicing` and `arithmetic_side_effects`
   are denied workspace-wide. Route every raw offset computation through one audited,
   bounds-checked primitive per crate — `styx-proto`'s `application::cursor::Cursor` is the
@@ -100,12 +100,18 @@ styx/
 │   ├── styx/                   # Composition root binary (startup, CLI, wiring)
 │   │   └── src/                # main.rs; upstream.rs: the pool's forwarder/recursor enum;
 │   │                           # pools.rs: the main and conditional upstream pools;
+│   │                           # recursion_wiring.rs: recursor settings and root hints;
 │   │                           # encrypted.rs: certificate, TLS setup and `styx pin`;
 │   │                           # health.rs: `styx health`, the container healthcheck;
-│   │                           # command.rs: the subcommands' names, usage and argument parsing
+│   │                           # command.rs: the subcommands' names, usage and argument parsing;
+│   │                           # dnssec/: the ResponseValidator adapter over styx-dnssec,
+│   │                           # pushed DS store, pool chain source (one shared fetch per
+│   │                           # zone), material cache (bounded in octets), throttled
+│   │                           # warnings
 │   ├── styx-proto/             # Shared foundation: DNS wire codec (owned domain types)
 │   │   └── src/
-│   │       ├── domain/         # Wire types: Header, Question, Name, Record, RData, EDNS
+│   │       ├── domain/         # Wire types: Header, Question, Name, Record, RData, EDNS,
+│   │       │                   # SerialTime (the one RRSIG time arithmetic)
 │   │       ├── application/    # Cursor (bounds-checked buffer), Encoder, Decoder
 │   │       └── infrastructure/ # Transport-agnostic codec helpers
 │   ├── styx-core/              # Shared foundation: cross-resolution contracts and ports
@@ -126,9 +132,11 @@ styx/
 │   │   │   ├── domain/         # Domain logic, circuit breaker, health, ports/ (filter,
 │   │   │   │                   # local, observer, validation), signature_lifetime, cache/
 │   │   │   │                   # (admission, CacheCapacity: per-shard split and byte floor),
-│   │   │   │                   # tls/ ([tls] values, serving identity, SPKI pin, cert ports)
+│   │   │   │                   # tls/ ([tls] values, serving identity, SPKI pin, cert ports),
+│   │   │   │                   # locally_served (RFC 6303 zones, localhost, DoH canary)
 │   │   │   ├── application/    # Pipeline, selection strategies, probe scheduler,
-│   │   │   │                   # CacheStage (validates main-pool answers), NoValidation,
+│   │   │   │                   # CacheStage (validates main-pool answers), verdict (what
+│   │   │   │                   # one does to an answer) and verdict_events, NoValidation,
 │   │   │   │                   # [cache] and [tls] config, CertificateProvisioner
 │   │   │   └── infrastructure/ # UDP/TCP listeners, client transports, port adapters,
 │   │   │                       # accept, connection_bounds, stream_query, framing
@@ -141,19 +149,22 @@ styx/
 │   ├── styx-recursion/         # Iterative recursor behind the Upstream port
 │   │   ├── src/
 │   │   │   ├── domain/         # Descent, minimisation, classification, proof (the DNSSEC
-│   │   │   │                   # records an answer keeps), topology, ports
+│   │   │   │                   # records an answer keeps), followed_aliases and wire_size
+│   │   │   │                   # (their bounds), topology, ports
 │   │   │   ├── application/    # Recursor, descent driver, exchange task, selection,
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
 │   │   └── differential/       # unbound config and corpus for `just differential`
-│   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion; no
-│   │   │                       # matcher yet)
+│   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion and
+│   │   │                       # the matcher; neither is wired in yet)
 │   │   ├── src/
-│   │   │   ├── domain/         # adlist/ (definition, staging buffer, domains a list names,
-│   │   │   │                   # parser/ by list format: hosts and domains, adblock;
-│   │   │   │                   # sanity checks, last good copy), ports
+│   │   │   ├── domain/         # adlist/ (definition, URL, staging buffer, domains a list
+│   │   │   │                   # names, parser/ by list format: hosts and domains,
+│   │   │   │                   # adblock; sanity checks, last good copy), matcher/
+│   │   │   │                   # (groups, rules, label trie, snapshot, verdict), ports
 │   │   │   ├── application/    # IngestService
-│   │   │   └── infrastructure/ # FileAdlistFetcher
+│   │   │   └── infrastructure/ # SourceAdlistFetcher over FileAdlistFetcher and
+│   │   │                       # HttpAdlistFetcher (hyper HTTP/1 client, rustls)
 │   │   └── fuzz/               # cargo-fuzz target: adlist parser
 │   └── styx-dnssec/            # DNSSEC validation engine and denial-of-existence verifier
 │       ├── differential/       # corpus of names with expected verdicts (6d.7)
@@ -162,7 +173,9 @@ styx/
 │           │                   # chain material (Delegation), policy, verdicts
 │           ├── application/    # Validator, authenticator, claimed_signer, descent walker,
 │           │                   # denial verifier
-│           └── infrastructure/ # Pinned/file trust anchors, in-memory chain source
+│           ├── infrastructure/ # Pinned/file trust anchors, in-memory chain source
+│           └── test_util/      # ZoneKey, signed-zone records and NSEC3 chains
+│                               # (test-support feature)
 ├── config/                     # named.root (IANA) and an example styx.toml
 ├── packaging/                  # docker/Dockerfile (the release image), systemd/styx.service,
 │                               # styx.toml (the default config both start from)

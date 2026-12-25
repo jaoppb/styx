@@ -4,6 +4,7 @@
 //! on TTL decrement operations.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::domain::name::Name;
 use crate::domain::rdata::RData;
@@ -194,6 +195,12 @@ impl Ttl {
     #[must_use]
     pub const fn seconds(self) -> u32 {
         self.seconds
+    }
+
+    /// Returns the TTL as a [`Duration`].
+    #[must_use]
+    pub fn as_duration(self) -> Duration {
+        Duration::from_secs(u64::from(self.seconds))
     }
 
     /// Decrements the TTL by `delta` seconds, returning `None` if underflow would occur.

@@ -54,7 +54,7 @@ fn health(args: &[&str]) -> Output {
 #[tokio::test]
 async fn health_passes_against_a_running_resolver_whose_upstream_never_answers() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let config = write_config(&scratch(), silent.local_addr().unwrap()).await;
+    let config = write_config(&scratch().await, silent.local_addr().unwrap()).await;
     let resolver = RunningStyx::start_until_logged(&config, LISTENER_ACTIVE);
     let address = listener_address(resolver.log()).unwrap();
 

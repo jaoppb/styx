@@ -13,11 +13,13 @@ mod parser;
 mod sanity;
 mod staging;
 mod staleness;
+mod url;
 
 pub use definition::{AdlistDefinition, AdlistId, AdlistSource};
 pub use domains::AdlistDomains;
-pub use error::{CollapseRatioError, FetchError, RejectReason};
+pub use error::{AdlistUrlError, CollapseRatioError, FetchError, RejectReason};
 pub use parser::ParsedAdlist;
 pub use sanity::{CollapseRatio, SanityChecks};
 pub use staging::{ContentType, StagingBuffer};
 pub use staleness::{LastKnownGood, StaleMarker};
+pub use url::{AdlistHost, AdlistUrl};

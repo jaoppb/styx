@@ -8,8 +8,7 @@ use tokio::fs::{self, File};
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
-use crate::domain::adlist::{AdlistDefinition, AdlistSource, FetchError, StagingBuffer};
-use crate::domain::ports::AdlistFetcher;
+use crate::domain::adlist::{FetchError, StagingBuffer};
 
 const CHUNK_LEN: usize = 64 * 1024;
 
@@ -26,15 +25,13 @@ impl FileAdlistFetcher {
     pub const fn new(time_limit: Duration) -> Self {
         Self { time_limit }
     }
-}
 
-impl AdlistFetcher for FileAdlistFetcher {
-    async fn fetch(
-        &self,
-        definition: &AdlistDefinition,
-        byte_limit: usize,
-    ) -> Result<StagingBuffer, FetchError> {
-        let AdlistSource::File(path) = &definition.source;
+    /// Reads the file at `path`, stopping once it passes `byte_limit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FetchError`] when the whole file was not read within the bounds.
+    pub async fn fetch(&self, path: &Path, byte_limit: usize) -> Result<StagingBuffer, FetchError> {
         timeout(self.time_limit, read_staged(path, byte_limit))
             .await
             .map_err(|_| FetchError::TimedOut)?
@@ -83,21 +80,12 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::domain::adlist::AdlistId;
 
     const TIME_LIMIT: Duration = Duration::from_secs(30);
 
-    fn definition(path: &Path) -> AdlistDefinition {
-        AdlistDefinition {
-            id: AdlistId::new(1),
-            source: AdlistSource::File(path.to_path_buf()),
-            stale: None,
-        }
-    }
-
     async fn fetch(path: &Path, byte_limit: usize) -> Result<StagingBuffer, FetchError> {
         FileAdlistFetcher::new(TIME_LIMIT)
-            .fetch(&definition(path), byte_limit)
+            .fetch(path, byte_limit)
             .await
     }
 
@@ -156,9 +144,9 @@ mod tests {
         let (release, held) = mpsc::channel::<()>();
         runtime.spawn_blocking(move || held.recv());
 
-        let definition = definition(&std::env::temp_dir());
+        let path = std::env::temp_dir();
         let fetcher = FileAdlistFetcher::new(Duration::from_millis(1));
-        let fetched = runtime.block_on(fetcher.fetch(&definition, 4));
+        let fetched = runtime.block_on(fetcher.fetch(&path, 4));
         drop(release);
         assert_eq!(fetched.unwrap_err(), FetchError::TimedOut);
     }

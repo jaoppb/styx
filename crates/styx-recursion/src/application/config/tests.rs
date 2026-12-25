@@ -1,5 +1,5 @@
 use crate::domain::budget::{
-    DEFAULT_MAX_CNAME_CHAIN, DEFAULT_MAX_DEPTH, DEFAULT_MAX_OUTBOUND_QUERIES,
+    DEFAULT_MAX_CNAME_CHAIN, DEFAULT_MAX_DEPTH, DEFAULT_MAX_OUTBOUND_QUERIES, DEFAULT_WALL_CLOCK,
 };
 use crate::domain::error::MemberConfigError;
 
@@ -248,7 +248,10 @@ fn a_stray_member_override_without_defaults_is_rejected_by_validate() {
 
 #[test]
 fn validate_rejects_a_per_exchange_timeout_that_reaches_the_query_deadline() {
-    let section = section(TWO_RECURSORS);
+    let section = section(
+        "[recursion]\nroot_hints = \"x\"\nwall_clock_ms = 1000\n\
+         [recursion.members.recursor-far]\ntcp_timeout_ms = 2500\n",
+    );
     let recursors = ["recursor-v4", "recursor-far"];
 
     assert!(section
@@ -267,7 +270,7 @@ fn validate_rejects_a_per_exchange_timeout_that_reaches_the_query_deadline() {
 #[test]
 fn a_shared_timeout_past_the_deadline_names_the_member_that_inherits_it() {
     let section = section(
-        "[recursion]\nroot_hints = \"x\"\nudp_timeout_ms = 2500\n\
+        "[recursion]\nroot_hints = \"x\"\nwall_clock_ms = 1000\nudp_timeout_ms = 2500\n\
          [recursion.members.fast]\nudp_timeout_ms = 500\n",
     );
     let error = section
@@ -285,6 +288,31 @@ fn a_shared_timeout_past_the_deadline_names_the_member_that_inherits_it() {
     let message = error.to_string();
     assert!(
         message.contains(r#"[recursion.members."slow.v4"]"#),
+        "{message}"
+    );
+}
+
+#[test]
+fn validate_judges_the_built_in_wall_clock_when_none_is_set() {
+    let section = section("[recursion]\nroot_hints = \"x\"\n");
+
+    assert!(section
+        .validate(&["rec.v4"], DEFAULT_WALL_CLOCK + Duration::from_millis(1))
+        .is_ok());
+    let error = section
+        .validate(&["rec.v4"], DEFAULT_WALL_CLOCK)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ConfigError::WallClockOutlastsDeadline {
+            member: "rec.v4".to_owned(),
+            wall_clock: DEFAULT_WALL_CLOCK,
+            query_timeout: DEFAULT_WALL_CLOCK,
+        }
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains(r#"[recursion.members."rec.v4"]"#),
         "{message}"
     );
 }

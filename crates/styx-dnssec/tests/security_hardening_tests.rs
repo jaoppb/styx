@@ -108,16 +108,8 @@ async fn test_validator_memoises_zone_descent_across_cname_chain() {
     inner.insert_cut(root.apex_cut());
     inner.insert_cut(example.signed_cut(&root));
 
-    let c1 = record(
-        &name("a.example."),
-        RecordType::CNAME,
-        RData::Cname(name("b.example.")),
-    );
-    let c2 = record(
-        &name("b.example."),
-        RecordType::CNAME,
-        RData::Cname(name("c.example.")),
-    );
+    let c1 = record(&name("a.example."), RData::Cname(name("b.example.")));
+    let c2 = record(&name("b.example."), RData::Cname(name("c.example.")));
     let a = a_record(&name("c.example."), 7);
     let mut message = query(&name("a.example."), RecordType::A);
     message
@@ -188,11 +180,9 @@ async fn test_authority_section_forged_rrset_and_off_class_records_rejected() {
         .answers
         .push(root.sign(std::slice::from_ref(&answer)));
     forged_auth.answers.push(answer.clone());
-    forged_auth.authorities.push(record(
-        &Name::root(),
-        RecordType::NS,
-        RData::Ns(name("evil-ns.")),
-    ));
+    forged_auth
+        .authorities
+        .push(record(&Name::root(), RData::Ns(name("evil-ns."))));
     let validator = Validator::new(
         clock(),
         ValidationPolicy::default(),
@@ -204,7 +194,7 @@ async fn test_authority_section_forged_rrset_and_off_class_records_rejected() {
     );
 
     // 2. Signed NS in authority section returns Secure.
-    let ns_rr = record(&Name::root(), RecordType::NS, RData::Ns(name("ns1.")));
+    let ns_rr = record(&Name::root(), RData::Ns(name("ns1.")));
     let mut signed_auth = query(&host, RecordType::A);
     signed_auth
         .answers
@@ -252,7 +242,7 @@ async fn test_multi_zone_denials_in_authority_and_missing_question() {
 
     // Wildcard-expanded CNAME in `a.` pointing to NXDOMAIN `missing.b.` in `b.`.
     let qname = name("sub.wild.a.");
-    let cname = record(&qname, RecordType::CNAME, RData::Cname(name("missing.b.")));
+    let cname = record(&qname, RData::Cname(name("missing.b.")));
     let nsec_a = nsec(
         &name("a."),
         &name("z.a."),

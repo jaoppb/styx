@@ -1,4 +1,4 @@
-//! Why a fetch failed, why a list was rejected, and what a collapse ratio refuses.
+//! Why a fetch failed, why a list was rejected, and what a collapse ratio or a URL refuses.
 
 use thiserror::Error;
 
@@ -82,3 +82,18 @@ impl RejectReason {
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 #[error("a collapse ratio must be above 0 and at most 1, not {0}")]
 pub struct CollapseRatioError(pub f64);
+
+/// Why a text is not the URL of an adlist. The message leaves the text out, because it may
+/// hold a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum AdlistUrlError {
+    /// The text is not a URL, or its host or port is not valid.
+    #[error("the URL is not valid")]
+    Invalid,
+    /// The URL has no scheme, or one other than the two supported.
+    #[error("the URL must start with http:// or https://")]
+    UnsupportedScheme,
+    /// The URL carries a user name or a password.
+    #[error("the URL must not carry a user name or a password")]
+    Credentials,
+}

@@ -75,7 +75,6 @@ fn delegation_cut(zone: &Name, delegation: Delegation) -> ZoneCutMaterial {
 fn ds_absence_proof(zone: &Name) -> (DenialProof, Vec<ResourceRecord>) {
     let nsec = record(
         zone,
-        RecordType::NSEC,
         RData::Nsec(NsecRdata::new(
             name("f."),
             TypeBitmap::new(NS_ONLY.to_vec()),
@@ -170,7 +169,6 @@ async fn a_parent_signed_invalid_proof_of_ds_absence_is_bogus() {
     // NSEC where type bitmap contains DS, so it fails to prove DS absence
     let nsec = record(
         &zone,
-        RecordType::NSEC,
         RData::Nsec(NsecRdata::new(
             name("f."),
             TypeBitmap::new(vec![0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]),
@@ -258,7 +256,6 @@ async fn unsigned_nsec3_records_beside_a_signed_nsec_proof_are_bogus() {
     let root = Name::root();
     let nsec = record(
         &root,
-        RecordType::NSEC,
         RData::Nsec(NsecRdata::new(
             root.clone(),
             TypeBitmap::new(NS_ONLY.to_vec()),
@@ -266,7 +263,6 @@ async fn unsigned_nsec3_records_beside_a_signed_nsec_proof_are_bogus() {
     );
     let nsec3 = record(
         &name("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom."),
-        RecordType::NSEC3,
         RData::Nsec3(Nsec3Rdata::new(
             1,
             0,
@@ -296,7 +292,7 @@ async fn unsigned_nsec3_records_beside_a_signed_nsec_proof_are_bogus() {
 
 fn cut_with_ds(chain: &Chain, ds: DsRdata) -> ZoneCutMaterial {
     let zone = name("example.");
-    let ds_records = vec![record(&zone, RecordType::DS, RData::Ds(ds))];
+    let ds_records = vec![record(&zone, RData::Ds(ds))];
     let ds_signatures = vec![chain.root.sign(&ds_records)];
     delegation_cut(
         &zone,
@@ -398,11 +394,9 @@ async fn an_answer_signature_with_an_unknown_algorithm_cannot_downgrade_to_insec
     );
     let mut message = query(&www, RecordType::A);
     message.answers.push(a_record(&www, 7));
-    message.answers.push(record(
-        &www,
-        RecordType::RRSIG,
-        RData::Rrsig(unknown_signature),
-    ));
+    message
+        .answers
+        .push(record(&www, RData::Rrsig(unknown_signature)));
 
     let verdict = chain.validate(&message, &chain.source).await;
 

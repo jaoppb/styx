@@ -18,7 +18,7 @@ use styx_proto::{
     ResponseCode, SoaRdata, Ttl,
 };
 use styx_resolution::{
-    AnswerCache, CacheStage, CanaryConfig, CircuitConfig, ClientId, MaxResponseSize,
+    AnswerCache, CacheConfig, CacheStage, CanaryConfig, CircuitConfig, ClientId, MaxResponseSize,
     OrderedFailover, PipelineError, PoolMember, ProbeConfig, ProbePolicy, RequestContext,
     ShardedAnswerCache, TerminalHandler, Transport, UpstreamPool, Weight,
 };
@@ -137,9 +137,10 @@ fn fixture(reply: Message) -> Fixture {
         },
         ProbePolicy::new(ProbeConfig::default()),
     ));
-    let stage = CacheStage::new(
+    let stage = CacheStage::from_config(
         Arc::clone(&cache),
         pool,
+        &CacheConfig::default(),
         Arc::clone(&clock),
         Duration::from_secs(2),
     );

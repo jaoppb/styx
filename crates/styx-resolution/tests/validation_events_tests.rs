@@ -19,7 +19,7 @@ use styx_proto::{
     TypeBitmap,
 };
 use styx_resolution::{
-    AnswerCache, CacheStage, ResponseValidator, TerminalHandler, TtlPolicy, Validation,
+    AnswerCache, CacheConfig, CacheStage, ResponseValidator, TerminalHandler, TtlPolicy, Validation,
 };
 use tokio::sync::Notify;
 use tracing::subscriber::DefaultGuard;
@@ -155,9 +155,10 @@ async fn a_validation_cut_short_is_named_when_its_query_is_dropped() {
     let _guard = log.install();
     let fixture = Fixture::boot(ScriptedValidator::new(SECURE), 3600).await;
     let validator = Arc::new(StalledValidator::default());
-    let stage = CacheStage::new(
+    let stage = CacheStage::from_config(
         Arc::clone(&fixture.cache),
         Arc::clone(fixture.stage.pool()),
+        &CacheConfig::default(),
         Arc::clone(&fixture.clock),
         QUERY_TIMEOUT,
     )

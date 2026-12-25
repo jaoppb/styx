@@ -14,40 +14,38 @@
 //! the DoT/DoH certificate and exits; `styx health [address]` exits 0 when a resolver
 //! answers there.
 
+// The listener's future holds every stage a query passes by value, down to the DNSSEC chain
+// fetch. Its layout nests past the default limit of 128 when nothing is cached from an
+// earlier build.
+#![recursion_limit = "256"]
+
 mod command;
+mod dnssec;
 mod encrypted;
 mod health;
 mod pools;
-#[cfg(test)]
-mod recursion_wiring_tests;
+mod recursion_wiring;
 mod upstream;
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
 use command::Invocation;
+use dnssec::{ProductionValidator, PushedReferrals};
 use pools::Pools;
-use styx_core::{SystemClock, SystemSleeper, UpstreamId};
-use styx_net::Do53Client;
-use styx_recursion::application::config::{RecursionConfig, RecursionSection};
-use styx_recursion::application::recursor::{Recursor, RecursorPorts};
-use styx_recursion::domain::root_hints::RootHints;
-use styx_recursion::infrastructure::do53_transport::{Do53Transport, DNS_PORT};
-use styx_recursion::infrastructure::infra_cache::MemoryInfraCache;
-use styx_recursion::infrastructure::sinks::{DiagnosticsStore, DiscardChainMaterial};
+use recursion_wiring::RecursionWiring;
+use styx_core::{SystemClock, SystemSleeper};
+use styx_recursion::application::config::RecursionSection;
 use styx_resolution::{
     AllowAllFilter, CacheConfig, CacheStage, CacheStatsLogger, ConfiguredStrategy, DiscardObserver,
-    NoLocalRecords, Pipeline, PoolConfig, ProbeScheduler, Server, ServerConfig, ShardedAnswerCache,
-    TlsConfig,
+    NoLocalRecords, Pipeline, ProbeScheduler, Server, ServerConfig, ShardedAnswerCache, TlsConfig,
 };
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
-use upstream::{PoolUpstream, ProductionRecursor};
+use upstream::PoolUpstream;
 
 /// Log filter used when `RUST_LOG` is unset or unusable.
 const DEFAULT_LOG_FILTER: LevelFilter = LevelFilter::INFO;
@@ -57,7 +55,8 @@ const DEFAULT_LOG_FILTER: LevelFilter = LevelFilter::INFO;
 const CACHE_STATS_INTERVAL: Duration = Duration::from_secs(60);
 
 type ConcreteCache = ShardedAnswerCache<SystemClock>;
-type ConcreteStage = CacheStage<ConcreteCache, ConfiguredStrategy, PoolUpstream, SystemClock>;
+type ConcreteStage =
+    CacheStage<ConcreteCache, ConfiguredStrategy, PoolUpstream, SystemClock, ProductionValidator>;
 type ConcretePipeline =
     Pipeline<NoLocalRecords, AllowAllFilter, DiscardObserver, SystemClock, ConcreteStage>;
 
@@ -112,7 +111,8 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
         Some(tls) => Some(encrypted::prepare(tls, Arc::clone(&clock)).await?),
         None => None,
     };
-    let recursion = RecursionWiring::load(recursion, pool_config, config.query_timeout).await?;
+    let recursion =
+        RecursionWiring::load(recursion, pool_config, config.query_timeout, &clock).await?;
     let pools = Pools::build(pool_config, &recursion, &clock)?;
     let answer_cache = build_cache(clock.clone(), &cache)?;
     let pipeline = build_pipeline(
@@ -121,6 +121,7 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
         &config,
         answer_cache.clone(),
         &cache,
+        recursion.chain_material(),
     );
 
     let sleeper = Arc::new(SystemSleeper::new());
@@ -197,93 +198,6 @@ fn log_listeners<L, F, O, C, T>(server: &Server<L, F, O, C, T>) {
     }
 }
 
-/// Validated per-member recursion settings, each unique root-hints file loaded once,
-/// and the diagnostics store the admin/web layer will read (Phase 11), shared by every
-/// recursor and keyed by member.
-struct RecursionWiring {
-    configs: BTreeMap<String, RecursionConfig>,
-    hints: HashMap<PathBuf, RootHints>,
-    diagnostics: Arc<DiagnosticsStore>,
-}
-
-impl RecursionWiring {
-    /// Validates every recursor's merged settings and per-query timeouts before touching
-    /// disk, then canonicalises paths and loads each distinct root-hints file once. A
-    /// missing or unparseable file is a startup error, like any other invalid
-    /// configuration: failing loudly beats a pool that silently lost its recursor.
-    async fn load(
-        section: RecursionSection,
-        pool_config: &PoolConfig,
-        query_timeout: Duration,
-    ) -> anyhow::Result<Self> {
-        let recursors = pool_config.recursor_names();
-        let mut configs = section.validate(&recursors, query_timeout)?;
-        let mut hints = HashMap::new();
-        for (name, config) in &mut configs {
-            let canonical = tokio::fs::canonicalize(&config.root_hints)
-                .await
-                .with_context(|| {
-                    format!("failed to load root hints for recursor member '{name}'")
-                })?;
-            config.root_hints = canonical;
-            if hints.contains_key(&config.root_hints) {
-                continue;
-            }
-            let loaded = RootHints::from_config_path(&config.root_hints)
-                .await
-                .with_context(|| {
-                    format!("failed to load root hints for recursor member '{name}'")
-                })?;
-            hints.insert(config.root_hints.clone(), loaded);
-        }
-        Ok(Self {
-            configs,
-            hints,
-            diagnostics: Arc::new(DiagnosticsStore::new()),
-        })
-    }
-
-    /// The merged settings and the loaded root hints the recursor `id` is built from.
-    fn member(&self, id: &UpstreamId) -> anyhow::Result<MemberRecursion<'_>> {
-        let config = self
-            .configs
-            .get(id.as_str())
-            .with_context(|| format!("missing validated recursion config for '{id}'"))?;
-        let hints = self
-            .hints
-            .get(&config.root_hints)
-            .with_context(|| format!("missing loaded root hints for '{id}'"))?;
-        Ok(MemberRecursion { config, hints })
-    }
-
-    fn recursor(
-        &self,
-        id: UpstreamId,
-        clock: &Arc<SystemClock>,
-    ) -> anyhow::Result<ProductionRecursor> {
-        let MemberRecursion { config, hints } = self.member(&id)?;
-        let client = Do53Client::new(config.udp_timeout, config.tcp_timeout, Arc::clone(clock));
-        Ok(Recursor::new(
-            id,
-            config.settings(),
-            hints,
-            RecursorPorts {
-                clock: Arc::clone(clock),
-                transport: Arc::new(Do53Transport::new(client, DNS_PORT)),
-                diagnostics: Arc::clone(&self.diagnostics),
-                chain_material: Arc::new(DiscardChainMaterial),
-                infra: Arc::new(MemoryInfraCache::new(config.capacity)),
-            },
-        ))
-    }
-}
-
-/// What one recursor member is built from.
-struct MemberRecursion<'wiring> {
-    config: &'wiring RecursionConfig,
-    hints: &'wiring RootHints,
-}
-
 fn build_cache(
     clock: Arc<SystemClock>,
     cache_config: &CacheConfig,
@@ -299,7 +213,14 @@ fn build_pipeline(
     config: &ServerConfig,
     cache: Arc<ConcreteCache>,
     cache_config: &CacheConfig,
+    chain_material: Arc<PushedReferrals<SystemClock>>,
 ) -> Arc<ConcretePipeline> {
+    let validator = dnssec::production_validator(
+        Arc::clone(&pools.main),
+        chain_material,
+        &clock,
+        config.query_timeout,
+    );
     let cache_stage = Arc::new(
         CacheStage::from_config(
             cache,
@@ -308,6 +229,7 @@ fn build_pipeline(
             clock.clone(),
             config.query_timeout,
         )
+        .with_validator(Arc::new(validator))
         .with_conditional(pools.conditional),
     );
     Arc::new(
@@ -317,6 +239,7 @@ fn build_pipeline(
             Arc::new(DiscardObserver::new()),
             clock,
         )
+        .with_locally_served(config.locally_served())
         .with_filter_aaaa(config.filter_aaaa)
         .with_terminal(cache_stage),
     )
