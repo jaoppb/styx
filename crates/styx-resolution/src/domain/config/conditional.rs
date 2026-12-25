@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use styx_proto::Name;
 
-use super::{parse_member, RawUpstreamConfig, RawUpstreamKind, UpstreamConfig};
+use super::{
+    parse_member, reject_repeated_names, RawUpstreamConfig, RawUpstreamKind, UpstreamConfig,
+};
 use crate::domain::error::ConfigError;
 
 /// One conditional forwarding entry, validated.
@@ -67,6 +69,7 @@ fn parse_conditional(raw: RawConditionalConfig) -> Result<ConditionalConfig, Con
         .into_iter()
         .map(parse_forwarder)
         .collect::<Result<Vec<_>, _>>()?;
+    reject_repeated_names(&members)?;
     Ok(ConditionalConfig { domains, members })
 }
 
@@ -284,5 +287,55 @@ mod tests {
             addr = "192.168.1.1:53"
             "#
         ));
+    }
+
+    #[test]
+    fn a_member_name_repeated_within_one_entry_is_rejected_by_name() {
+        let error = pool_with(
+            r#"
+            [[conditional]]
+            domains = ["lan"]
+            [[conditional.members]]
+            name = "router"
+            kind = "forwarder"
+            addr = "192.168.1.1:53"
+            [[conditional.members]]
+            name = "router"
+            kind = "forwarder"
+            addr = "192.168.1.2:53"
+            "#,
+        )
+        .expect_err("repeated name");
+        assert!(
+            matches!(&error, ConfigError::Invalid(text)
+                if text.contains("`router`") && text.contains("listed more than once")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_member_name_shared_by_different_pools_is_accepted() {
+        let pool = pool_with(
+            r#"
+            [[conditional]]
+            domains = ["lan"]
+            [[conditional.members]]
+            name = "router"
+            kind = "forwarder"
+            addr = "192.168.1.1:53"
+            [[conditional.members]]
+            name = "public"
+            kind = "forwarder"
+            addr = "9.9.9.9:53"
+            [[conditional]]
+            domains = ["1.168.192.in-addr.arpa"]
+            [[conditional.members]]
+            name = "router"
+            kind = "forwarder"
+            addr = "192.168.1.1:53"
+            "#,
+        )
+        .expect("each pool keeps its own member state");
+        assert_eq!(pool.conditional.len(), 2);
     }
 }

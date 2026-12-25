@@ -1,5 +1,6 @@
 //! Pool and upstream configuration types, TOML parsing, and validation.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -76,7 +77,8 @@ impl PoolConfig {
     ///
     /// # Errors
     /// Returns [`ConfigError`] on invalid syntax, empty pool, EDNS buffer size below floor,
-    /// recursor canary that does not require descent, or an invalid `[[conditional]]`
+    /// recursor canary that does not require descent, a member name listed more than once
+    /// in the pool or in one `[[conditional]]` entry, or an invalid `[[conditional]]`
     /// entry: no domains or no members, the root or a `*` label as a domain, a domain
     /// listed more than once, or a member that is a recursor or sets `weight`.
     pub fn from_toml_str(content: &str) -> Result<Self, ConfigError> {
@@ -88,7 +90,8 @@ impl PoolConfig {
     ///
     /// # Errors
     /// Returns [`ConfigError`] on invalid syntax, empty pool, EDNS buffer size below floor,
-    /// recursor canary that does not require descent, or an invalid `[[conditional]]`
+    /// recursor canary that does not require descent, a member name listed more than once
+    /// in the pool or in one `[[conditional]]` entry, or an invalid `[[conditional]]`
     /// entry: no domains or no members, the root or a `*` label as a domain, a domain
     /// listed more than once, or a member that is a recursor or sets `weight`.
     pub fn from_toml_value(val: toml::Value) -> Result<Self, ConfigError> {
@@ -111,6 +114,7 @@ impl PoolConfig {
         for member in raw.members {
             members.push(parse_member(member)?);
         }
+        reject_repeated_names(&members)?;
 
         Ok(Self {
             strategy: raw.strategy,
@@ -215,6 +219,22 @@ fn reject_recursor_transport_keys(member: &RawUpstreamConfig) -> Result<(), Conf
         member: member.name.clone(),
         keys,
     })
+}
+
+/// A pool finds a member, and so its health, by name. Pools do not share that state, so
+/// the same name in two of them is fine.
+fn reject_repeated_names(members: &[UpstreamConfig]) -> Result<(), ConfigError> {
+    let mut seen = HashSet::new();
+    match members
+        .iter()
+        .find(|member| !seen.insert(member.name.as_str()))
+    {
+        Some(member) => Err(ConfigError::Invalid(format!(
+            "upstream member `{}` is listed more than once in the same pool",
+            member.name
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn parse_member(member: RawUpstreamConfig) -> Result<UpstreamConfig, ConfigError> {
@@ -425,5 +445,37 @@ mod tests {
         assert_eq!(pool.members.len(), 2);
         assert_eq!(pool.members[0].weight.value(), 10);
         assert_eq!(pool.members[1].weight.value(), 20);
+    }
+
+    fn pool_with_member_names(names: [&str; 2]) -> Result<PoolConfig, ConfigError> {
+        let [first, second] = names;
+        PoolConfig::from_toml_str(&format!(
+            r#"
+            strategy = "ordered_failover"
+            [[members]]
+            name = "{first}"
+            kind = "recursor"
+            addr = "0.0.0.0:0"
+            [[members]]
+            name = "{second}"
+            kind = "forwarder"
+            addr = "9.9.9.9:53"
+            "#
+        ))
+    }
+
+    #[test]
+    fn a_member_name_repeated_in_the_pool_is_rejected_by_name() {
+        let error = pool_with_member_names(["twin", "twin"]).expect_err("repeated name");
+        assert!(
+            matches!(&error, ConfigError::Invalid(text)
+                if text.contains("`twin`") && text.contains("listed more than once")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn member_names_that_differ_only_in_case_are_distinct_like_their_ids() {
+        assert!(pool_with_member_names(["twin", "Twin"]).is_ok());
     }
 }

@@ -1102,6 +1102,10 @@ Ordered by dependency. Each task is independently completable and independently 
      (`EdnsBufferTooLarge`); a recursor member's canary must be a descent-requiring name
      (`CanaryNotDescending`). Weights are accepted for every strategy and are simply
      unused outside `weighted` — that is not a validation failure.
+   - Member names are unique within a pool *(amendment, issue 147)*: the pool finds a
+     member by its name and takes the first match, so a second member with that name would
+     never be queried or probed. A repeated name is a `ConfigError::Invalid` naming it.
+     Different pools may share a name.
    - Server configuration embedding *(amendment, issue 33)*: `ServerConfig` in
      `infrastructure::server` parses an optional `[upstream]` section from TOML into
      `Option<PoolConfig>`. When present, `ServerConfig::check_deadline_covers(&pool)`
