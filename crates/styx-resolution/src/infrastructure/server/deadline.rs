@@ -12,8 +12,8 @@ impl ServerConfig {
     /// pool always settles its health accounting before the pipeline deadline fires.
     ///
     /// Recursor members forbid pool-level `udp_timeout_ms`/`tcp_timeout_ms`; their merged
-    /// `[recursion]` per-exchange timeouts (`udp_timeout_ms` and `tcp_timeout_ms`, not
-    /// `wall_clock_ms`) are checked against `query_timeout` when recursion is wired.
+    /// `[recursion]` per-exchange timeouts and `wall_clock_ms` are checked against
+    /// `query_timeout` when recursion is wired.
     ///
     /// # Errors
     /// Returns [`ConfigError::Invalid`] naming the non-recursor member with the longest

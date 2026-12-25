@@ -74,16 +74,21 @@ pub fn pin_of_key(key_pem: &str) -> String {
 }
 
 /// A fresh directory under cargo's per-target scratch area, left for `cargo clean`.
+///
+/// A process id comes back in a later run, so a directory an earlier one left is removed.
 pub struct Scratch(PathBuf);
 
 impl Scratch {
-    pub fn new() -> Self {
+    pub async fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "styx-tls-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        if tokio::fs::try_exists(&dir).await.unwrap() {
+            tokio::fs::remove_dir_all(&dir).await.unwrap();
+        }
         Self(dir)
     }
 

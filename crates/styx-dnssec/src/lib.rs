@@ -6,10 +6,15 @@
 //!
 //! Follows the port-and-adapter architecture: external dependencies (trust anchors,
 //! chain material, clock) are consumed via traits declared in the [`domain`] module.
+//!
+//! The `test-support` feature adds `test_util`, the signed zones that tests validate against.
 
 pub mod application;
 pub mod domain;
 pub mod infrastructure;
+
+#[cfg(feature = "test-support")]
+pub mod test_util;
 
 pub use application::validator::Validator;
 pub use domain::chain::{Delegation, SignedRrset, ZoneCutMaterial};

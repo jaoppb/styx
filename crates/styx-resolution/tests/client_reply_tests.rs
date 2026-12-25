@@ -16,7 +16,7 @@ use styx_proto::{
     ResponseCode, SoaRdata, Ttl,
 };
 use styx_resolution::{
-    AllowAllFilter, AnswerCache, CacheStage, CanaryConfig, CircuitConfig, ClientId,
+    AllowAllFilter, AnswerCache, CacheConfig, CacheStage, CanaryConfig, CircuitConfig, ClientId,
     DiscardObserver, MaxResponseSize, NoLocalRecords, OrderedFailover, Pipeline, PipelineError,
     PoolMember, PoolTerminal, ProbeConfig, ProbePolicy, RequestContext, ResolutionOutcome,
     ShardedAnswerCache, TerminalHandler, Transport, UpstreamPool, Weight,
@@ -152,9 +152,10 @@ impl Fixture {
         &self,
     ) -> CacheStage<ShardedAnswerCache<TestClock>, OrderedFailover, ScriptedUpstream, TestClock>
     {
-        CacheStage::new(
+        CacheStage::from_config(
             Arc::clone(&self.cache),
             Arc::clone(&self.pool),
+            &CacheConfig::default(),
             Arc::clone(&self.clock),
             Duration::from_secs(2),
         )

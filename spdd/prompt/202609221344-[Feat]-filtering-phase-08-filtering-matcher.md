@@ -1101,6 +1101,85 @@ immediately: it is never cached and never validated.
 
 ### Work stream 1 — Matcher (trie, regex set, snapshot, lookup)
 
+*(Amendment, issue #159: the first slice of streams 1 and 2 was built without wildcard
+syntax and without regexes, and differs from the text and diagrams of this canvas as
+follows. What it leaves out stays with #10.)*
+
+- *One rule form.* A rule on `ads.example.com` covers that name and every name below it.
+  A node therefore holds one `MaskPair` instead of a `Terminal` with an exact and a
+  wildcard pair, and `RuleForm`, `MatchedForm` and the regex modules do not exist. #10
+  has to add the exact pair if it brings back rules that cover a single name.
+- *Modules.* Everything is in `domain::matcher` (`mask`, `rule`, `trie`, `snapshot`,
+  `verdict`, `error`), beside the `domain::adlist` of #160.
+- *No `CanonicalName`.* `styx-proto`'s `Name` already bounds labels and names, and its
+  `labels()` runs from right to left with `rev()`. The trie stores labels in lowercase and
+  a lookup folds the case of the query while it compares, so a query is never copied. A
+  lookup cannot fail, so `MatchError` is gone.
+- *`DomainRule`* borrows its name and holds the action and the groups. It has no `RuleId`
+  and no `RuleOrigin`: the verdict tells which domain matched, not which list it came from.
+- *Masks.* `GroupId::new` checks the range of a group, so `GroupMask::from_group` cannot
+  fail. `GroupMask::WIDTH` is a `u8`, as a group index is. The empty mask is
+  `GroupMask::default()`, and there is no `is_empty()`. `MaskPair` is private to the
+  matcher: `union` is its `merge`, and `MaskPair::new(action, groups)` followed by `union`
+  takes the place of `apply`.
+- *A rule on the root is refused* with `RuleError::RootDomain`. The canvas accepted it only
+  as an explicit wildcard, with a `warn`.
+- *Trie layout.* The nodes are in one `Vec` per depth, where siblings are contiguous and
+  sorted, instead of one `Vec` per parent, which took 73 MB of live memory for a million
+  names. The lookup is still a binary search per label. Labels are ordered by length and
+  then by octets, and a node holds the length and the first seven octets of its label, so
+  that the search leaves the nodes only for a label that shares them. Offsets are `usize`:
+  `u32` would save memory but give compiling a way to fail, and the budget holds without
+  it.
+- *Measured.* Names from public lists of December 2026, release build, one thread of an
+  i5-12600K shared with other builds (load average 14 to 35). Times are thread CPU time,
+  the median of seven runs. Memory is bytes requested from the allocator. The build peak is
+  given twice: with a reallocation counted as a resize, and with its old and new buffers
+  counted together, as when the allocator has to copy. The figures are indicative.
+
+  | Corpus | Live | Peak, resize | Peak, copy | Build | Blocked | Allowed |
+  |---|---|---|---|---|---|---|
+  | home, 287 741 | 14.2 MB | 26.3 MB | 29.8 MB | 161 ms | 592 ns | 109 ns |
+  | 1 M | 48.8 MB | 86.9 MB | 99.5 MB | 720 ms | 979 ns | 116 ns |
+
+  The live memory is inside the 45 to 75 MB of the budget. For a million names the higher
+  peak comes from `shrink_to_fit` at the end of the build: it copies the largest level into
+  a buffer of 36.6 MB while the old one, of 41.9 MB, is still alive. The 24 MB of rules are
+  freed just before, which an allocator that resizes in place does not notice. The sort keys
+  are not part of either peak: they are freed before the first node is added, and the sort
+  reaches 75.4 MB. ADR 0033 gives 94.4 MB for its prototype without saying how it counted,
+  so the two cannot be ranked. By the same estimate, a reload of a million names holds 136
+  or 148 MB with the old snapshot, where the ADR has 151 MB. That leaves out the names that
+  the rules borrow, another 35.4 MB. In one run the peak resident set grew by 138 MB during
+  the build of a million names. Counting the nodes of each depth before adding them would
+  bring the two peaks to 76.0 and 80.2 MB, for a second walk over the rules and about a
+  third more build time. It was left out.
+
+  A blocked lookup takes about 2.2 times as long as the 274 and 430 ns of the ADR's
+  prototype, and at a million names it is not reliably under a microsecond on a loaded
+  machine (1.3 to 1.6 µs at a load average near 40). An allowed one, of a name like
+  `www.site1zz.com`, takes as long as the prototype's on the home corpus (109 against
+  106 ns) and about 3 times as long at a million names (116 against 39 ns). The ADR timed
+  another machine and does not say which names it asked. Whether this is fast enough is for
+  #10 to decide, which measures on the target device.
+- *Worst case.* Every label of a rule can become a node of 40 bytes, and a label takes at
+  least two octets of the list, so a list compiles to at most about 20 times its text. Ten
+  thousand names of 122 labels, `a.a.….a.<number>.com`, are 2.5 MB of text and take 48.4 MB
+  live and 80 MB at the peak of the build. By that ratio a 16 MiB list would leave about
+  320 MB. The matcher sets no limit, so #162 has to cap the labels or the nodes, or choose
+  its fetch limits with this factor in mind.
+- *`Verdict`* is an enum. `Blocked` carries the rule, and `Allowed` carries both rules when
+  an allow beat a block, in place of `Decision`, `MatchProvenance` and
+  `allow_overrode_block`. `MatchedRule` is a suffix of the queried name. When several rules
+  of one action match, it is the longest one, which is only a choice of what to report:
+  blocks still have no precedence among them.
+- *Building.* `MatcherSnapshot::from_rules` takes the place of `MatcherBuilder::build` (5.2)
+  and cannot fail, because a rule is checked when it is created. It sorts the rules and
+  adds them in order. `SnapshotStats` and `heap_size()` wait for a reader.
+- *Tests.* The property test of 2.2 goes through every combination of rules over a small
+  set of names instead of generating random ones, and a second one compares the matcher
+  with a scan of the rules.
+
 #### 1.0 Scaffold the crate and confirm its arch-lint registration
 
 1. **Responsibility**: bring `crates/styx-filtering` into the workspace with its
@@ -1143,7 +1222,8 @@ immediately: it is never cached and never validated.
      accepted only as an explicit wildcard, and
      **inserting a wildcard at the root blocks everything**; the builder emits a `warn`
      and the reload report flags it, because it is almost always a mistake and is
-     indistinguishable from one at query time.
+     indistinguishable from one at query time. *(Amendment, issue #159: a rule on the root
+     is refused when it is created; see the start of this work stream.)*
    - A **single-label** query (`localhost`) walks one level and terminates; there is no
      special case and no implicit search-domain expansion.
 4. **Constraints**: pure, no `Clock`, no allocation beyond the canonical buffer. Two
@@ -1329,6 +1409,8 @@ immediately: it is never cached and never validated.
 1. **Responsibility**: the single function that decides whether a name is blocked for a
    set of groups, and the only place the precedence rule is expressed.
 2. **Logic**, in order:
+   - *(Amendment, issue #159: `evaluate` takes a `Name`, cannot fail and has no regexes to
+     consult, and no rule on the root can reach it; see the start of work stream 1.)*
    - Canonicalise the name. On failure return `Decision::Allowed` with provenance
      recording the parse failure, and emit a `debug` event. **Fail open** — a resolver
      that refuses to answer is worse for the household than one that fails to block one
@@ -1383,7 +1465,8 @@ immediately: it is never cached and never validated.
    `cdn.example.com`. If this fails, the escape hatch fails silently, which is the worst
    possible failure mode for it.
 7. **Root and single-label**: a query for a single-label name behaves; a wildcard at the
-   root blocks everything and is flagged in the reload report.
+   root blocks everything and is flagged in the reload report. *(Amendment, issue #159: a
+   rule on the root is refused instead; see the start of work stream 1.)*
 
 ---
 
@@ -1827,7 +1910,8 @@ follows.)*
    - Compute `SnapshotStats`, including `estimated_bytes` from `LabelTrie::heap_size()`
      plus the regex set's size.
    - Emit `warn` events for a root wildcard and for patterns flagged as catastrophically
-     broad.
+     broad. *(Amendment, issue #159: `MatcherSnapshot::from_rules` compiles the rules, and
+     never sees one on the root; see the start of work stream 1.)*
 3. **Constraints**: no partial publication — the snapshot is returned complete or not at
    all. Peak allocation is bounded by the rule set, and staging buffers are already
    dropped by the time this runs.
@@ -2007,7 +2091,9 @@ follows.)*
     of any kind on the hot path.
 11. **Logging** — `tracing` throughout. `info` on reload completion with counts and
     duration; `warn` on every list rejection with its reason, on a root wildcard, and on a
-    catastrophically broad regex; `error` on an empty matcher.
+    catastrophically broad regex; `error` on an empty matcher. *(Amendment, issue #159: a
+    rule on the root is refused instead, and there are no regexes; see the start of work
+    stream 1.)*
     **No qname is logged at a level that would contradict the project's privacy modes** —
     the `Private` privacy level never writes a qname to disk, and this crate must not be
     the component that does.
@@ -2043,6 +2129,8 @@ follows.)*
     `AdlistDefinition`'s `enabled` and `shrink_override_armed` stay bare `bool`s, by the
     same test. Phase 1's `Ttl`, `RecordType`, `RecordClass` and `ResponseCode` remain the
     ecosystem precedent; this phase reuses `Ttl` for `block_ttl` rather than re-wrapping it.
+    *(Amendment, issue #159: the range of a group is validated by `GroupId::new`, not at
+    `from_group`; see the start of work stream 1.)*
 16. **Shape limits are gated, per Phase 0 Norm 17** — a block nests at most 4 deep
     (`excessive_nesting`), a function has at most 60 code lines (`too_many_lines`), a
     `.rs` file has at most 400 counted lines (`xtask module-size`), and a struct's fields

@@ -6,6 +6,7 @@
 pub mod basic;
 pub mod dnssec;
 mod heap;
+mod serial_time;
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -14,6 +15,7 @@ pub use basic::{MxRdata, SoaRdata, SrvRdata, TxtRdata};
 pub use dnssec::{
     DnskeyRdata, DsRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata, RrsigRdata, TypeBitmap,
 };
+pub use serial_time::SerialTime;
 
 use crate::domain::name::Name;
 use crate::domain::record::RecordType;

@@ -64,20 +64,7 @@ impl<'a> OwnerTypes<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A window-0 bitmap listing `types`, every one of which is below 256.
-    fn bitmap(types: &[RecordType]) -> TypeBitmap {
-        let mut octets = [0u8; 32];
-        for rtype in types {
-            let value = usize::from(rtype.value());
-            octets[value >> 3] |= 0x80 >> (value & 7);
-        }
-        let last = octets.iter().rposition(|&octet| octet != 0).unwrap();
-        let length = last.checked_add(1).unwrap();
-        let mut windows = vec![0, u8::try_from(length).unwrap()];
-        windows.extend_from_slice(&octets[..length]);
-        TypeBitmap::new(windows)
-    }
+    use crate::test_util::bitmap;
 
     #[test]
     fn a_ds_denial_from_a_zone_apex_proves_nothing_except_at_the_root() {

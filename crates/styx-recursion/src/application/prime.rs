@@ -80,7 +80,7 @@ impl<C: Clock, T: Transport, I: InfraCache> PrimeJob<C, T, I> {
             .update_metrics(server, MetricEvent::Success(rtt), now);
         let live = root_ns_set(&reply.message, now)?;
         let delegation = union_with_hints(live, &self.hints.to_delegation(now));
-        let lifetime = ttl_duration(delegation.ttl()).max(PRIMING_MIN_TTL);
+        let lifetime = delegation.ttl().as_duration().max(PRIMING_MIN_TTL);
         self.stats.set_root_servers(delegation.nameservers());
         self.stats.record_priming(now);
         self.infra.put_delegation(delegation);
@@ -170,10 +170,6 @@ fn addresses_of(message: &Message, name: &Name) -> Vec<IpAddr> {
             _ => None,
         })
         .collect()
-}
-
-fn ttl_duration(ttl: Ttl) -> Duration {
-    Duration::from_secs(u64::from(ttl.seconds()))
 }
 
 #[cfg(test)]

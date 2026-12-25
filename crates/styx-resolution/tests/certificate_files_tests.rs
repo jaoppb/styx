@@ -23,7 +23,7 @@ fn names() -> Vec<String> {
 
 #[tokio::test]
 async fn first_boot_generates_and_later_boots_reuse_the_same_pin() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let store = SelfSignedGenerator::new();
     assert!(store.load_existing(scratch.dir()).await.unwrap().is_none());
 
@@ -54,7 +54,7 @@ async fn first_boot_generates_and_later_boots_reuse_the_same_pin() {
 async fn the_key_is_written_owner_only_and_refused_once_readable_by_others() {
     use std::os::unix::fs::PermissionsExt;
 
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let store = SelfSignedGenerator::new();
     store
         .generate(scratch.dir(), &names(), fixture_now())
@@ -83,7 +83,7 @@ async fn the_key_is_written_owner_only_and_refused_once_readable_by_others() {
 async fn a_symlinked_key_and_a_writable_directory_are_refused() {
     use std::os::unix::fs::PermissionsExt;
 
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let store = SelfSignedGenerator::new();
     store
         .generate(scratch.dir(), &names(), fixture_now())
@@ -133,7 +133,7 @@ async fn a_symlinked_key_and_a_writable_directory_are_refused() {
 
 #[tokio::test]
 async fn half_of_the_self_signed_pair_is_an_error() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     tokio::fs::create_dir_all(scratch.dir()).await.unwrap();
     tokio::fs::write(
         scratch.path(SELF_SIGNED_CERT_FILE),
@@ -154,7 +154,7 @@ async fn half_of_the_self_signed_pair_is_an_error() {
 
 #[tokio::test]
 async fn a_self_signed_key_without_its_certificate_is_an_error_naming_both() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     tokio::fs::create_dir_all(scratch.dir()).await.unwrap();
     let key_path = scratch.path(SELF_SIGNED_KEY_FILE);
     tokio::fs::write(&key_path, TestCertificate::valid().key_pem)
@@ -193,7 +193,7 @@ const LEGACY_KEY_PAIRS: [(&str, &str, PrivateKeyEncoding); 2] = [
 #[tokio::test]
 async fn pkcs1_and_sec1_operator_keys_load_and_build_a_tls_setup() {
     for (cert_pem, key_pem, encoding) in LEGACY_KEY_PAIRS {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new().await;
         let (cert, key) = scratch.write_pair(cert_pem, key_pem).await;
         let identity = FilesystemCertificateReader::new()
             .load(&cert, &key)
@@ -213,7 +213,7 @@ async fn pkcs1_and_sec1_operator_keys_load_and_build_a_tls_setup() {
 
 #[tokio::test]
 async fn an_operator_pair_loads_with_its_names_window_and_pin() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let fixture = TestCertificate::valid();
     let (cert, key) = scratch
         .write_pair(&fixture.cert_pem, &fixture.key_pem)
@@ -232,7 +232,7 @@ async fn an_operator_pair_loads_with_its_names_window_and_pin() {
 
 #[tokio::test]
 async fn a_key_from_another_certificate_is_a_mismatch_naming_both_files() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let leaf = TestCertificate::valid();
     let other = TestCertificate::valid();
     let (cert, key) = scratch.write_pair(&leaf.cert_pem, &other.key_pem).await;
@@ -250,7 +250,7 @@ async fn a_key_from_another_certificate_is_a_mismatch_naming_both_files() {
 
 #[tokio::test]
 async fn missing_and_malformed_operator_files_name_the_file_at_fault() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let fixture = TestCertificate::valid();
     let reader = FilesystemCertificateReader::new();
 
@@ -300,7 +300,7 @@ async fn missing_and_malformed_operator_files_name_the_file_at_fault() {
 
 #[tokio::test]
 async fn failed_cert_persist_leaves_no_orphan_key_behind() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let blocker = scratch.path(SELF_SIGNED_CERT_FILE);
     tokio::fs::create_dir_all(&blocker).await.unwrap();
 
@@ -328,7 +328,7 @@ async fn failed_cert_persist_leaves_no_orphan_key_behind() {
 
 #[tokio::test]
 async fn the_pin_is_read_from_the_certificate_alone() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let fixture = TestCertificate::valid();
     let reader = FilesystemCertificateReader::new();
     let (cert, key) = scratch
@@ -346,7 +346,7 @@ async fn the_pin_is_read_from_the_certificate_alone() {
 async fn self_signed_load_pin_reads_only_the_certificate_without_dir_or_key_checks() {
     use std::os::unix::fs::PermissionsExt;
 
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().await;
     let store = SelfSignedGenerator::new();
     assert_eq!(store.load_pin(scratch.dir()).await.unwrap(), None);
 

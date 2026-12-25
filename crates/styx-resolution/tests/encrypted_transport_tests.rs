@@ -447,7 +447,7 @@ async fn encrypted_fixture(
     use styx_resolution::{EncryptedListeners, TlsServerSetup};
 
     let cert = harness::certificates::TestCertificate::valid();
-    let scratch = harness::certificates::Scratch::new();
+    let scratch = harness::certificates::Scratch::new().await;
     let (cert_path, key_path) = scratch.write_pair(&cert.cert_pem, &cert.key_pem).await;
     let identity = FilesystemCertificateReader::new()
         .load(&cert_path, &key_path)

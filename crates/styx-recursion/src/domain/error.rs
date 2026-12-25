@@ -96,11 +96,10 @@ pub enum ConfigError {
     #[error("{} names no recursor member of the pool", format_recursion_member_table(.0))]
     UnknownMember(String),
     /// A recursor member's longest per-exchange timeout does not fit inside the
-    /// whole-query deadline. `wall_clock_ms` is not compared here (#146).
+    /// whole-query deadline.
     #[error(
         "query_timeout ({}ms) must exceed recursor member `{member}`'s longest per-exchange \
-         timeout ({}ms; only udp_timeout_ms and tcp_timeout_ms are checked, not \
-         wall_clock_ms); raise query_timeout_secs or lower udp_timeout_ms / tcp_timeout_ms \
+         timeout ({}ms); raise query_timeout_secs or lower udp_timeout_ms / tcp_timeout_ms \
          under [recursion] or {}",
         .query_timeout.as_millis(),
         .timeout.as_millis(),
@@ -111,6 +110,23 @@ pub enum ConfigError {
         member: String,
         /// The longer of its merged UDP and TCP timeouts.
         timeout: Duration,
+        /// The server's whole-query deadline.
+        query_timeout: Duration,
+    },
+    /// A recursor member's wall clock does not fit inside the whole-query deadline, so
+    /// one descent could use all of it and leave no time to try another member.
+    #[error(
+        "query_timeout ({}ms) must exceed recursor member `{member}`'s wall_clock_ms ({}ms); \
+         raise query_timeout_secs or set a lower wall_clock_ms under [recursion] or {}",
+        .query_timeout.as_millis(),
+        .wall_clock.as_millis(),
+        format_recursion_member_table(.member)
+    )]
+    WallClockOutlastsDeadline {
+        /// The pool member's name.
+        member: String,
+        /// Its merged wall clock.
+        wall_clock: Duration,
         /// The server's whole-query deadline.
         query_timeout: Duration,
     },

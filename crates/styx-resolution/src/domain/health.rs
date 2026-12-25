@@ -138,30 +138,57 @@ impl HealthState {
         self.last_probe_at
     }
 
-    /// Observes a new resolution outcome and advances the health state.
-    pub fn observe(&mut self, outcome: Outcome, now: Instant, config: &CircuitConfig) {
+    /// Observes the outcome of a query or probe that was admitted with `admission`.
+    ///
+    /// While a half-open trial runs, only its own outcome moves the circuit. A query
+    /// admitted earlier that reports meanwhile still updates the latency average, the
+    /// last-outcome and last-probe times and the refused-reply tally, and nothing else.
+    pub fn observe(
+        &mut self,
+        admission: CircuitAdmission,
+        outcome: Outcome,
+        now: Instant,
+        config: &CircuitConfig,
+    ) {
         self.last_outcome_at = Some(now);
-        // Every outcome takes the circuit out of `HalfOpen { trial: Some(_) }`, so the
-        // cool-down a probe skipped is no longer owed.
-        self.probe_reopens_to = None;
         if outcome.was_probe() {
             self.last_probe_at = Some(now);
         }
+        if let Some(sample) = outcome.latency() {
+            self.sample_latency(sample);
+        }
+        if let Outcome::Refused { reason, .. } = outcome {
+            self.refused_replies = self.refused_replies.with(reason);
+        }
+        if self.another_trial_is_running(admission) {
+            return;
+        }
 
+        // While a trial runs only its own outcome gets this far, so if it is a probe that
+        // skipped a cool-down, that cool-down is no longer owed.
+        self.probe_reopens_to = None;
         match outcome {
-            Outcome::Success { latency, .. } => self.record_success(latency, config),
+            Outcome::Success { .. } => self.record_success(config),
             Outcome::Failure {
                 class: FailureClass::AnswerFault,
                 ..
-            } => self.record_answer_fault(outcome.latency()),
+            } => self.record_answer_fault(),
             Outcome::Failure {
                 class: FailureClass::UpstreamFault,
                 ..
-            } => self.record_upstream_fault(now, config),
-            Outcome::Refused { reason, .. } => {
-                self.refused_replies = self.refused_replies.with(reason);
-                self.record_upstream_fault(now, config);
             }
+            | Outcome::Refused { .. } => self.record_upstream_fault(now, config),
+        }
+    }
+
+    fn another_trial_is_running(&self, admission: CircuitAdmission) -> bool {
+        match self.circuit {
+            CircuitState::HalfOpen { trial: Some(trial) } => {
+                admission != CircuitAdmission::Trial(trial)
+            }
+            CircuitState::Closed
+            | CircuitState::Open { .. }
+            | CircuitState::HalfOpen { trial: None } => false,
         }
     }
 
@@ -194,11 +221,14 @@ impl HealthState {
         elapsed >= window
     }
 
-    fn record_success(&mut self, latency: Duration, config: &CircuitConfig) {
+    fn sample_latency(&mut self, sample: Duration) {
         self.srtt = Some(match self.srtt {
-            None => latency,
-            Some(existing) => compute_ewma(existing, latency),
+            None => sample,
+            Some(existing) => compute_ewma(existing, sample),
         });
+    }
+
+    fn record_success(&mut self, config: &CircuitConfig) {
         self.consecutive_failures = FailureCount::zero();
 
         match self.circuit {
@@ -219,13 +249,7 @@ impl HealthState {
         }
     }
 
-    fn record_answer_fault(&mut self, latency: Option<Duration>) {
-        if let Some(sample) = latency {
-            self.srtt = Some(match self.srtt {
-                None => sample,
-                Some(existing) => compute_ewma(existing, sample),
-            });
-        }
+    fn record_answer_fault(&mut self) {
         if let CircuitState::HalfOpen { ref mut trial } = self.circuit {
             *trial = None;
         }
@@ -289,10 +313,15 @@ mod tests {
             open_cooldown: Duration::from_secs(5),
             half_open_successes: 2,
         };
+        let success = Outcome::Success {
+            latency: Duration::from_millis(20),
+            was_probe: true,
+        };
         let now = Instant::now();
 
         // 1st failure: remains closed
         health.observe(
+            CircuitAdmission::Regular,
             Outcome::Failure {
                 class: FailureClass::UpstreamFault,
                 was_probe: false,
@@ -305,6 +334,7 @@ mod tests {
 
         // 2nd failure: trips open
         health.observe(
+            CircuitAdmission::Regular,
             Outcome::Failure {
                 class: FailureClass::UpstreamFault,
                 was_probe: false,
@@ -322,7 +352,7 @@ mod tests {
         // Advance past cooldown: becomes available for half-open trial
         let past = now.checked_add(Duration::from_secs(6)).expect("advance");
         assert!(health.is_available(past, &config));
-        assert!(health.try_admit(past, &config).is_some());
+        let first = health.try_admit(past, &config).expect("first trial");
         assert!(matches!(
             health.circuit(),
             CircuitState::HalfOpen { trial: Some(_) }
@@ -330,26 +360,12 @@ mod tests {
         assert!(health.try_admit(past, &config).is_none());
 
         // First success in HalfOpen (needs 2 for Closed)
-        health.observe(
-            Outcome::Success {
-                latency: Duration::from_millis(20),
-                was_probe: true,
-            },
-            past,
-            &config,
-        );
+        health.observe(first, success, past, &config);
         assert_eq!(health.circuit(), CircuitState::HalfOpen { trial: None });
-        assert!(health.try_admit(past, &config).is_some());
+        let second = health.try_admit(past, &config).expect("second trial");
 
         // Second success restores to Closed
-        health.observe(
-            Outcome::Success {
-                latency: Duration::from_millis(20),
-                was_probe: true,
-            },
-            past,
-            &config,
-        );
+        health.observe(second, success, past, &config);
         assert_eq!(health.circuit(), CircuitState::Closed);
         assert!(health.is_available(past, &config));
     }
@@ -365,6 +381,7 @@ mod tests {
         let mut health = HealthState::new();
 
         health.observe(
+            CircuitAdmission::Regular,
             Outcome::Failure {
                 class: FailureClass::UpstreamFault,
                 was_probe: false,
@@ -373,6 +390,7 @@ mod tests {
             &config,
         );
         health.observe(
+            CircuitAdmission::Regular,
             Outcome::Failure {
                 class: FailureClass::UpstreamFault,
                 was_probe: false,
@@ -383,7 +401,7 @@ mod tests {
         assert_eq!(health.circuit(), CircuitState::Open { since: now });
 
         let t1 = now.checked_add(Duration::from_secs(6)).expect("advance");
-        assert!(health.try_admit(t1, &config).is_some());
+        let trial = health.try_admit(t1, &config).expect("trial");
         assert!(matches!(
             health.circuit(),
             CircuitState::HalfOpen { trial: Some(_) }
@@ -391,6 +409,7 @@ mod tests {
 
         // Failure in HalfOpen re-arms Open { since: t1 }
         health.observe(
+            trial,
             Outcome::Failure {
                 class: FailureClass::UpstreamFault,
                 was_probe: false,
@@ -422,10 +441,25 @@ mod tests {
             was_probe: false,
         };
 
-        health.observe(refused(ReplyFault::QuestionMismatch), now, &config);
-        health.observe(refused(ReplyFault::MultipleQuestions), now, &config);
+        health.observe(
+            CircuitAdmission::Regular,
+            refused(ReplyFault::QuestionMismatch),
+            now,
+            &config,
+        );
+        health.observe(
+            CircuitAdmission::Regular,
+            refused(ReplyFault::MultipleQuestions),
+            now,
+            &config,
+        );
         assert_eq!(health.circuit(), CircuitState::Closed);
-        health.observe(refused(ReplyFault::QuestionMismatch), now, &config);
+        health.observe(
+            CircuitAdmission::Regular,
+            refused(ReplyFault::QuestionMismatch),
+            now,
+            &config,
+        );
 
         assert_eq!(health.circuit(), CircuitState::Open { since: now });
         assert_eq!(

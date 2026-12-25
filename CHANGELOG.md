@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DNSSEC validation on every answer from the main pool, forwarded or recursed, against the
+  pinned IANA root anchors. A Secure answer carries AD for a client that set DO or AD,
+  except an NXDOMAIN or NODATA for the name asked itself (not one reached through an alias)
+  served from the cache, which loses it for now (#175); AD from an upstream is never passed
+  on. The failure mode is `WarnOnly` for now and is not configurable: a Bogus or
+  Indeterminate verdict raises a throttled `warn` (with per-answer detail at `debug`) and
+  the answer is served without AD and cached for 5 s at most, until the differential run
+  against unbound has been read. Once it is `HardFail`, a Bogus verdict is SERVFAIL, and so
+  is an Indeterminate one unless no trust anchor covers the name (`NoPathToAnchor`); a
+  client that set CD gets the answer without AD instead. A Secure answer is never cached
+  past its signatures' expiration, and its TTL is cut to the original TTL they sign
+  (`ttl_floor_secs` still applies). Answers from a conditional route are not validated. See
+  ADR 0031.
 - DNS over TLS and DNS over HTTPS (HTTP/2, `GET` and `POST`) listeners, configured in a new
   `[tls]` section and off by default. They answer through the same pipeline as UDP and TCP.
   An operator certificate is named with `cert_path` and `key_path`; without them styx
@@ -24,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The answer cache's counters are logged at `debug` every 60 seconds.
 - `filter_aaaa = true` at the top of `styx.toml` answers every AAAA question NOERROR with
   no records, without asking an upstream and without caching the reply, so clients fall
-  back to IPv4. Local records and blocked names keep their own answers. Off by default.
-  HTTPS and SVCB answers may still carry an `ipv6hint`.
+  back to IPv4. Local records, locally served names such as `localhost` and blocked names
+  keep their own answers. Off by default. HTTPS and SVCB answers may still carry an
+  `ipv6hint`.
 - Recursion settings can be overridden per recursor member: a
   `[recursion.members.<name>]` table sets any `[recursion]` key for that member alone,
   and unset keys fall back to `[recursion]`, then to the built-in defaults. A member that
@@ -43,6 +57,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `1.168.192.in-addr.arpa`) to their own forwarders, usually the router, instead of the
   main pool. The longest matching domain wins, answers are cached as usual, and a name
   whose forwarders all fail gets SERVFAIL rather than leaking to the main pool.
+- styx answers locally served names itself, without caching the reply. They used to be
+  forwarded to the upstream like any other name: names below the RFC 6303 reverse zones
+  (private, loopback, link-local and documentation addresses) now get NXDOMAIN,
+  `localhost` and the names below it get `127.0.0.1` and `::1`, and `*.invalid` gets
+  NXDOMAIN. The zones themselves answer SOA and NS, and NODATA for other types. A reverse
+  zone covered by an `[[upstream.conditional]]` entry still goes to that entry's
+  forwarders, and a name between it and the RFC 6303 zone above gets NODATA. That per-zone
+  entry is the only way to opt out, as there is no switch that turns the RFC 6303 zones
+  off.
+- `use-application-dns.net` is answered NXDOMAIN, so Firefox keeps its default DNS over
+  HTTPS off and keeps resolving through styx. `doh_canary = false` at the top of
+  `styx.toml` forwards the name instead.
 - An OCI image, `ghcr.io/jaoppb/styx`, published for `linux/amd64` and `linux/arm64` on
   every `v*` tag, and a systemd unit in `packaging/systemd/styx.service`. Both run styx as
   an unprivileged user on port 53 and stop it with SIGINT, so in-flight queries finish.
@@ -58,6 +84,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `CacheStage::new` is gone from `styx-resolution`. It ignored the `[cache]`
+  TTL bounds; build the stage with `CacheStage::from_config`, passing
+  `&CacheConfig::default()` for the defaults `new` used.
+- A reply carries AD only when the query set DO or AD (RFC 6840 §5.8), cache hits
+  included.
+- Forwarders now ask every upstream query with DO=1, whatever the client sent, so
+  answers from a signed zone carry their RRSIG, NSEC and NSEC3 records. Those of the main
+  pool also set CD=1: an upstream that validates no longer answers SERVFAIL for data it
+  judges bogus, and until styx's own failure mode is `HardFail` that data reaches clients,
+  without AD. Those of a conditional route send CD=0 and keep the refusal. A client that
+  sent DO=0 gets them stripped from the reply, live or cached, except the type it asked
+  for, and every reply's OPT carries the client's own DO bit.
+- **Breaking:** `ServerConfig` gains the public field `doh_canary`, so a struct literal of
+  it stops compiling, and `AnswerSource` and `ForgedSource` gain a `LocallyServed`
+  variant, so an exhaustive `match` on either fails to compile until it handles it.
 - **Breaking:** styx no longer answers public source addresses by default. That includes
   IPv6 clients on your own LAN that use a global address (the usual case with an IPv6
   prefix from the ISP) and CGNAT or Tailscale peers in `100.64.0.0/10`: they now time
@@ -71,11 +112,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the default `query_timeout_secs` is now 5 (it was 2). A dead upstream can
   take up to 5 seconds to answer SERVFAIL, and graceful shutdown can wait up to 5
   seconds. The deadline still has to exceed every pool member's own timeout.
+- **Breaking:** a recursor member whose merged `wall_clock_ms` (its override, then
+  `[recursion]`, then the built-in 4000) is not below `query_timeout_secs` is now a startup
+  error naming the member. One descent could use the whole query deadline and leave no
+  time to try another member. A config with a recursor and a `query_timeout_secs` of 4 or
+  less must raise it to 5 or set a lower `wall_clock_ms`.
 - **Breaking:** a misspelled key is now a startup error instead of being ignored. The
   server, `[supervisor]`, `[upstream]`, member, canary, probe and circuit tables reject
   unknown keys, and so does the top level of the file, except for tables, which belong to
   other features' parsers (`[recursion]`).
 - A recursor canary table that omits `timeout_ms` now uses 5 seconds (it was 2), the same
   default as a recursor with no canary table. A forwarder canary keeps 2 seconds.
+- **Breaking:** `HealthState::observe` and `UpstreamPool::record` take the
+  `CircuitAdmission` of the query that finished, which `TrialGuard::admission` returns.
 - A pool member's default weight is one, as documented. The weight type's derived
   default was zero, but nothing used it.
+
+### Fixed
+
+- A recovering upstream is tested by one query at a time. A slow query sent before the
+  upstream was taken out of rotation could answer while the recovery trial was still running
+  and end it early: a second trial then ran beside it, or the upstream was put back in, or
+  taken out of, rotation on the old query's evidence. While a trial runs, only it decides.

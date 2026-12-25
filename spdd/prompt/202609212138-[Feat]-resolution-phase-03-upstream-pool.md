@@ -154,7 +154,7 @@ class UpstreamPool~S~ {
     -probe_policy ProbePolicy
     +resolve(query, deadline) UpstreamResult
     +snapshot() Vec~MemberView~
-    +record(id, Outcome)
+    +record(id, CircuitAdmission, Outcome)
     +due_for_probe() Vec~UpstreamId~
 }
 
@@ -176,7 +176,7 @@ class HealthState {
     +srtt() Option~Duration~
     +circuit() CircuitState
     +refused_replies() RefusedReplies
-    +observe(Outcome, now, CircuitConfig)
+    +observe(CircuitAdmission, Outcome, now, CircuitConfig)
     +is_available(now, CircuitConfig) bool
     +is_idle_beyond(window, now) bool
 }
@@ -442,7 +442,8 @@ PoolConfig ..> ConfigError : fails with
 ### 2. Health — a fold, not a subsystem
 
 - The pool already observes the outcome of every dispatch, so recording is a call on the
-  way back: `Outcome` → `HealthState::observe(outcome, now, config)`.
+  way back: `Outcome` → `HealthState::observe(admission, outcome, now, config)`
+  *(amendment, issue #124: `admission` is the finished query's `CircuitAdmission`)*.
 - `HealthState` holds exactly the four decided fields:
   **SRTT EWMA, consecutive failures, circuit state, last-probe-at** (plus last-outcome-at,
   which the idle-window rule requires in order to be evaluable at all).
@@ -795,21 +796,24 @@ Ordered by dependency. Each task is independently completable and independently 
    instead of down; no setter reopens it, only `zero()` and `increment_saturating()`
    produce a new value.
 4. **Methods**:
-   - `fn observe(&mut self, outcome: Outcome, now: Instant, config: &CircuitConfig)` is a
-     guard-clause dispatcher, not the place the branching logic lives: it updates
-     `last_outcome_at` and `last_probe_at`, then matches `outcome` and delegates each arm
+   - `fn observe(&mut self, admission: CircuitAdmission, outcome: Outcome, now: Instant, config: &CircuitConfig)`
+     is a guard-clause dispatcher, not the place the branching logic lives: it updates
+     `last_outcome_at` and `last_probe_at`, folds a latency into the SRTT EWMA (first sample
+     seeds it) and tallies a refused reply, then matches `outcome` and delegates each arm
      to a named private helper so no single function carries the whole state machine.
-     - `fn record_success(&mut self, latency: Duration, config: &CircuitConfig)` — folds
-       the latency into the SRTT EWMA (first sample seeds it); resets
+     *(Amendment, issue #124, ADR 0034: while a half-open trial is running, an outcome
+     whose `admission` is not that trial stops before the match, so it leaves the circuit,
+     the success count and `consecutive_failures` alone.)*
+     - `fn record_success(&mut self, config: &CircuitConfig)` — resets
        `consecutive_failures` to `FailureCount::zero()`; if `HalfOpen` and the configured
        success count is reached, transitions to `Closed`.
-     - `fn record_answer_fault(&mut self, latency: Option<Duration>)` — records the
-       latency if present; leaves the failure counter and circuit untouched, because this
-       is an answer, not a fault.
-     - `Outcome::Refused { reason, .. }` is handled in the dispatcher itself: it replaces
-       `refused_replies` with `refused_replies.with(reason)` and then calls
-       `record_upstream_fault`, so a refused reply trips and re-arms the breaker like any
-       other upstream fault.
+     - `fn record_answer_fault(&mut self)` — frees the half-open trial slot; leaves the
+       failure counter and the circuit otherwise untouched, because this is an answer, not
+       a fault.
+     - `Outcome::Refused { reason, .. }` replaces `refused_replies` with
+       `refused_replies.with(reason)` in the dispatcher itself and shares the
+       `record_upstream_fault` arm, so a refused reply trips and re-arms the breaker like
+       any other upstream fault.
      - `fn record_upstream_fault(&mut self, now: Instant, config: &CircuitConfig)` —
        replaces `consecutive_failures` with `consecutive_failures.increment_saturating()`;
        if `Closed` and the threshold is met, transitions to `Open { since: now }`; if
@@ -926,8 +930,9 @@ Ordered by dependency. Each task is independently completable and independently 
        `raced_count` on the response.
      - Both helpers stamp `answered_by`, `kind` (from the answering member's `kind()`)
        and `elapsed`; `resolve` itself stamps none of them.
-   - `fn record(&self, id: &UpstreamId, outcome: Outcome)` — look up the member, take its
-     health lock, call `observe` with the clock's `now` and the circuit config, emitting
+   - `fn record(&self, id: &UpstreamId, admission: CircuitAdmission, outcome: Outcome)` —
+     look up the member, take its health lock, call `observe` with the finished query's
+     admission *(amendment, issue #124)*, the clock's `now` and the circuit config, emitting
      `tracing::warn!` on circuit breaker transitions (`upstream circuit opened`,
      `upstream circuit closed`). The **only** mutation path for health, shared by real
      traffic and probes alike.
@@ -990,7 +995,7 @@ Ordered by dependency. Each task is independently completable and independently 
      clock, call `pool.due_for_probe()`, spawn a bounded set of `probe_once` calls, repeat
      until shutdown.
    - `async fn probe_once(&self, id: &UpstreamId)` — resolve that member's canary through
-     `Upstream::resolve`, then `pool.record(id, outcome_with_was_probe_true)`.
+     `Upstream::resolve`, then `pool.record(id, admission, outcome_with_was_probe_true)`.
    - `async fn execute_probe(pool, clock, id)` — opens `upstream_probe` span carrying
      member id and `strategy = "probe"`, instruments `resolve`, judges the canary reply
      with `judge_reply` against the canary question *(ADR 0024)*, records elapsed time and

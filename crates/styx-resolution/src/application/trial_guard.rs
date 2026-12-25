@@ -2,7 +2,6 @@
 
 use std::sync::RwLock;
 
-use crate::domain::circuit::TrialId;
 use crate::domain::health::{CircuitAdmission, HealthState};
 
 /// Holds a member's half-open trial slot for as long as the trial is running.
@@ -14,7 +13,7 @@ use crate::domain::health::{CircuitAdmission, HealthState};
 #[must_use = "dropping the guard releases the trial slot immediately"]
 pub struct TrialGuard<'pool> {
     health: &'pool RwLock<HealthState>,
-    trial: Option<TrialId>,
+    admission: CircuitAdmission,
 }
 
 impl<'pool> TrialGuard<'pool> {
@@ -22,17 +21,19 @@ impl<'pool> TrialGuard<'pool> {
         health: &'pool RwLock<HealthState>,
         admission: CircuitAdmission,
     ) -> Self {
-        let trial = match admission {
-            CircuitAdmission::Regular => None,
-            CircuitAdmission::Trial(trial) => Some(trial),
-        };
-        Self { health, trial }
+        Self { health, admission }
+    }
+
+    /// Returns the admission this guard holds, to be recorded with the query's outcome.
+    #[must_use]
+    pub const fn admission(&self) -> CircuitAdmission {
+        self.admission
     }
 }
 
 impl Drop for TrialGuard<'_> {
     fn drop(&mut self) {
-        let Some(trial) = self.trial else {
+        let CircuitAdmission::Trial(trial) = self.admission else {
             return;
         };
         let mut health = match self.health.write() {

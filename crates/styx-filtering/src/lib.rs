@@ -1,8 +1,8 @@
 //! styx filtering: per-client blocking policy and the adlist matcher.
 //!
 //! A **feature crate**, same three-module shape as `styx-resolution`. Today it turns an
-//! adlist into a checked set of domains to block; the matcher that answers queries from
-//! them is not here yet.
+//! adlist into a checked set of domains to block, and [`domain::matcher`] answers which
+//! rule covers a name; nothing feeds one into the other, or asks the matcher, yet.
 
 pub mod application;
 pub mod domain;
@@ -13,6 +13,10 @@ pub use domain::adlist::{
     AdlistDefinition, AdlistHost, AdlistId, AdlistSource, AdlistUrl, AdlistUrlError, CollapseRatio,
     CollapseRatioError, ContentType, FetchError, LastKnownGood, ParsedAdlist, RejectReason,
     SanityChecks, StagingBuffer, StaleMarker,
+};
+pub use domain::matcher::{
+    DomainRule, GroupId, GroupMask, MatchedRule, MatcherSnapshot, OverriddenBlock, RuleAction,
+    RuleError, Verdict,
 };
 pub use domain::ports::{
     AdlistFetcher, HostResolutionError, HostResolver, IngestJournal, RuleStore, StoreError,

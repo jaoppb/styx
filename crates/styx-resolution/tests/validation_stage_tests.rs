@@ -19,8 +19,9 @@ use harness::validation::{
 use harness::{single_forwarder_pool, DnsClient, TestClock, TestServer};
 use styx_proto::{RData, RecordClass, RecordType, ResourceRecord, ResponseCode, Ttl};
 use styx_resolution::{
-    AllowAllFilter, AnswerCache, CacheStage, ConditionalRoute, ConditionalRoutes, DiscardObserver,
-    NoLocalRecords, ResolutionOutcome, ShardedAnswerCache, TerminalHandler, TtlPolicy, Validation,
+    AllowAllFilter, AnswerCache, CacheConfig, CacheStage, ConditionalRoute, ConditionalRoutes,
+    DiscardObserver, NoLocalRecords, ResolutionOutcome, ShardedAnswerCache, TerminalHandler,
+    TtlPolicy, Validation,
 };
 use styx_testkit::{FakeNameServer, FakeRole, ZoneScript};
 
@@ -249,9 +250,10 @@ async fn an_answer_from_a_conditional_route_is_not_validated() {
     let clock = Arc::new(TestClock::new());
     let validator = ScriptedValidator::new(BOGUS_REFUSED);
     let stage = Arc::new(
-        CacheStage::new(
+        CacheStage::from_config(
             Arc::new(ShardedAnswerCache::with_defaults(Arc::clone(&clock))),
             single_forwarder_pool(main.udp_addr(), &clock),
+            &CacheConfig::default(),
             Arc::clone(&clock),
             Duration::from_secs(2),
         )

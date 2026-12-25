@@ -141,6 +141,22 @@ fn the_scan_accepts_names_that_only_contain_such_a_word() {
     }
 }
 
+/// The port's documentation may name what the port leaves out, in either comment syntax.
+#[test]
+fn the_scan_skips_comments_and_nothing_after_them() {
+    let source = "
+        /* A chain /* of DS */ and
+           RRSIG records // */ fn first(&self);
+        // DNSKEY /* and NSEC
+        fn second(&self); /** proof */ fn third(&self); // trust
+    ";
+
+    assert_eq!(
+        code_words(source),
+        ["fn", "first", "self", "fn", "second", "self", "fn", "third", "self"]
+    );
+}
+
 /// Whether `word` is one of [`CHAIN_MATERIAL_WORDS`], in the singular or the plural.
 fn names_chain_material(word: &str) -> bool {
     let singular = word.strip_suffix('s').unwrap_or(word);
@@ -150,16 +166,35 @@ fn names_chain_material(word: &str) -> bool {
 /// The lower-case words of every identifier outside comments, split at underscores and
 /// at camel-case humps, so `chain_material` and `DsRecord` both yield their parts.
 fn code_words(source: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    for line in source.lines() {
-        let code = line.split("//").next().unwrap_or_default();
-        for identifier in code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-            for part in identifier.split('_') {
-                words.extend(camel_parts(part));
+    without_comments(source)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .flat_map(camel_parts)
+        .collect()
+}
+
+/// `source` with a space for every comment. Rust's block comments nest.
+fn without_comments(source: &str) -> String {
+    let mut code = String::new();
+    let mut open_blocks = 0_usize;
+    let mut rest = source;
+    while let Some(letter) = rest.chars().next() {
+        if let Some(inside) = rest.strip_prefix("/*") {
+            open_blocks = open_blocks.saturating_add(1);
+            rest = inside;
+        } else if let (1.., Some(after)) = (open_blocks, rest.strip_prefix("*/")) {
+            open_blocks = open_blocks.saturating_sub(1);
+            code.push(' ');
+            rest = after;
+        } else if open_blocks == 0 && rest.starts_with("//") {
+            rest = rest.trim_start_matches(|c| c != '\n');
+        } else {
+            if open_blocks == 0 {
+                code.push(letter);
             }
+            rest = rest.strip_prefix(letter).unwrap_or_default();
         }
     }
-    words
+    code
 }
 
 /// Splits where a capital follows a lower-case letter or digit, and before the last capital
