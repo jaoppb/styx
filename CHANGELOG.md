@@ -123,5 +123,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other features' parsers (`[recursion]`).
 - A recursor canary table that omits `timeout_ms` now uses 5 seconds (it was 2), the same
   default as a recursor with no canary table. A forwarder canary keeps 2 seconds.
+- **Breaking:** `HealthState::observe` and `UpstreamPool::record` take the
+  `CircuitAdmission` of the query that finished, which `TrialGuard::admission` returns.
 - A pool member's default weight is one, as documented. The weight type's derived
   default was zero, but nothing used it.
+
+### Fixed
+
+- A recovering upstream is tested by one query at a time. A slow query sent before the
+  upstream was taken out of rotation could answer while the recovery trial was still running
+  and end it early: a second trial then ran beside it, or the upstream was put back in, or
+  taken out of, rotation on the old query's evidence. While a trial runs, only it decides.

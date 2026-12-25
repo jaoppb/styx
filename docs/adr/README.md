@@ -45,3 +45,4 @@ As defined in [`AGENTS.md`](../../AGENTS.md):
 | [0031](0031-dnssec-validation-on-the-resolution-path.md) | DNSSEC validation on the resolution path | Phase 6 — DNSSEC validation | 2026-11-27 | Accepted |
 | [0032](0032-locally-served-names.md) | styx answers locally served zones, special-use names and the DoH canary itself | Phase 2 — Server loop and test harness | 2026-11-26 | Accepted |
 | [0033](0033-filtering-mvp-slice.md) | A file-configured slice of filtering lands before storage | Phase 8 — Filtering | 2026-12-02 | Accepted |
+| [0034](0034-a-running-trial-is-judged-by-its-own-outcome.md) | A running trial is judged by its own outcome only | Phase 3 — Upstream pool and Do53 forwarder | 2026-12-24 | Accepted |

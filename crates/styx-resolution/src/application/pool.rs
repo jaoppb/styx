@@ -14,7 +14,7 @@ use crate::application::reply_judge::{judge_reply, outcome_of_error};
 use crate::application::trial_guard::TrialGuard;
 use crate::domain::circuit::{CircuitConfig, CircuitState};
 use crate::domain::error::PoolError;
-use crate::domain::health::{HealthState, Outcome};
+use crate::domain::health::{CircuitAdmission, HealthState, Outcome};
 use crate::domain::probe::{CanaryConfig, ProbePolicy};
 use crate::domain::selection::{MemberView, Selection, SelectionStrategy};
 use crate::domain::weight::Weight;
@@ -58,6 +58,7 @@ pub struct UpstreamPool<S, U, C> {
 
 type FanoutTaskResult = (
     UpstreamId,
+    CircuitAdmission,
     UpstreamKind,
     Instant,
     Result<UpstreamResponse, UpstreamError>,
@@ -112,8 +113,11 @@ where
             .collect()
     }
 
-    /// Records an outcome for an upstream member, updating its health fold.
-    pub fn record(&self, id: &UpstreamId, outcome: Outcome) {
+    /// Records the outcome of a query or probe on a member, updating its health fold.
+    ///
+    /// `admission` is what the finished query was admitted with ([`TrialGuard::admission`]):
+    /// while a half-open trial runs, only that trial's outcome moves the circuit.
+    pub fn record(&self, id: &UpstreamId, admission: CircuitAdmission, outcome: Outcome) {
         let now = self.clock.now_monotonic();
         if let Some(member) = self.members.iter().find(|m| m.id == *id) {
             let mut health = match member.health.write() {
@@ -121,7 +125,7 @@ where
                 Err(poisoned) => poisoned.into_inner(),
             };
             let prev_circuit = health.circuit();
-            health.observe(outcome, now, &self.circuit);
+            health.observe(admission, outcome, now, &self.circuit);
             let next_circuit = health.circuit();
             match (prev_circuit, next_circuit) {
                 (
@@ -228,7 +232,7 @@ where
                 break;
             }
 
-            let Some(_trial) = self.try_admit(id) else {
+            let Some(trial) = self.try_admit(id) else {
                 continue;
             };
 
@@ -236,7 +240,10 @@ where
                 continue;
             };
 
-            match self.dispatch_member(member, query, deadline).await {
+            match self
+                .dispatch_member(member, trial.admission(), query, deadline)
+                .await
+            {
                 Ok(resp) => return Ok(resp),
                 Err(err) => last_error = Some(err),
             }
@@ -248,6 +255,7 @@ where
     async fn dispatch_member(
         &self,
         member: &PoolMember<U>,
+        admission: CircuitAdmission,
         query: &Question,
         deadline: Instant,
     ) -> Result<UpstreamResponse, UpstreamError> {
@@ -279,6 +287,7 @@ where
                 record_span_outcome(&span, elapsed, None);
                 self.record(
                     &member.id,
+                    admission,
                     Outcome::Success {
                         latency: elapsed,
                         was_probe: false,
@@ -292,7 +301,7 @@ where
             }
             Err(err) => {
                 record_span_outcome(&span, elapsed, Some(&err));
-                self.record(&member.id, outcome_of_error(&err, false));
+                self.record(&member.id, admission, outcome_of_error(&err, false));
                 Err(err)
             }
         }
@@ -314,6 +323,7 @@ where
             let Some(trial) = self.try_admit(id) else {
                 continue;
             };
+            let admission = trial.admission();
             trials.push(trial);
 
             let Some(member) = self.members.iter().find(|m| m.id == *id) else {
@@ -340,7 +350,7 @@ where
                     .instrument(span.clone())
                     .await;
                 let res = judge_reply(&id_clone, &q, res);
-                (id_clone, kind, start, res, span)
+                (id_clone, admission, kind, start, res, span)
             });
         }
 
@@ -360,7 +370,7 @@ where
         let mut last_error = None;
 
         while let Some(join_res) = set.join_next().await {
-            let (id, kind, start, result, span) = match join_res {
+            let (id, admission, kind, start, result, span) = match join_res {
                 Ok(tuple) => tuple,
                 Err(_) => continue,
             };
@@ -376,6 +386,7 @@ where
                     record_span_outcome(&span, elapsed, None);
                     self.record(
                         &id,
+                        admission,
                         Outcome::Success {
                             latency: elapsed,
                             was_probe: false,
@@ -390,7 +401,7 @@ where
                 }
                 Err(err) => {
                     record_span_outcome(&span, elapsed, Some(&err));
-                    self.record(&id, outcome_of_error(&err, false));
+                    self.record(&id, admission, outcome_of_error(&err, false));
                     last_error = Some(err);
                 }
             }
