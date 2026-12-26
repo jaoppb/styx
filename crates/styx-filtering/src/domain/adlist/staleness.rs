@@ -20,8 +20,7 @@ pub struct LastKnownGood {
 }
 
 impl LastKnownGood {
-    /// Returns how many domains the copy holds, blocked and allowed together, which the next
-    /// ingest is compared to.
+    /// Returns how many domains the copy holds, blocked and allowed together.
     #[must_use]
     pub fn count(&self) -> usize {
         self.domains.count()

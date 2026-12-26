@@ -244,6 +244,29 @@ async fn a_collapsed_refresh_keeps_the_previous_rules_in_force() {
 }
 
 #[tokio::test]
+async fn a_list_whose_blocks_turn_into_allows_keeps_the_previous_rules_in_force() {
+    let harness = Harness::new(&[FIRST]);
+    harness.fetcher.serve(FIRST, list_of("old", 1000));
+    let before = harness.ingest().await.remove(0);
+
+    let allows = (0..500).map(|index| format!("@@||cdn{index}.example.com^\n"));
+    harness.fetcher.serve(FIRST, allows.collect());
+    let after = harness.ingest().await.remove(0);
+    let reason = RejectReason::BlockedCollapsed {
+        found: 0,
+        previous: 1000,
+        format: AdlistFormat::Adblock,
+    };
+    assert_eq!(rejection(&after), &reason);
+    assert_eq!(after.in_force(), before.in_force());
+    assert_eq!(harness.store.stored_count(FIRST), Some(1000));
+    assert_eq!(
+        harness.store.stale(FIRST).map(|marker| marker.reason),
+        Some(reason)
+    );
+}
+
+#[tokio::test]
 async fn a_first_ingest_has_nothing_to_collapse_from() {
     let harness = Harness::new(&[FIRST]);
     harness.fetcher.serve(FIRST, list_of("ads", 50));

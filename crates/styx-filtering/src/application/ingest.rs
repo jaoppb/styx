@@ -5,8 +5,8 @@ use std::sync::Arc;
 use styx_core::Clock;
 
 use crate::domain::adlist::{
-    AdlistDefinition, AdlistId, LastKnownGood, ParsedAdlist, RejectReason, SanityChecks,
-    StaleMarker,
+    AdlistDefinition, AdlistId, DomainCounts, LastKnownGood, ParsedAdlist, RejectReason,
+    SanityChecks, StaleMarker,
 };
 use crate::domain::ports::{AdlistFetcher, IngestJournal, RuleStore, StoreError};
 
@@ -120,8 +120,8 @@ where
 
     async fn ingest(&self, definition: AdlistDefinition) -> Result<IngestedList, StoreError> {
         let previous = self.store.last_known_good(definition.id).await?;
-        let previous_count = previous.as_ref().map(LastKnownGood::count);
-        match self.fetch_checked(&definition, previous_count).await {
+        let previous_counts = previous.as_ref().map(|copy| copy.domains.counts());
+        match self.fetch_checked(&definition, previous_counts).await {
             Ok(parsed) => self.accept(&definition, parsed).await,
             Err(reason) => self.reject(definition, reason, previous).await,
         }
@@ -130,11 +130,11 @@ where
     async fn fetch_checked(
         &self,
         definition: &AdlistDefinition,
-        previous_count: Option<usize>,
+        previous: Option<DomainCounts>,
     ) -> Result<ParsedAdlist, RejectReason> {
         let staged = self.fetcher.fetch(definition, self.byte_limit).await?;
         let checks = self.checks;
-        on_blocking_thread(move || checks.evaluate(staged, previous_count)).await
+        on_blocking_thread(move || checks.evaluate(staged, previous)).await
     }
 
     async fn accept(

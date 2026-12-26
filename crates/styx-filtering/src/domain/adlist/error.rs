@@ -68,6 +68,17 @@ pub enum RejectReason {
         /// The format the body was read in.
         format: AdlistFormat,
     },
+    /// The list lost too many of the domains it blocks since the last good copy, although
+    /// with the ones it allows it did not lose too many.
+    #[error("the blocked domains of the list fell from {previous} to {found}")]
+    BlockedCollapsed {
+        /// Blocked domains found in the body.
+        found: usize,
+        /// Blocked domains in the last good copy.
+        previous: usize,
+        /// The format the body was read in.
+        format: AdlistFormat,
+    },
     /// The checks stopped before they reached a verdict.
     #[error("the list could not be checked: {reason}")]
     ChecksFailed {
@@ -88,9 +99,9 @@ impl RejectReason {
     #[must_use]
     pub const fn format(&self) -> Option<AdlistFormat> {
         match self {
-            Self::TooFewValidDomains { format, .. } | Self::CountCollapsed { format, .. } => {
-                Some(*format)
-            }
+            Self::TooFewValidDomains { format, .. }
+            | Self::CountCollapsed { format, .. }
+            | Self::BlockedCollapsed { format, .. } => Some(*format),
             Self::Fetch(_)
             | Self::HtmlContentType(_)
             | Self::HtmlBodySniffed

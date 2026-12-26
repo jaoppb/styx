@@ -1668,6 +1668,12 @@ above as follows. The reference for the syntax is AdGuard's page on
   `LastKnownGood`, and the floor and collapse checks count both together. The log of a
   rejection gives the two counts of the copy in force apart, as `blocked_in_force` and
   `allowed_in_force`.
+- *The blocked domains may not collapse on their own either.* Counted only together, a list
+  that went from 1,000 blocks to none and 500 allows would replace its last good copy, and
+  nothing it blocked would stay blocked. `evaluate` takes the previous `DomainCounts`, one
+  count per side, and also rejects a list whose blocks fall below `collapse_ratio` of the
+  previous ones, with `RejectReason::BlockedCollapsed`. A previous copy with no blocks has
+  none to lose.
 - *An allow from a list beats a block from any list*, the operator's own blocks included,
   because allow always beats block. A subscribed list can therefore unblock a name for the
   whole house, as it can block one. The accepted risk of #160 has a harder form here: a list
