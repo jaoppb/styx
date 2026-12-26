@@ -1,9 +1,10 @@
+use std::env::current_exe;
 use std::io::Write;
+use std::process::Command;
 use std::sync::Mutex;
 
 use tokio::net::TcpSocket;
-use tracing::subscriber::{set_default, DefaultGuard, NoSubscriber};
-use tracing::Dispatch;
+use tracing::subscriber::set_default;
 
 use super::redirects::found;
 use super::*;
@@ -21,7 +22,6 @@ const PRIVATE: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 1);
 /// Stands for an address that may be anywhere, such as a 6to4 one.
 const SPECIAL: Ipv4Addr = Ipv4Addr::new(127, 0, 4, 1);
 
-/// What the thread of one test logged.
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
 
@@ -32,32 +32,6 @@ impl Write for Log {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-struct LogGuard {
-    _log: DefaultGuard,
-    /// While only one subscriber exists, `tracing` lets the first thread that reaches an event
-    /// decide for the whole process whether it is enabled, and other tests have no subscriber.
-    _second: Dispatch,
-}
-
-impl Log {
-    fn install(&self) -> LogGuard {
-        let log = self.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(move || log.clone())
-            .finish();
-        LogGuard {
-            _log: set_default(subscriber),
-            _second: Dispatch::new(NoSubscriber::default()),
-        }
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
 }
 
@@ -209,9 +183,24 @@ async fn a_public_address_of_the_own_network_is_local() {
     assert_eq!(staged.unwrap().bytes(), BODY.as_bytes());
 }
 
+/// `tracing` caches whether an event is enabled for the whole process, so a fetch in another
+/// test could switch one off.
+#[test]
+fn each_refused_address_is_logged_once_within_the_span_of_its_fetch() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = Command::new(current_exe().unwrap())
+        .args(["--ignored", "--exact"])
+        .arg(format!("{module}::refusals_logged_by_a_process_of_its_own"))
+        .output()
+        .unwrap();
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(output.contains("1 passed"), "{output}");
+}
+
 /// One address is refused before a connection and the other only after it.
 #[tokio::test]
-async fn each_refused_address_is_logged_once_within_the_span_of_its_fetch() {
+#[ignore = "run by the test above"]
+async fn refusals_logged_by_a_process_of_its_own() {
     let own = start_on(OWN, 0, |_| ok("", BODY)).await;
     let moved = own.url("http", "/list");
     let public = start_on(PUBLIC, 0, move |_| found(&moved)).await;
@@ -227,12 +216,17 @@ async fn each_refused_address_is_logged_once_within_the_span_of_its_fetch() {
     );
 
     let log = Log::default();
-    let guard = log.install();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = set_default(subscriber);
     let fetched = fetcher.fetch(&definition, BYTE_LIMIT).await;
-    drop(guard);
 
     assert_failed_with(fetched, "may not lead here");
-    let text = log.text();
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     let refusals: Vec<&str> = text
         .lines()
         .filter(|line| line.contains("out of reach") || line.contains("may not lead here"))
