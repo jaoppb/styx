@@ -3,13 +3,7 @@
 use styx_proto::Name;
 
 use crate::domain::adlist::RejectReason;
-
-/// What an adlist does with a domain it names, and with every name below it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DomainAction {
-    Block,
-    Allow,
-}
+use crate::domain::matcher::RuleAction;
 
 /// The domains one adlist blocks and allows, lowercased. Each side is sorted and holds a
 /// domain once, so a domain on both sides counts twice: it is two rules.
@@ -44,7 +38,7 @@ impl AdlistDomains {
     /// Adds a domain, or fails when there are `max_domains` already, on both sides together.
     pub(super) fn add(
         &mut self,
-        action: DomainAction,
+        action: RuleAction,
         name: Name,
         max_domains: usize,
     ) -> Result<(), RejectReason> {
@@ -52,8 +46,8 @@ impl AdlistDomains {
             return Err(RejectReason::TooManyDomains { limit: max_domains });
         }
         match action {
-            DomainAction::Block => self.blocked.push(name),
-            DomainAction::Allow => self.allowed.push(name),
+            RuleAction::Block => self.blocked.push(name),
+            RuleAction::Allow => self.allowed.push(name),
         }
         Ok(())
     }

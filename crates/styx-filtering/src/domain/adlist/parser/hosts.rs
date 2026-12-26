@@ -3,8 +3,8 @@
 use std::net::IpAddr;
 
 use super::{has_only_hostname_characters, parse_domain, ParsedAdlist};
-use crate::domain::adlist::domains::DomainAction;
 use crate::domain::adlist::RejectReason;
+use crate::domain::matcher::RuleAction;
 
 impl ParsedAdlist {
     /// Reads one line. A line whose first field is an IP address is a hosts entry, and any
@@ -49,7 +49,7 @@ impl ParsedAdlist {
         let Some(domain) = parse_domain(text) else {
             return Ok(());
         };
-        self.domains.add(DomainAction::Block, domain, max_domains)
+        self.domains.add(RuleAction::Block, domain, max_domains)
     }
 }
 

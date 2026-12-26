@@ -9,8 +9,8 @@
 use styx_proto::Name;
 
 use super::{parse_domain, ParsedAdlist};
-use crate::domain::adlist::domains::DomainAction;
 use crate::domain::adlist::RejectReason;
+use crate::domain::matcher::RuleAction;
 
 const HEADER_START: &[u8] = b"[adblock";
 const EXCEPTION: &[u8] = b"@@";
@@ -38,8 +38,8 @@ impl ParsedAdlist {
             return Ok(());
         }
         let (action, pattern) = match line.strip_prefix(EXCEPTION) {
-            Some(pattern) => (DomainAction::Allow, pattern),
-            None => (DomainAction::Block, line),
+            Some(pattern) => (RuleAction::Allow, pattern),
+            None => (RuleAction::Block, line),
         };
         let Some(domain) = parse_pattern(pattern) else {
             self.skip_line();
