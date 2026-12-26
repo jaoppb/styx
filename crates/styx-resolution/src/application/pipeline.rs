@@ -12,6 +12,7 @@ use styx_proto::{
 use crate::application::terminal::{RefusedTerminal, TerminalHandler};
 use crate::domain::answer::{
     ForgedAnswer, ForgedSource, ResolutionOutcome, ResolutionResponse, ResolutionResponseParts,
+    DEFAULT_ANY_RESPONSE_TTL,
 };
 use crate::domain::client_reply::conform_to_query;
 use crate::domain::error::PipelineError;
@@ -27,12 +28,13 @@ const LOCAL_RECORD_TTL: Ttl = Ttl::from_secs(60);
 /// DNS resolution pipeline enforcing fixed stage execution order.
 ///
 /// Order is a correctness property: Local Records -> Locally served -> Filter -> AAAA filter
-/// -> Cache -> Upstream.
+/// -> RFC 8482 ANY -> Cache -> Upstream.
 pub struct Pipeline<L, F, O, C, T = RefusedTerminal> {
     local_records: Arc<L>,
     locally_served: LocallyServed,
     filter: Arc<F>,
     filter_aaaa: bool,
+    any_response_ttl: Ttl,
     observer: Arc<O>,
     clock: Arc<C>,
     terminal: Arc<T>,
@@ -59,6 +61,7 @@ where
             locally_served: LocallyServed::default(),
             filter,
             filter_aaaa: false,
+            any_response_ttl: DEFAULT_ANY_RESPONSE_TTL,
             observer,
             clock,
             terminal: Arc::new(RefusedTerminal::new()),
@@ -81,6 +84,13 @@ where
         self
     }
 
+    /// Sets the TTL applied to synthesized RFC 8482 `HINFO` answers for `ANY` queries.
+    #[must_use]
+    pub const fn with_any_response_ttl(mut self, ttl: Ttl) -> Self {
+        self.any_response_ttl = ttl;
+        self
+    }
+
     /// Replaces the table of names styx answers itself.
     #[must_use]
     pub fn with_locally_served(mut self, locally_served: LocallyServed) -> Self {
@@ -96,6 +106,7 @@ where
             locally_served: self.locally_served,
             filter: self.filter,
             filter_aaaa: self.filter_aaaa,
+            any_response_ttl: self.any_response_ttl,
             observer: self.observer,
             clock: self.clock,
             terminal,
@@ -145,6 +156,7 @@ where
             .or_else(|| self.try_locally_served(ctx, question))
             .or_else(|| self.try_filter(ctx, question))
             .or_else(|| self.try_aaaa_filter(ctx, question))
+            .or_else(|| self.try_any_response(ctx, question))
         {
             return Ok(self.finish_forged(ctx, question, forged));
         }
@@ -237,6 +249,13 @@ where
             ResponseCode::NOERROR,
             ForgedSource::AaaaFiltered,
         ))
+    }
+
+    fn try_any_response(&self, ctx: &RequestContext, question: &Question) -> Option<ForgedAnswer> {
+        if question.qtype != RecordType::ANY {
+            return None;
+        }
+        Some(ForgedAnswer::rfc8482(ctx, question, self.any_response_ttl))
     }
 
     async fn run_terminal(

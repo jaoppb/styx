@@ -99,16 +99,23 @@ async fn test_aaaa_reaches_the_upstream_when_the_key_is_absent() {
 }
 
 #[tokio::test]
-async fn test_any_questions_still_reach_the_upstream_with_filter_aaaa_on() {
+async fn test_any_questions_return_rfc8482_hinfo_with_filter_aaaa_on() {
     let mut fixture = ForwardingFixture::boot("filter_aaaa = true")
         .await
         .expect("boot");
 
-    fixture.ask(QNAME, RecordType::ANY).await.expect("answer");
+    let response = fixture.ask(QNAME, RecordType::ANY).await.expect("answer");
 
-    assert_eq!(fixture.upstream.query_count(), 1);
+    assert_eq!(response.header.rcode, ResponseCode::NOERROR);
+    assert!(!response.header.authentic_data, "a forged reply has AD=0");
+    assert_eq!(response.answers.len(), 1);
+    assert_eq!(
+        response.answers.first().map(|rr| rr.rtype),
+        Some(RecordType::HINFO)
+    );
+    assert_eq!(fixture.upstream.query_count(), 0, "no ANY leaves styx");
     let outcome = fixture.observer.last().expect("outcome recorded");
-    assert_ne!(outcome.source(), AnswerSource::AaaaFiltered);
+    assert_eq!(outcome.source(), AnswerSource::Rfc8482);
 
     fixture.server.shutdown().await.expect("shutdown");
 }

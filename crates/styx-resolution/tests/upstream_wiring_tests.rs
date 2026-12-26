@@ -154,6 +154,7 @@ fn loopback_server_config() -> ServerConfig {
         limits: styx_resolution::ConcurrencyLimits::default_limits(),
         filter_aaaa: false,
         doh_canary: true,
+        any_response_ttl: styx_resolution::domain::answer::DEFAULT_ANY_RESPONSE_TTL,
         client_access: styx_resolution::ClientAccess::default(),
         supervisor: styx_resolution::SupervisorBackoffPolicy::default(),
         upstream: None,
