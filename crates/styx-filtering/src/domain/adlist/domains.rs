@@ -39,8 +39,9 @@ impl AdlistDomains {
 
     /// Returns the domains to allow.
     ///
-    /// Allow always beats block, whatever list either comes from: a list that allows a
-    /// domain unblocks it for every other list too.
+    /// Allow always beats block within the groups the list feeds, wherever the block comes
+    /// from: a list that allows a domain unblocks it for every other list, and for the
+    /// operator's own blocks too.
     #[must_use]
     pub fn allowed(&self) -> &[Name] {
         &self.allowed

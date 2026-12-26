@@ -272,8 +272,8 @@ inherits that commitment rather than re-deciding it.
 
 ## Entities
 
-*(Adlist ingestion was built differently: see the amendment for issue #160 in work
-stream 4.)*
+*(Adlist ingestion was built differently: see the amendments for issues #160 and #102 in
+work stream 4.)*
 
 ```mermaid
 classDiagram
@@ -929,7 +929,7 @@ posture differs by half of the crate:
 ### Crate and module layout
 
 *(The `adlist/`, `ports.rs`, `parser.rs` and `ingest_fixtures.rs` entries were built
-differently: see the amendment for issue #160 in work stream 4.)*
+differently: see the amendments for issues #160 and #102 in work stream 4.)*
 
 ```text
 styx-filtering/
@@ -1596,10 +1596,13 @@ from the text and diagrams of this canvas as follows.)*
 - *Rules are names.* `LastKnownGood` holds the domains of a list as lowercased
   `styx-proto` `Name`s, not `DomainRule`s: every entry of an adlist is a block. The
   builder adds the action, the groups and the origin.
+  *(Superseded by the amendment of issue #102 below: an adblock list may allow too, so a
+  list gives the action.)*
 - *The parser is in `domain::adlist::parser`*, not in `infrastructure`. `SanityChecks`
   calls it, `domain` may not name `infrastructure`, and it does no I/O. `ParsedAdlist`
   replaces `HostsParser` and `DomainListParser`: it tells the format line by line, so a
   list needs no format setting.
+  *(Superseded by the amendment of issue #102 below: the format is told per list.)*
 - *What a line may block.* A name needs two labels, and its last label may be neither
   numeric nor `localdomain` (with or without `4` or `6`): hosts lists carry the machine's
   own entries, such as `127.0.0.1 local`. A hosts entry counts only with an unspecified or
@@ -1675,8 +1678,9 @@ above as follows. The reference for the syntax is AdGuard's page on
   previous ones, with `RejectReason::BlockedCollapsed`. A previous copy with no blocks has
   none to lose.
 - *An allow from a list beats a block from any list*, the operator's own blocks included,
-  because allow always beats block. A subscribed list can therefore unblock a name for the
-  whole house, as it can block one. The accepted risk of #160 has a harder form here: a list
+  because allow always beats block. It does so within the groups the list feeds, which until
+  Phase 9 is every client. A subscribed list can therefore unblock a name for the whole
+  house, as it can block one. The accepted risk of #160 has a harder form here: a list
   that allows a public suffix, as `@@||co.uk^`, unblocks everything below it, and nothing
   beats an allow.
 - *The limits of #160 cover both sides.* `max_domains` counts blocks and allows together,
@@ -1689,8 +1693,10 @@ above as follows. The reference for the syntax is AdGuard's page on
   wildcards, regular expressions, patterns with no `||` or not ending in `^` or `^|`, and any
   rule with a `$` modifier. A modifier is never dropped to keep its rule, since that could
   widen the rule or change what it means. #107 covers `$dnstype`; no issue covers the others
-  yet. A list of nothing but `##.banner` rules, with no header, is not told as adblock: its
-  lines read as comments, so it is rejected with none counted.
+  yet. The exact-host exception `@@|host^|` is skipped because a rule here always covers the
+  names below its own, so it would allow more than the list asks for. A list of nothing but
+  `##.banner` rules, with no header, is not told as adblock: its lines read as comments, so
+  it is rejected with none counted.
 - *A skipped exception is also counted apart*, as `skipped_exceptions`, which is part of
   `skipped_lines`: it tells an operator that the list meant to allow more than it does.
 - *A single label is refused here too*, although `||zip^` is a valid way to block a whole
