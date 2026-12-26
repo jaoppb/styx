@@ -41,6 +41,9 @@ pub enum IngestOutcome {
         /// Lines of the body that gave no domain to block or allow. Blank lines, comments and
         /// the header of an adblock list are not counted.
         skipped_lines: usize,
+        /// How many of those lines are exceptions of an adblock list, `@@` rules that gave no
+        /// domain to allow.
+        skipped_exceptions: usize,
     },
     /// The new body was rejected.
     Rejected {
@@ -141,6 +144,7 @@ where
     ) -> Result<IngestedList, StoreError> {
         let format = parsed.format();
         let skipped_lines = parsed.skipped_lines();
+        let skipped_exceptions = parsed.skipped_exceptions();
         let copy = LastKnownGood {
             list: definition.id,
             domains: Arc::new(parsed.into_domains()),
@@ -154,6 +158,7 @@ where
             blocked = copy.domains.blocked().len(),
             allowed = copy.domains.allowed().len(),
             skipped_lines,
+            skipped_exceptions,
             "adlist accepted"
         );
         Ok(IngestedList {
@@ -161,6 +166,7 @@ where
             outcome: IngestOutcome::Accepted {
                 copy,
                 skipped_lines,
+                skipped_exceptions,
             },
         })
     }

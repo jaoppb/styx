@@ -276,15 +276,17 @@ async fn the_domains_a_list_allows_are_kept_apart_from_the_ones_it_blocks() {
     let blocks: String = (0..50)
         .map(|index| format!("||ads{index}.example.com^\n"))
         .collect();
-    let body = format!("{blocks}@@||cdn.example.com^\nexample.com##.banner\n");
+    let body =
+        format!("{blocks}@@||cdn.example.com^\n@@|img.example.com^|\nexample.com##.banner\n");
     harness.fetcher.serve(FIRST, body);
     let ingested = harness.ingest().await.remove(0);
     let IngestOutcome::Accepted {
         copy,
-        skipped_lines: 1,
+        skipped_lines: 2,
+        skipped_exceptions: 1,
     } = ingested.outcome
     else {
-        panic!("one skipped line expected: {ingested:?}");
+        panic!("two skipped lines, one an exception, expected: {ingested:?}");
     };
     let cdn = Name::from_ascii("cdn.example.com").unwrap();
     assert_eq!(copy.domains.blocked().len(), 50);

@@ -54,7 +54,7 @@ async fn an_accepted_list_is_logged_with_what_it_blocks_allows_and_skips() {
     let blocks: String = (0..60)
         .map(|index| format!("||ads{index}.example.com^\n"))
         .collect();
-    let body = blocks + "@@||cdn.example.com^\nexample.com##.banner\n/ads.js\n";
+    let body = blocks + "@@||cdn.example.com^\n@@|img.example.com^|\nexample.com##.banner\n";
     harness.fetcher.serve(FIRST, body);
     harness.ingest().await;
 
@@ -62,6 +62,7 @@ async fn an_accepted_list_is_logged_with_what_it_blocks_allows_and_skips() {
     assert_eq!(acceptance["blocked"], "60");
     assert_eq!(acceptance["allowed"], "1");
     assert_eq!(acceptance["skipped_lines"], "2");
+    assert_eq!(acceptance["skipped_exceptions"], "1");
     assert_eq!(acceptance["format"], "adblock");
 }
 

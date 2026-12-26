@@ -43,6 +43,9 @@ impl ParsedAdlist {
         };
         let Some(domain) = parse_pattern(pattern) else {
             self.skip_line();
+            if action == RuleAction::Allow {
+                self.skipped_exceptions = self.skipped_exceptions.saturating_add(1);
+            }
             return Ok(());
         };
         self.domains.add(action, domain, max_domains)
@@ -117,6 +120,7 @@ mod tests {
         assert_eq!(parsed.domains().allowed(), names(&["cdn.example.com"]));
         assert_eq!(parsed.domains().count(), 2);
         assert_eq!(parsed.skipped_lines(), 0);
+        assert_eq!(parsed.skipped_exceptions(), 0);
     }
 
     #[test]
@@ -193,10 +197,11 @@ mod tests {
             "||example.com^ # why",
             "||caf\u{e9}.example.com^",
         ] {
-            for line in [rule.to_owned(), format!("@@{rule}")] {
+            for (line, exceptions) in [(rule.to_owned(), 0), (format!("@@{rule}"), 1)] {
                 let parsed = parse(&line);
                 assert_eq!(parsed.domains().count(), 0, "{line}");
                 assert_eq!(parsed.skipped_lines(), 1, "{line}");
+                assert_eq!(parsed.skipped_exceptions(), exceptions, "{line}");
             }
         }
     }
@@ -212,11 +217,12 @@ mod tests {
             "unknown",
             "",
         ] {
-            for start in ["", "@@"] {
+            for (start, exceptions) in [("", 0), ("@@", 1)] {
                 let line = format!("{start}||example.com^${modifier}");
                 let parsed = parse(&line);
                 assert_eq!(parsed.domains().count(), 0, "{line}");
                 assert_eq!(parsed.skipped_lines(), 1, "{line}");
+                assert_eq!(parsed.skipped_exceptions(), exceptions, "{line}");
             }
         }
     }

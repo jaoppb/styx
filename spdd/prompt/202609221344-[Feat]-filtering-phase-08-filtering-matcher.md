@@ -1683,6 +1683,8 @@ above as follows. The reference for the syntax is AdGuard's page on
   widen the rule or change what it means. #107 covers `$dnstype`; no issue covers the others
   yet. A list of nothing but `##.banner` rules, with no header, is not told as adblock: its
   lines read as comments, so it is rejected with none counted.
+- *A skipped exception is also counted apart*, as `skipped_exceptions`, which is part of
+  `skipped_lines`: it tells an operator that the list meant to allow more than it does.
 - *A single label is refused here too*, although `||zip^` is a valid way to block a whole
   top-level domain. One line of a remote list would block, or allow, every site under it.
   The known cost: HaGeZi's "Most Abused TLDs" lists hold little else, so they fall below the

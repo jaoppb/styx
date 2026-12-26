@@ -23,6 +23,7 @@ pub struct ParsedAdlist {
     format: AdlistFormat,
     domains: AdlistDomains,
     skipped_lines: usize,
+    skipped_exceptions: usize,
 }
 
 impl ParsedAdlist {
@@ -39,6 +40,7 @@ impl ParsedAdlist {
             format: AdlistFormat::detect(body),
             domains: AdlistDomains::default(),
             skipped_lines: 0,
+            skipped_exceptions: 0,
         };
         let mut lines = body.split(|byte| *byte == b'\n');
         match parsed.format {
@@ -70,6 +72,13 @@ impl ParsedAdlist {
     #[must_use]
     pub const fn skipped_lines(&self) -> usize {
         self.skipped_lines
+    }
+
+    /// Returns how many of the skipped lines are exceptions of an adblock list, `@@` rules that
+    /// gave no domain to allow. The names they were meant to allow may stay blocked.
+    #[must_use]
+    pub const fn skipped_exceptions(&self) -> usize {
+        self.skipped_exceptions
     }
 
     /// Keeps the domains and drops what is known only about the body.
