@@ -10,8 +10,8 @@ use std::time::Duration;
 use styx_testkit::{ExampleDocument, SchemaTable};
 
 use super::{
-    FilteringConfig, RawFiltering, DEFAULT_FETCH_TIMEOUT_SECS, DEFAULT_MAX_DOMAINS,
-    DEFAULT_MAX_LIST_BYTES, DEFAULT_MAX_TOTAL_DOMAINS,
+    FilteringConfig, RawFiltering, DEFAULT_ADLIST_REFRESH_HOURS, DEFAULT_FETCH_TIMEOUT_SECS,
+    DEFAULT_MAX_DOMAINS, DEFAULT_MAX_LIST_BYTES, DEFAULT_MAX_TOTAL_DOMAINS,
 };
 use crate::domain::adlist::SanityChecks;
 
@@ -26,6 +26,7 @@ const SCHEMA: &[SchemaTable] = &[SchemaTable {
         "lists",
         "allow",
         "block",
+        "adlist_refresh_hours",
         "fetch_timeout_secs",
         "max_list_bytes",
         "max_domains",
@@ -38,6 +39,7 @@ fn filtering_fields(raw: &RawFiltering) {
         lists: _,
         allow: _,
         block: _,
+        adlist_refresh_hours: _,
         fetch_timeout_secs: _,
         max_list_bytes: _,
         max_domains: _,
@@ -68,6 +70,12 @@ fn commented_filtering_bounds_equal_the_defaults_once_enabled() {
     let config = FilteringConfig::from_toml_str(&enabled)
         .expect("switched-on [filtering] parses")
         .expect("present");
+    assert_eq!(
+        config.refresh_interval(),
+        Some(Duration::from_secs(
+            DEFAULT_ADLIST_REFRESH_HOURS.saturating_mul(3_600)
+        ))
+    );
     assert_eq!(
         config.fetch_timeout(),
         Duration::from_secs(DEFAULT_FETCH_TIMEOUT_SECS)

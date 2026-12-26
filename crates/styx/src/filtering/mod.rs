@@ -13,7 +13,7 @@ use anyhow::Context;
 use styx_core::{SystemClock, SystemSleeper};
 use styx_filtering::{
     BootRecoveryWorker, FileAdlistFetcher, FilteringConfig, HttpAdlistFetcher, IngestService,
-    MatcherHandle, ReloadService, SourceAdlistFetcher,
+    MatcherHandle, RandomJitter, ReloadService, ScheduledRefreshWorker, SourceAdlistFetcher,
 };
 
 use crate::pools::Pools;
@@ -31,13 +31,31 @@ pub type FilteringWorker = BootRecoveryWorker<
     SystemSleeper,
 >;
 
-/// Output of [`prepare`]: the policy ready for the pipeline and the background boot
-/// recovery worker.
+/// Concrete scheduled refresh worker wired in the `styx` binary.
+pub type FilteringRefreshWorker = ScheduledRefreshWorker<
+    SourceAdlistFetcher<PoolHostResolver>,
+    InMemoryFilteringStore,
+    InMemoryFilteringStore,
+    Arc<SystemClock>,
+    SystemSleeper,
+    RandomJitter,
+>;
+
+/// Background filtering tasks spawned after startup.
+pub struct FilteringWorkers {
+    /// Boot ingest and exponential-backoff recovery worker.
+    pub recovery: FilteringWorker,
+    /// Periodic refresh worker, present when lists are configured and `adlist_refresh_hours > 0`.
+    pub refresh: Option<FilteringRefreshWorker>,
+}
+
+/// Output of [`prepare`]: the policy ready for the pipeline and the background filtering
+/// workers.
 pub struct PreparedFiltering {
     /// Policy adapter evaluating queries against the active matcher snapshot.
     pub policy: StyxFilterPolicy,
-    /// Boot ingest and exponential-backoff recovery worker.
-    pub worker: FilteringWorker,
+    /// Boot recovery and optional scheduled refresh workers.
+    pub workers: FilteringWorkers,
 }
 
 /// Wires `[filtering]` and publishes manual rules immediately with no network I/O
@@ -74,9 +92,62 @@ pub async fn prepare(
         .await
         .context("failed to publish initial filtering rules")?;
 
-    let worker = BootRecoveryWorker::new(reload, sleeper);
+    let refresh = scheduled_refresh_interval(config).map(|interval| {
+        ScheduledRefreshWorker::new(
+            Arc::clone(&reload),
+            Arc::clone(&sleeper),
+            interval,
+            RandomJitter,
+        )
+    });
+    let recovery = BootRecoveryWorker::new(reload, sleeper);
     Ok(PreparedFiltering {
         policy: StyxFilterPolicy::new(handle),
-        worker,
+        workers: FilteringWorkers { recovery, refresh },
     })
+}
+
+fn scheduled_refresh_interval(config: &FilteringConfig) -> Option<Duration> {
+    if config.lists().is_empty() {
+        return None;
+    }
+    config.refresh_interval()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_refresh_interval_when_lists_are_empty() {
+        let config = FilteringConfig::from_toml_str(
+            "[filtering]\nadlist_refresh_hours = 24\nallow = [\"example.com\"]",
+        )
+        .expect("valid filtering config")
+        .expect("filtering section present");
+        assert_eq!(scheduled_refresh_interval(&config), None);
+    }
+
+    #[test]
+    fn refresh_interval_enabled_when_lists_are_configured() {
+        let config = FilteringConfig::from_toml_str(
+            "[filtering]\nlists = [\"https://example.com/list.txt\"]\nadlist_refresh_hours = 12",
+        )
+        .expect("valid filtering config")
+        .expect("filtering section present");
+        assert_eq!(
+            scheduled_refresh_interval(&config),
+            Some(Duration::from_secs(43_200))
+        );
+    }
+
+    #[test]
+    fn no_refresh_interval_when_refresh_hours_is_zero() {
+        let config = FilteringConfig::from_toml_str(
+            "[filtering]\nlists = [\"https://example.com/list.txt\"]\nadlist_refresh_hours = 0",
+        )
+        .expect("valid filtering config")
+        .expect("filtering section present");
+        assert_eq!(scheduled_refresh_interval(&config), None);
+    }
 }

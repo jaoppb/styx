@@ -192,12 +192,15 @@ addr = "9.9.9.9:53"
 # max_request_body_bytes = 4096
 
 # Filtering policy and adlist fetch bounds (ADR 0033). Off unless `[filtering]` is
-# uncommented. Policy keys (`lists`, `allow`, `block`) will move to the database in
-# Phase 9; the fetch bounds stay in this file.
+# uncommented. Policy keys (`lists`, `allow`, `block`, `adlist_refresh_hours`) will
+# move to the database in Phase 9; the fetch bounds stay in this file.
+# Setting `adlist_refresh_hours = 0` disables regular scheduled refreshes while
+# boot-failure recovery still retries missing lists.
 # [filtering]
 # lists = ["https://example.com/blocklist.txt"]
 # allow = []
 # block = []
+# adlist_refresh_hours = 24
 # fetch_timeout_secs = 30
 # max_list_bytes = 33554432
 # max_domains = 2000000

@@ -8,11 +8,16 @@ pub mod application;
 pub mod domain;
 pub mod infrastructure;
 
-pub use application::config::{FilteringConfig, FilteringConfigError};
+pub use application::config::{
+    FilteringConfig, FilteringConfigError, DEFAULT_ADLIST_REFRESH_HOURS, MAX_ADLIST_REFRESH_HOURS,
+};
 pub use application::handle::MatcherHandle;
 pub use application::ingest::{IngestOutcome, IngestService, IngestedList};
 pub use application::recovery::{
     next_retry_delay, BootRecoveryWorker, INITIAL_RETRY_DELAY, MAX_RETRY_DELAY,
+};
+pub use application::refresh::{
+    jittered_interval, max_jitter, Jitter, RandomJitter, ScheduledRefreshWorker, MAX_REFRESH_JITTER,
 };
 pub use application::reload::{
     ReloadError, ReloadReport, ReloadService, ReloadTrigger, StaleListSummary,

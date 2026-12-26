@@ -1,8 +1,8 @@
 //! The `[filtering]` section of the TOML file.
 //!
 //! Temporary file-backed replacement for Phase 9 storage (ADR 0033): policy keys (`lists`,
-//! `allow`, `block`) and infrastructure bounds (`fetch_timeout_secs`, `max_list_bytes`,
-//! `max_domains`, `max_total_domains`).
+//! `allow`, `block`, `adlist_refresh_hours`) and infrastructure bounds
+//! (`fetch_timeout_secs`, `max_list_bytes`, `max_domains`, `max_total_domains`).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -16,6 +16,11 @@ use crate::domain::adlist::{
 };
 use crate::domain::ports::ManualRules;
 
+/// Default interval between scheduled adlist refreshes, in hours.
+pub const DEFAULT_ADLIST_REFRESH_HOURS: u64 = 24;
+/// Maximum allowed interval between scheduled adlist refreshes, in hours (one year).
+pub const MAX_ADLIST_REFRESH_HOURS: u64 = 8_760;
+const SECONDS_PER_HOUR: u64 = 3_600;
 /// Default per-list fetch timeout, in seconds.
 pub const DEFAULT_FETCH_TIMEOUT_SECS: u64 = 30;
 /// Minimum allowed per-list fetch timeout, in seconds.
@@ -96,6 +101,7 @@ pub enum FilteringConfigError {
 pub struct FilteringConfig {
     lists: Vec<AdlistDefinition>,
     manual_rules: ManualRules,
+    refresh_interval: Option<Duration>,
     fetch_timeout: Duration,
     max_list_bytes: usize,
     max_domains: usize,
@@ -113,6 +119,7 @@ struct RawFiltering {
     lists: Option<Vec<String>>,
     allow: Option<Vec<String>>,
     block: Option<Vec<String>>,
+    adlist_refresh_hours: Option<u64>,
     fetch_timeout_secs: Option<u64>,
     max_list_bytes: Option<usize>,
     max_domains: Option<usize>,
@@ -148,6 +155,8 @@ impl FilteringConfig {
             }
         })?;
 
+        let refresh_interval = parse_refresh_interval(raw.adlist_refresh_hours)?;
+
         let fetch_timeout_secs = raw.fetch_timeout_secs.unwrap_or(DEFAULT_FETCH_TIMEOUT_SECS);
         if !(MIN_FETCH_TIMEOUT_SECS..=MAX_FETCH_TIMEOUT_SECS).contains(&fetch_timeout_secs) {
             return Err(FilteringConfigError::OutOfRange {
@@ -170,6 +179,7 @@ impl FilteringConfig {
         Ok(Self {
             lists,
             manual_rules,
+            refresh_interval,
             fetch_timeout: Duration::from_secs(fetch_timeout_secs),
             max_list_bytes,
             max_domains,
@@ -187,6 +197,12 @@ impl FilteringConfig {
     #[must_use]
     pub const fn manual_rules(&self) -> &ManualRules {
         &self.manual_rules
+    }
+
+    /// Interval between scheduled adlist refreshes, or `None` when disabled (`0`).
+    #[must_use]
+    pub const fn refresh_interval(&self) -> Option<Duration> {
+        self.refresh_interval
     }
 
     /// Per-list fetch timeout.
@@ -221,6 +237,30 @@ impl FilteringConfig {
             ..SanityChecks::default()
         }
     }
+}
+
+fn parse_refresh_interval(hours: Option<u64>) -> Result<Option<Duration>, FilteringConfigError> {
+    let hours = hours.unwrap_or(DEFAULT_ADLIST_REFRESH_HOURS);
+    if hours == 0 {
+        return Ok(None);
+    }
+    if hours > MAX_ADLIST_REFRESH_HOURS {
+        return Err(FilteringConfigError::OutOfRange {
+            key: "adlist_refresh_hours",
+            value: hours,
+            min: 0,
+            max: MAX_ADLIST_REFRESH_HOURS,
+        });
+    }
+    let secs = hours
+        .checked_mul(SECONDS_PER_HOUR)
+        .ok_or(FilteringConfigError::OutOfRange {
+            key: "adlist_refresh_hours",
+            value: hours,
+            min: 0,
+            max: MAX_ADLIST_REFRESH_HOURS,
+        })?;
+    Ok(Some(Duration::from_secs(secs)))
 }
 
 fn positive_limit(
