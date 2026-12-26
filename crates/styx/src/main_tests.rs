@@ -15,7 +15,7 @@ use styx_resolution::{
 };
 use styx_testkit::{CommandableUpstream, FakeNameServer, FakeRole, ZoneScript};
 
-use super::{build_cache, build_pipeline, Pools, RecursionWiring};
+use super::{build_cache, build_pipeline, Pools, RecursionWiring, StyxFilterPolicy};
 
 fn config(main: SocketAddr, router: SocketAddr) -> ServerConfig {
     ServerConfig::from_toml_str(&format!(
@@ -168,6 +168,7 @@ async fn ask_built_pipeline(config: &ServerConfig, qname: &str) -> Result<Messag
         cache,
         &cache_config,
         recursion.chain_material(),
+        StyxFilterPolicy::disabled(),
     );
     pipeline.handle(&query(qname, &clock)).await
 }
@@ -226,4 +227,93 @@ async fn the_parent_of_a_conditional_reverse_zone_is_nodata_without_asking_anyon
 
     assert_eq!(router.query_count(), 1, "10.0.1.5 reached the router");
     assert_eq!(main.query_count(), 0, "and not the main pool");
+}
+
+async fn build_filtered_pipeline(
+    config: &ServerConfig,
+    clock: &Arc<SystemClock>,
+    policy: StyxFilterPolicy,
+) -> Arc<super::ConcretePipeline> {
+    let pool_config = config.upstream.as_ref().expect("an [upstream] section");
+    let cache_config = CacheConfig::from_toml_str("").expect("default [cache]");
+    let recursion = no_recursors(config).await;
+    let pools = Pools::build(pool_config, &recursion, clock).expect("pools");
+    let cache = build_cache(Arc::clone(clock), &cache_config).expect("cache");
+    build_pipeline(
+        pools,
+        Arc::clone(clock),
+        config,
+        cache,
+        &cache_config,
+        recursion.chain_material(),
+        policy,
+    )
+}
+
+#[tokio::test]
+async fn filtering_runs_before_cache_and_clears_ad() {
+    use styx_filtering::{
+        DomainRule, GroupId, GroupMask, MatcherHandle, MatcherSnapshot, RuleAction,
+    };
+    use styx_proto::{RData, ResourceRecord, Ttl};
+    use styx_testkit::ZoneScript;
+
+    let domain = "cached.example.com.";
+    let main = FakeNameServer::start(
+        FakeRole::Authoritative,
+        ZoneScript::new().answer(
+            domain,
+            RecordType::A,
+            vec![ResourceRecord::new(
+                Name::from_ascii(domain).expect("valid name"),
+                RecordType::A,
+                RecordClass::In,
+                Ttl::from_secs(300),
+                RData::A(Ipv4Addr::new(198, 51, 100, 77)),
+            )],
+        ),
+    )
+    .await
+    .expect("main upstream");
+    let router = FakeNameServer::start(FakeRole::Authoritative, ZoneScript::new())
+        .await
+        .expect("router upstream");
+    let config = config(main.udp_addr(), router.udp_addr());
+    let clock = Arc::new(SystemClock::new());
+    let handle = Arc::new(MatcherHandle::empty());
+    let pipeline =
+        build_filtered_pipeline(&config, &clock, StyxFilterPolicy::new(Arc::clone(&handle))).await;
+
+    let first = pipeline
+        .handle(&query(domain, &clock))
+        .await
+        .expect("first answer");
+    assert_eq!(first.header.rcode, ResponseCode::NOERROR);
+    let target = Name::from_ascii(domain).expect("valid name");
+    let a_count = |server: &FakeNameServer| {
+        server
+            .received()
+            .iter()
+            .filter(|q| q.question.qname == target && q.question.qtype == RecordType::A)
+            .count()
+    };
+    assert_eq!(a_count(&main), 1);
+    let before_block_count = main.received().len();
+
+    let rule = DomainRule::new(
+        &target,
+        RuleAction::Block,
+        GroupMask::from_group(GroupId::IMPLICIT),
+    )
+    .expect("rule");
+    drop(handle.publish(Arc::new(MatcherSnapshot::from_rules([rule]))));
+
+    let second = pipeline
+        .handle(&query(domain, &clock))
+        .await
+        .expect("blocked answer");
+    assert_eq!(second.header.rcode, ResponseCode::NXDOMAIN);
+    assert!(!second.header.authentic_data, "AD must be cleared on block");
+    assert!(second.answers.is_empty());
+    assert_eq!(main.received().len(), before_block_count);
 }

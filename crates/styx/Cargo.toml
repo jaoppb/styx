@@ -24,6 +24,7 @@ tracing-subscriber.workspace = true
 # Phases 1+ add them here as they arrive.
 styx-core = { path = "../styx-core" }
 styx-dnssec = { path = "../styx-dnssec" }
+styx-filtering = { path = "../styx-filtering" }
 styx-net = { path = "../styx-net" }
 styx-proto = { path = "../styx-proto" }
 styx-recursion = { path = "../styx-recursion" }

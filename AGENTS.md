@@ -98,12 +98,15 @@ styx/
 ├── Cargo.toml                  # Workspace virtual manifest, dependencies, lints
 ├── crates/
 │   ├── styx/                   # Composition root binary (startup, CLI, wiring)
-│   │   └── src/                # main.rs; upstream.rs: the pool's forwarder/recursor enum;
-│   │                           # pools.rs: the main and conditional upstream pools;
+│   │   └── src/                # main.rs; background.rs: probe, cache stats and filtering
+│   │                           # recovery tasks; upstream.rs: the pool's forwarder/recursor
+│   │                           # enum; pools.rs: the main and conditional upstream pools;
 │   │                           # recursion_wiring.rs: recursor settings and root hints;
 │   │                           # encrypted.rs: certificate, TLS setup and `styx pin`;
 │   │                           # health.rs: `styx health`, the container healthcheck;
 │   │                           # command.rs: the subcommands' names, usage and argument parsing;
+│   │                           # filtering/: FilterPolicy adapter, PoolHostResolver, in-memory
+│   │                           # RuleStore/IngestJournal and boot recovery wiring;
 │   │                           # dnssec/: the ResponseValidator adapter over styx-dnssec,
 │   │                           # pushed DS store, pool chain source (one shared fetch per
 │   │                           # zone), material cache (bounded in octets), throttled
@@ -155,14 +158,17 @@ styx/
 │   │   │   │                   # single-flight, priming, diagnostics assembly, [recursion] config
 │   │   │   └── infrastructure/ # In-memory infra cache, Do53 transport, root hints, sinks
 │   │   └── differential/       # unbound config and corpus for `just differential`
-│   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion and
-│   │   │                       # the matcher; neither is wired in yet)
+│   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion,
+│   │   │                       # matcher, [filtering] config, reload and boot recovery)
 │   │   ├── src/
 │   │   │   ├── domain/         # adlist/ (definition, URL, staging buffer, domains a list
 │   │   │   │                   # names, parser/ by list format: hosts and domains,
 │   │   │   │                   # adblock; sanity checks, last good copy), matcher/
 │   │   │   │                   # (groups, rules, label trie, snapshot, verdict), ports
-│   │   │   ├── application/    # IngestService
+│   │   │   │                   # (including ManualRules)
+│   │   │   ├── application/    # IngestService, FilteringConfig ([filtering]),
+│   │   │   │                   # MatcherHandle (ArcSwap), ReloadService,
+│   │   │   │                   # BootRecoveryWorker
 │   │   │   └── infrastructure/ # SourceAdlistFetcher over FileAdlistFetcher and
 │   │   │                       # HttpAdlistFetcher (hyper HTTP/1 client, rustls)
 │   │   └── fuzz/               # cargo-fuzz target: adlist parser
