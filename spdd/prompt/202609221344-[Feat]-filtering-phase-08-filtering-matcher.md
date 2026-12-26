@@ -1637,11 +1637,57 @@ from the text and diagrams of this canvas as follows.)*
 - *`FileAdlistFetcher`* reads a list from a path through `AdlistFetcher`, within a time
   limit. `AdlistDefinition` has a `source`, the enum `AdlistSource`, in place of its URL.
   `File` is its only variant until the HTTP fetcher (#161) adds one.
+  *(Superseded by the amendment of issue #161 in 4.5.)*
 - *State kept once.* The last ingest time and the last good count are in `LastKnownGood`,
   not in `AdlistDefinition`, and `StagingBuffer` does not name its list.
 - *Tests.* The cases of 4.7 are unit tests beside `IngestService` and `SanityChecks`, not
   `tests/ingest_fixtures.rs`. The shrink override and the empty matcher wait for the code
   they test.
+
+*(Amendment, issue #102: lists in adblock syntax are read too, which changes the amendment
+above as follows. The reference for the syntax is AdGuard's page on
+[DNS filtering rules](https://adguard-dns.io/kb/general/dns-filtering-syntax/).)*
+
+- *The format is told per list*, by `AdlistFormat::detect`, from two kinds of line: rules
+  that start with `||` or `@@||`, and entries, which have the shape of a hosts entry or of a
+  domain. An `[Adblock …]` header above the first of them decides. Without one, the list is
+  adblock when it has more of those rules than entries, so a stray line does not flip a
+  list. Hosts entries and plain domains are still told apart line by line, as #160 left them.
+- *Only the first 1,000 of those lines decide.* The parser reads the whole body again, so
+  counting to the end would add work that grows with the list. With 1,000 of them or more,
+  it takes at least 500 stray lines at the top to flip a list, so a few do not. Comments,
+  blank lines and other rules do not count, so a body with fewer than 1,000 of those lines
+  is still read to the end. A cap on the lines examined would let a long comment header
+  hide the rules, and no real list tried is slow there.
+- *An adblock list may allow.* `||domain^` blocks the domain and `@@||domain^` allows it,
+  each with every name below. A `|` after the `^` changes nothing, because both mark the
+  end of the hostname: the AdGuard DNS filter writes most of its exceptions that way.
+  `AdlistDomains` owns both collections and their count, for `ParsedAdlist` and
+  `LastKnownGood`, and the floor and collapse checks count both together.
+- *An allow from a list beats a block from any list*, the operator's own blocks included,
+  because allow always beats block. A subscribed list can therefore unblock a name for the
+  whole house, as it can block one. The accepted risk of #160 has a harder form here: a list
+  that allows a public suffix, as `@@||co.uk^`, unblocks everything below it, and nothing
+  beats an allow.
+- *The limits of #160 cover both sides.* `max_domains` counts blocks and allows together,
+  repeats included, and stops the parse of either format. For the minimum and the collapse
+  check, a repeated name counts once on its side, and a name both blocked and allowed counts
+  twice, because it is two distinct rules.
+- *A name directly under `arpa` is refused in both directions.* An allow for `ip6.arpa`
+  would undo every block of a name below it, such as a phishing one.
+- *Every other rule of an adblock list is skipped and counted*: cosmetic rules, paths,
+  wildcards, regular expressions, patterns with no `||` or not ending in `^` or `^|`, and any
+  rule with a `$` modifier. A modifier is never dropped to keep its rule, since that could
+  widen the rule or change what it means. #107 covers `$dnstype`; no issue covers the others
+  yet. A list of nothing but `##.banner` rules, with no header, is not told as adblock: its
+  lines read as comments, so it is rejected with none counted.
+- *A single label is refused here too*, although `||zip^` is a valid way to block a whole
+  top-level domain. One line of a remote list would block, or allow, every site under it.
+  The known cost: HaGeZi's "Most Abused TLDs" lists hold little else, so they fall below the
+  minimum of 50 and are rejected.
+- *A plain domain in an adblock list is skipped.* AdGuard blocks that name without its
+  subdomains, which a rule here cannot say, and browser lists hold file names of the same
+  shape, such as `_chartbeat.js`.
 
 #### 4.1 Create `domain::adlist::definition` — `AdlistDefinition`, `StagingBuffer`
 
@@ -1765,6 +1811,65 @@ from the text and diagrams of this canvas as follows.)*
    `SanityChecks` decides.
 4. **Constraints**: `infrastructure` only; never reachable from any hot-path type.
    `tracing` spans per fetch, with the URL and the outcome.
+
+*(Amendment, issue #161: the fetcher follows ADR 0033 and differs from the text above as
+follows.)*
+
+- *One type implements `AdlistFetcher`.* `SourceAdlistFetcher` sends each definition to
+  `FileAdlistFetcher` or `HttpAdlistFetcher` by its `source`. Those two take a path and a
+  URL, not a definition, so neither can be handed a source that it cannot fetch.
+- *`AdlistSource::Url` holds an `AdlistUrl`*, checked when it is built: `http` or `https`, a
+  valid host and port, no user name or password. It is rebuilt from its parsed parts, so
+  that the address shown is the one sent. `Display` and `Debug` hide its query, which may
+  hold a token, and cut a long path, which a redirect lets a server choose.
+- *The reason of a failed fetch is cut and cleaned*, because it is logged and a server
+  chooses much of it: to the longest URL and 16 addresses, with `?` for anything but
+  printable ASCII. A content type needs neither. Only its `essence` is ever shown, and
+  only once `is_html` has matched it to one of two known types.
+- *`StagingBuffer` does not reserve the announced length.* `Content-Length` is untrusted: a
+  server could make styx reserve the whole byte limit and then send nothing. It is used only
+  to refuse early a body that announces more than the limit.
+- *One span per fetch, of a file too*, opened by `SourceAdlistFetcher` with the list, its
+  source and the outcome. What happens to each address, the TLS handshake, the status and
+  each redirect are `debug` events in it.
+- *Names go through the `HostResolver` port*, in `domain::ports`. #162 implements it over
+  the pools. An IP literal is not resolved.
+- *Errors are those of `FetchError`.* A final status other than 200 is `Failed` and names
+  the status. So is a body with a content coding, which the request does not accept:
+  staged as text, it would be rejected as a list without domains.
+- *Redirects.* At most five, never from `https` to `http`. The time limit covers all of
+  them.
+- *A redirect from the internet does not lead into the local network.* An `http` list is
+  not authenticated, so anyone on the way could answer it with a redirect to a router, and
+  styx would send that request from inside. The configured URL may be local, and a server
+  on a local address may redirect to another: a loopback, private, link-local or unique
+  local one, or one on the network of styx itself. Once any other server has answered, a
+  hop sends requests only to public addresses, by the special-purpose registries of the
+  IANA, and to none on the network of styx. The latter matters over IPv6, where the
+  devices of a home have public addresses: one with the first 64 bits of the address that
+  styx connects from is refused. What is checked is the address contacted and not the URL,
+  since a public name may resolve to a private address. An address that is neither public
+  nor local, such as a 6to4 one, may belong to a server far away, so it gets neither
+  right. That includes `100.64.0.0/10`, which providers share among customers and
+  Tailscale uses: a list kept there is fetched, but a server there may not redirect to an
+  address of that range, not even its own. Not covered, because nothing tells styx that
+  they belong to the home: its public IPv4 addresses, and any public IPv6 address with
+  other first 64 bits. Examples of the latter are the router's address on the provider's
+  side, a prefix on the same link that styx has no address in, or only a deprecated one,
+  and every device when styx runs in a container with a network of its own. The opposite
+  is not covered either: a private address may lie beyond the router, on the provider's
+  network, and a server there keeps the right to redirect into the home. That takes a list
+  whose host resolves to such an address, as by a forged DNS answer, and control of what
+  answers there.
+- *Addresses.* The next one is tried when the previous one fails or stays silent for
+  250 ms, the delay that RFC 8305 recommends, and the first to accept wins. A share of the
+  time limit for each address was refused: every redirect resolves and connects again, so
+  one dead address, such as an IPv6 one on a network without IPv6, used up the time of a
+  list that redirects. With a fixed delay, two dead addresses cost 3 s over five redirects,
+  whatever the limit. At most 16 addresses are tried on a hop, because the DNS answer sets
+  their number and each silent one holds a socket. Large networks publish up to eight per
+  family, and a lower limit could drop every IPv4 address behind the IPv6 ones. When all
+  fail, the reason names each one in the order given, and is long enough for all 16.
 
 #### 4.6 Create `application::ingest` — `IngestService`
 

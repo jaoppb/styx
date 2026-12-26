@@ -36,7 +36,8 @@ pub enum IngestOutcome {
     Accepted {
         /// The new copy.
         copy: LastKnownGood,
-        /// Lines of the body, neither blank nor only a comment, that gave no domain to block.
+        /// Lines of the body that gave no domain to block or allow. Blank lines, comments and
+        /// the header of an adblock list are not counted.
         skipped_lines: usize,
     },
     /// The new body was rejected.
@@ -137,16 +138,13 @@ where
         parsed: ParsedAdlist,
     ) -> Result<IngestedList, StoreError> {
         let skipped_lines = parsed.skipped_lines();
-        let copy = LastKnownGood {
-            list: definition.id,
-            domains: parsed.into_domains().into(),
-            fetched_at: self.clock.now_utc(),
-        };
+        let copy = parsed.into_last_known_good(definition.id, self.clock.now_utc());
         self.journal.record_success(copy.clone()).await?;
         tracing::info!(
             list = %definition.id,
             source = %definition.source,
-            domains = copy.count(),
+            blocked = copy.domains.blocked().len(),
+            allowed = copy.domains.allowed().len(),
             skipped_lines,
             "adlist accepted"
         );

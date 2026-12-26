@@ -158,11 +158,13 @@ styx/
 │   ├── styx-filtering/         # Filtering & blocklist policy engine (adlist ingestion and
 │   │   │                       # the matcher; neither is wired in yet)
 │   │   ├── src/
-│   │   │   ├── domain/         # adlist/ (definition, staging buffer, hosts and domain-list
-│   │   │   │                   # parser, sanity checks, last good copy), matcher/ (groups,
-│   │   │   │                   # rules, label trie, snapshot, verdict), ports
+│   │   │   ├── domain/         # adlist/ (definition, URL, staging buffer, domains a list
+│   │   │   │                   # names, parser/ by list format: hosts and domains,
+│   │   │   │                   # adblock; sanity checks, last good copy), matcher/
+│   │   │   │                   # (groups, rules, label trie, snapshot, verdict), ports
 │   │   │   ├── application/    # IngestService
-│   │   │   └── infrastructure/ # FileAdlistFetcher
+│   │   │   └── infrastructure/ # SourceAdlistFetcher over FileAdlistFetcher and
+│   │   │                       # HttpAdlistFetcher (hyper HTTP/1 client, rustls)
 │   │   └── fuzz/               # cargo-fuzz target: adlist parser
 │   └── styx-dnssec/            # DNSSEC validation engine and denial-of-existence verifier
 │       ├── differential/       # corpus of names with expected verdicts (6d.7)

@@ -48,10 +48,12 @@ fn as_f64(count: usize) -> f64 {
 /// The checks a staged body must pass, all of them, before it replaces anything.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SanityChecks {
-    /// The fewest distinct valid domains a list may have.
+    /// The fewest valid domains a list may have, blocked and allowed together. A repeat on the
+    /// same side does not count.
     pub min_valid_domains: usize,
-    /// The most domains a body may name, repeats included. It bounds what a list takes once
-    /// parsed, which is many times its body when the names are short.
+    /// The most domains a body may name, blocked and allowed together, repeats included. It
+    /// bounds what a list takes once parsed, which is many times its body when the names are
+    /// short.
     pub max_domains: usize,
     /// How far a list may shrink from its last good copy.
     pub collapse_ratio: CollapseRatio,
@@ -91,7 +93,7 @@ impl SanityChecks {
             return Err(RejectReason::HtmlBodySniffed);
         }
         let parsed = ParsedAdlist::parse(buffer.bytes(), self.max_domains)?;
-        let found = parsed.domains().len();
+        let found = parsed.domains().count();
         if found < self.min_valid_domains {
             return Err(RejectReason::TooFewValidDomains {
                 found,
@@ -145,6 +147,7 @@ mod tests {
         for (declared, reported) in [
             ("text/html", "text/html"),
             ("Text/HTML ; charset=utf-8", "Text/HTML"),
+            ("text/html\t;charset=utf-8", "text/html"),
             ("application/xhtml+xml", "application/xhtml+xml"),
             (long_parameter.as_str(), "text/html"),
         ] {
@@ -177,7 +180,7 @@ mod tests {
     fn a_plain_text_list_is_accepted() {
         let buffer = staged(Some("text/plain; charset=utf-8"), list_of(100).as_bytes());
         let parsed = SanityChecks::default().evaluate(buffer, None).unwrap();
-        assert_eq!(parsed.domains().len(), 100);
+        assert_eq!(parsed.domains().blocked().len(), 100);
     }
 
     #[test]
@@ -190,7 +193,38 @@ mod tests {
                 skipped_lines: 0
             })
         );
-        assert_eq!(evaluate(50, None).unwrap().domains().len(), 50);
+        assert_eq!(evaluate(50, None).unwrap().domains().count(), 50);
+    }
+
+    #[test]
+    fn allowed_domains_count_like_blocked_ones() {
+        let adblock_list = |blocked: usize, allowed: usize| -> String {
+            let blocks = (0..blocked).map(|index| format!("||ads{index}.example.com^\n"));
+            let allows = (0..allowed).map(|index| format!("@@||cdn{index}.example.com^\n"));
+            blocks.chain(allows).collect()
+        };
+        let evaluate = |body: String, previous: Option<usize>| {
+            SanityChecks::default().evaluate(staged(None, body.as_bytes()), previous)
+        };
+
+        let parsed = evaluate(adblock_list(30, 20), Some(100)).unwrap();
+        assert_eq!(parsed.domains().blocked().len(), 30);
+        assert_eq!(parsed.domains().allowed().len(), 20);
+        assert_eq!(
+            evaluate(adblock_list(30, 19), None),
+            Err(RejectReason::TooFewValidDomains {
+                found: 49,
+                required: 50,
+                skipped_lines: 0
+            })
+        );
+        assert_eq!(
+            evaluate(adblock_list(30, 20), Some(101)),
+            Err(RejectReason::CountCollapsed {
+                found: 50,
+                previous: 101
+            })
+        );
     }
 
     #[test]
@@ -212,6 +246,39 @@ mod tests {
                 previous: 1000
             })
         );
+    }
+
+    #[test]
+    fn a_repeated_exception_counts_once_towards_the_minimum() {
+        let body = "@@||cdn.example.com^\n".repeat(50);
+        assert_eq!(
+            SanityChecks::default().evaluate(staged(None, body.as_bytes()), None),
+            Err(RejectReason::TooFewValidDomains {
+                found: 1,
+                required: 50,
+                skipped_lines: 0
+            })
+        );
+    }
+
+    #[test]
+    fn a_body_of_the_shortest_exceptions_is_rejected_at_the_domain_limit() {
+        let checks = SanityChecks {
+            max_domains: 1000,
+            ..SanityChecks::default()
+        };
+        let evaluate = |count: usize| {
+            let body = "@@||a.b^\n".repeat(count);
+            checks.evaluate(staged(None, body.as_bytes()), None)
+        };
+        assert_eq!(
+            evaluate(1001),
+            Err(RejectReason::TooManyDomains { limit: 1000 })
+        );
+        assert!(matches!(
+            evaluate(1000),
+            Err(RejectReason::TooFewValidDomains { found: 1, .. })
+        ));
     }
 
     #[test]
