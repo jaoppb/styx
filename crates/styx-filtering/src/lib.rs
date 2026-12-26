@@ -10,9 +10,9 @@ pub mod infrastructure;
 
 pub use application::ingest::{IngestOutcome, IngestService, IngestedList};
 pub use domain::adlist::{
-    AdlistDefinition, AdlistDomains, AdlistHost, AdlistId, AdlistSource, AdlistUrl, AdlistUrlError,
-    CollapseRatio, CollapseRatioError, ContentType, FetchError, LastKnownGood, ParsedAdlist,
-    RejectReason, SanityChecks, StagingBuffer, StaleMarker,
+    AdlistDefinition, AdlistDomains, AdlistFormat, AdlistHost, AdlistId, AdlistSource, AdlistUrl,
+    AdlistUrlError, CollapseRatio, CollapseRatioError, ContentType, FetchError, LastKnownGood,
+    ParsedAdlist, RejectReason, SanityChecks, StagingBuffer, StaleMarker,
 };
 pub use domain::matcher::{
     DomainRule, GroupId, GroupMask, MatchedRule, MatcherSnapshot, OverriddenBlock, RuleAction,

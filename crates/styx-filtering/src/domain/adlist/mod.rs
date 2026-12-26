@@ -18,7 +18,7 @@ mod url;
 pub use definition::{AdlistDefinition, AdlistId, AdlistSource};
 pub use domains::AdlistDomains;
 pub use error::{AdlistUrlError, CollapseRatioError, FetchError, RejectReason};
-pub use parser::ParsedAdlist;
+pub use parser::{AdlistFormat, ParsedAdlist};
 pub use sanity::{CollapseRatio, SanityChecks};
 pub use staging::{ContentType, StagingBuffer};
 pub use staleness::{LastKnownGood, StaleMarker};

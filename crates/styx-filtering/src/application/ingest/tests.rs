@@ -10,7 +10,7 @@ use styx_core::TestClock;
 use styx_proto::Name;
 
 use super::*;
-use crate::domain::adlist::{AdlistSource, ContentType, FetchError, StagingBuffer};
+use crate::domain::adlist::{AdlistFormat, AdlistSource, ContentType, FetchError, StagingBuffer};
 
 mod events;
 
@@ -235,7 +235,8 @@ async fn a_collapsed_refresh_keeps_the_previous_rules_in_force() {
         rejection(&after),
         &RejectReason::CountCollapsed {
             found: 499,
-            previous: 1000
+            previous: 1000,
+            format: AdlistFormat::HostsOrDomains,
         }
     );
     assert_eq!(after.in_force(), before.in_force());
@@ -354,7 +355,8 @@ async fn a_stale_list_ages_from_its_first_rejection_until_it_recovers() {
             reason: RejectReason::TooFewValidDomains {
                 found: 3,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::HostsOrDomains,
             },
             since: failed_at,
             last_good_at: Some(accepted_at),

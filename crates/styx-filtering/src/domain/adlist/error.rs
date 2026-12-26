@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::domain::adlist::AdlistFormat;
+
 /// Why the body of an adlist never arrived whole.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FetchError {
@@ -53,6 +55,8 @@ pub enum RejectReason {
         /// Lines that gave no domain. Many of them mean a format this parser does not read,
         /// or rules it refuses, such as `||zip^`.
         skipped_lines: usize,
+        /// The format the body was read in.
+        format: AdlistFormat,
     },
     /// The list lost too many domains since the last good copy.
     #[error("the list fell from {previous} to {found} valid domains")]
@@ -61,6 +65,8 @@ pub enum RejectReason {
         found: usize,
         /// Domains in the last good copy.
         previous: usize,
+        /// The format the body was read in.
+        format: AdlistFormat,
     },
     /// The checks stopped before they reached a verdict.
     #[error("the list could not be checked: {reason}")]
@@ -75,6 +81,22 @@ impl RejectReason {
     #[must_use]
     pub fn describe(&self) -> String {
         self.to_string()
+    }
+
+    /// Returns the format the body was read in, or `None` when the list was rejected before
+    /// its domains were counted.
+    #[must_use]
+    pub const fn format(&self) -> Option<AdlistFormat> {
+        match self {
+            Self::TooFewValidDomains { format, .. } | Self::CountCollapsed { format, .. } => {
+                Some(*format)
+            }
+            Self::Fetch(_)
+            | Self::HtmlContentType(_)
+            | Self::HtmlBodySniffed
+            | Self::TooManyDomains { .. }
+            | Self::ChecksFailed { .. } => None,
+        }
     }
 }
 

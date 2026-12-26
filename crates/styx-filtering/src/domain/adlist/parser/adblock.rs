@@ -131,11 +131,13 @@ mod tests {
     fn comments_headers_and_blank_lines_are_neither_rules_nor_skipped_lines() {
         let parsed =
             parse("! ||a.example.com^\n!\n!#if x\n# ||b.example.com^\n#\n\n  \n[Adblock Plus]\n");
-        assert_eq!(parsed, ParsedAdlist::default());
+        assert_eq!(parsed.domains().count(), 0);
+        assert_eq!(parsed.skipped_lines(), 0);
 
         let body = b"[Adblock Plus 2.0]\n! caf\xE9\n# caf\xE9\n";
         let parsed = ParsedAdlist::parse(body, usize::MAX).unwrap();
-        assert_eq!(parsed, ParsedAdlist::default());
+        assert_eq!(parsed.domains().count(), 0);
+        assert_eq!(parsed.skipped_lines(), 0);
     }
 
     #[test]

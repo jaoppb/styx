@@ -62,6 +62,26 @@ async fn an_accepted_list_is_logged_with_what_it_blocks_allows_and_skips() {
     assert_eq!(acceptance["blocked"], "60");
     assert_eq!(acceptance["allowed"], "1");
     assert_eq!(acceptance["skipped_lines"], "2");
+    assert_eq!(acceptance["format"], "adblock");
+}
+
+#[tokio::test]
+async fn a_rejection_names_the_format_only_of_a_list_whose_domains_were_counted() {
+    let harness = Harness::new(&[FIRST]);
+    harness.fetcher.serve(FIRST, list_of("ads", 1000));
+    harness.ingest().await;
+    let adblock_rules = |count: usize| "||ads.example.com^\n".repeat(count);
+    for (body, format) in [
+        (list_of("ads", 3), Some("hosts or domains")),
+        (list_of("ads", 60), Some("hosts or domains")),
+        (adblock_rules(3), Some("adblock")),
+        ("<html>".to_owned(), None),
+    ] {
+        harness.fetcher.serve(FIRST, body);
+        harness.ingest().await;
+        let rejection = harness.events.latest(Level::WARN);
+        assert_eq!(rejection.get("format").map(String::as_str), format);
+    }
 }
 
 #[tokio::test]

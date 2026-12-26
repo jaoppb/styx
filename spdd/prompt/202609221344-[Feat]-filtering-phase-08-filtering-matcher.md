@@ -1653,6 +1653,8 @@ above as follows. The reference for the syntax is AdGuard's page on
   domain. An `[Adblock …]` header above the first of them decides. Without one, the list is
   adblock when it has more of those rules than entries, so a stray line does not flip a
   list. Hosts entries and plain domains are still told apart line by line, as #160 left them.
+  `ParsedAdlist` keeps the format. The log names it as `format` when a list is accepted, and
+  when it is rejected for its counts: those variants of `RejectReason` carry it.
 - *Only the first 1,000 of those lines decide.* The parser reads the whole body again, so
   counting to the end would add work that grows with the list. With 1,000 of them or more,
   it takes at least 500 stray lines at the top to flip a list, so a few do not. Comments,

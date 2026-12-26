@@ -99,11 +99,16 @@ impl SanityChecks {
                 found,
                 required: self.min_valid_domains,
                 skipped_lines: parsed.skipped_lines(),
+                format: parsed.format(),
             });
         }
         match previous_count {
             Some(previous) if self.collapse_ratio.is_collapse(found, previous) => {
-                Err(RejectReason::CountCollapsed { found, previous })
+                Err(RejectReason::CountCollapsed {
+                    found,
+                    previous,
+                    format: parsed.format(),
+                })
             }
             _ => Ok(parsed),
         }
@@ -122,7 +127,7 @@ fn starts_like_markup(body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::adlist::ContentType;
+    use crate::domain::adlist::{AdlistFormat, ContentType};
 
     fn staged(content_type: Option<&str>, body: &[u8]) -> StagingBuffer {
         let content_type = content_type.map(|value| ContentType::new(value.to_owned()));
@@ -190,7 +195,8 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 49,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
         assert_eq!(evaluate(50, None).unwrap().domains().count(), 50);
@@ -215,14 +221,16 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 49,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::Adblock,
             })
         );
         assert_eq!(
             evaluate(adblock_list(30, 20), Some(101)),
             Err(RejectReason::CountCollapsed {
                 found: 50,
-                previous: 101
+                previous: 101,
+                format: AdlistFormat::Adblock,
             })
         );
     }
@@ -235,7 +243,8 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 1,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
         let collapsed = list_of(100).repeat(10);
@@ -243,7 +252,8 @@ mod tests {
             SanityChecks::default().evaluate(staged(None, collapsed.as_bytes()), Some(1000)),
             Err(RejectReason::CountCollapsed {
                 found: 100,
-                previous: 1000
+                previous: 1000,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
     }
@@ -256,7 +266,8 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 1,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::Adblock,
             })
         );
     }
@@ -297,7 +308,8 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 49,
                 required: 50,
-                skipped_lines: 1
+                skipped_lines: 1,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
     }
@@ -309,7 +321,8 @@ mod tests {
             evaluate(499, Some(1000)),
             Err(RejectReason::CountCollapsed {
                 found: 499,
-                previous: 1000
+                previous: 1000,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
     }
@@ -327,7 +340,8 @@ mod tests {
             evaluate(599),
             Err(RejectReason::CountCollapsed {
                 found: 599,
-                previous: 1000
+                previous: 1000,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
     }
@@ -365,6 +379,7 @@ mod tests {
         let reason = RejectReason::CountCollapsed {
             found: 499,
             previous: 1000,
+            format: AdlistFormat::HostsOrDomains,
         };
         assert_eq!(
             reason.describe(),

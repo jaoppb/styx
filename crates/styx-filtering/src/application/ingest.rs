@@ -139,6 +139,7 @@ where
         definition: &AdlistDefinition,
         parsed: ParsedAdlist,
     ) -> Result<IngestedList, StoreError> {
+        let format = parsed.format();
         let skipped_lines = parsed.skipped_lines();
         let copy = LastKnownGood {
             list: definition.id,
@@ -149,6 +150,7 @@ where
         tracing::info!(
             list = %definition.id,
             source = %definition.source,
+            format = %format,
             blocked = copy.domains.blocked().len(),
             allowed = copy.domains.allowed().len(),
             skipped_lines,
@@ -181,6 +183,7 @@ where
             list = %definition.id,
             source = %definition.source,
             reason = %marker.reason,
+            format = marker.reason.format().map(tracing::field::display),
             stale_for_secs = marker.age(now).as_secs(),
             domains_in_force = marker.last_good_count.unwrap_or_default(),
             copy_age_secs = previous.as_ref().map(|copy| copy.age(now).as_secs()),
