@@ -113,11 +113,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         let mut reach = Reach::Anywhere;
         for _ in 0..=MAX_REDIRECTS {
             let connection = self.connect(&current, reach).await?;
-            let is_local =
-                connection.is_on_own_network || (self.place_of)(connection.address) == Place::Local;
-            if !is_local {
-                reach = Reach::Internet;
-            }
+            reach = connection.next_reach;
             let reply = self.request(connection.stream, &current, byte_limit);
             let next = match reply.await? {
                 Reply::Staged(staging) => return Ok(staging),

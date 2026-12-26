@@ -39,10 +39,25 @@ pub(super) enum Reach {
     Internet,
 }
 
+impl Reach {
+    fn includes(self, place: Place) -> bool {
+        self == Self::Anywhere || place == Place::Internet
+    }
+
+    /// Returns where the next hop may lead once a server in `place` has answered. A reach is
+    /// never widened again.
+    fn after(self, place: Place) -> Self {
+        match place {
+            Place::Local => self,
+            Place::Internet | Place::Special => Self::Internet,
+        }
+    }
+}
+
 pub(super) struct Connection {
     pub(super) stream: TcpStream,
-    pub(super) address: IpAddr,
-    pub(super) is_on_own_network: bool,
+    /// Where a redirect from this server may lead.
+    pub(super) next_reach: Reach,
 }
 
 struct FailedAttempt {
@@ -68,9 +83,7 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
             .into_iter()
             .take(MAX_ADDRESSES)
             .enumerate()
-            .partition(|(_, address)| {
-                reach == Reach::Anywhere || (self.place_of)(*address) == Place::Internet
-            });
+            .partition(|(_, address)| reach.includes((self.place_of)(*address)));
         let mut errors: BTreeMap<usize, String> = refused
             .into_iter()
             .map(|(order, address)| {
@@ -83,17 +96,18 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         loop {
             if let Some((order, address)) = waiting.next() {
                 tracing::debug!(%address, "connecting");
-                attempts.spawn(attempt(order, address, url.port(), reach));
+                let attempt = attempt(order, address, url.port(), reach, self.place_of);
+                attempts.spawn(async move { (address, attempt.await) });
             }
             let Ok(finished) = timeout(NEXT_ATTEMPT_DELAY, attempts.join_next()).await else {
                 continue;
             };
             match finished {
-                Some(Ok(Ok(connection))) => {
-                    tracing::debug!(address = %connection.address, "connected");
+                Some(Ok((address, Ok(connection)))) => {
+                    tracing::debug!(%address, "connected");
                     return Ok(connection);
                 }
-                Some(Ok(Err(attempt))) => {
+                Some(Ok((_, Err(attempt)))) => {
                     tracing::debug!(error = attempt.error, "an address failed");
                     errors.insert(attempt.order, attempt.error)
                 }
@@ -151,6 +165,7 @@ async fn attempt(
     address: IpAddr,
     port: u16,
     reach: Reach,
+    place_of: fn(IpAddr) -> Place,
 ) -> Result<Connection, FailedAttempt> {
     let failed = |error: io::Error| FailedAttempt {
         order,
@@ -158,14 +173,17 @@ async fn attempt(
     };
     let stream = TcpStream::connect((address, port)).await.map_err(failed)?;
     let own = stream.local_addr().map_err(failed)?.ip();
-    let is_on_own_network = is_on_own_network(own, address);
-    if reach == Reach::Internet && is_on_own_network {
+    let place = if is_on_own_network(own, address) {
+        Place::Local
+    } else {
+        place_of(address)
+    };
+    if !reach.includes(place) {
         let error = refusal(address);
         return Err(FailedAttempt { order, error });
     }
     Ok(Connection {
         stream,
-        address,
-        is_on_own_network,
+        next_reach: reach.after(place),
     })
 }
