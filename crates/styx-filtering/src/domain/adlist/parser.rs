@@ -8,21 +8,22 @@ mod adblock;
 mod format;
 mod hosts;
 
-use std::sync::Arc;
-use std::time::SystemTime;
-
 use styx_proto::Name;
 
-use crate::domain::adlist::{AdlistDomains, AdlistId, LastKnownGood, RejectReason};
-use format::AdlistFormat;
+use crate::domain::adlist::{AdlistDomains, RejectReason};
+
+pub use format::AdlistFormat;
 
 const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 
-/// The domains one adlist body blocks and allows, and how many of its lines were skipped.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// The domains one adlist body blocks and allows, how it was read, and how many of its lines
+/// were skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedAdlist {
+    format: AdlistFormat,
     domains: AdlistDomains,
     skipped_lines: usize,
+    skipped_exceptions: usize,
 }
 
 impl ParsedAdlist {
@@ -35,9 +36,14 @@ impl ParsedAdlist {
     /// bound on the body does not bound its domains.
     pub fn parse(body: &[u8], max_domains: usize) -> Result<Self, RejectReason> {
         let body = without_byte_order_mark(body);
-        let mut parsed = Self::default();
+        let mut parsed = Self {
+            format: AdlistFormat::detect(body),
+            domains: AdlistDomains::default(),
+            skipped_lines: 0,
+            skipped_exceptions: 0,
+        };
         let mut lines = body.split(|byte| *byte == b'\n');
-        match AdlistFormat::detect(body) {
+        match parsed.format {
             AdlistFormat::HostsOrDomains => {
                 lines.try_for_each(|line| parsed.read_hosts_line(line, max_domains))?;
             }
@@ -47,6 +53,12 @@ impl ParsedAdlist {
         }
         parsed.domains.finish();
         Ok(parsed)
+    }
+
+    /// Returns the format the body was read in.
+    #[must_use]
+    pub const fn format(&self) -> AdlistFormat {
+        self.format
     }
 
     /// Returns the domains the list names.
@@ -62,14 +74,17 @@ impl ParsedAdlist {
         self.skipped_lines
     }
 
-    /// Turns an accepted list into the copy that stays in force.
+    /// Returns how many of the skipped lines are exceptions of an adblock list, `@@` rules that
+    /// gave no domain to allow. The names they were meant to allow may stay blocked.
     #[must_use]
-    pub fn into_last_known_good(self, list: AdlistId, fetched_at: SystemTime) -> LastKnownGood {
-        LastKnownGood {
-            list,
-            domains: Arc::new(self.domains),
-            fetched_at,
-        }
+    pub const fn skipped_exceptions(&self) -> usize {
+        self.skipped_exceptions
+    }
+
+    /// Keeps the domains and drops what is known only about the body.
+    #[must_use]
+    pub fn into_domains(self) -> AdlistDomains {
+        self.domains
     }
 
     fn skip_line(&mut self) {

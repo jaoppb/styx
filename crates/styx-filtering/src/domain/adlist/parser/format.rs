@@ -1,5 +1,7 @@
 //! Tells which syntax an adlist is written in.
 
+use std::fmt;
+
 use super::{adblock, hosts};
 
 /// Enough that a few stray lines at the top of a list do not outnumber the rest, and few
@@ -11,11 +13,20 @@ const SAMPLE_SIZE: usize = 1000;
 /// Hosts entries and plain domains share a variant because neither can be taken for the
 /// other, so they are told apart line by line and a list may mix them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AdlistFormat {
+pub enum AdlistFormat {
     /// Hosts entries (`0.0.0.0 ads.example.com`), plain domains, or both.
     HostsOrDomains,
     /// Adblock-style rules (`||ads.example.com^`).
     Adblock,
+}
+
+impl fmt::Display for AdlistFormat {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::HostsOrDomains => "hosts or domains",
+            Self::Adblock => "adblock",
+        })
+    }
 }
 
 impl AdlistFormat {

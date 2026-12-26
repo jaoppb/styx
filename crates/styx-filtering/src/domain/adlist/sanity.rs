@@ -1,7 +1,9 @@
 //! Decides whether a staged body may replace the copy of a list that is in force.
 
 use crate::domain::adlist::parser::without_byte_order_mark;
-use crate::domain::adlist::{CollapseRatioError, ParsedAdlist, RejectReason, StagingBuffer};
+use crate::domain::adlist::{
+    CollapseRatioError, DomainCounts, ParsedAdlist, RejectReason, StagingBuffer,
+};
 
 const MARKUP_PREFIXES: [&[u8]; 4] = [b"<!doctype", b"<html", b"<?xml", b"<head"];
 
@@ -55,7 +57,9 @@ pub struct SanityChecks {
     /// bounds what a list takes once parsed, which is many times its body when the names are
     /// short.
     pub max_domains: usize,
-    /// How far a list may shrink from its last good copy.
+    /// How far a list may shrink from its last good copy, in all its domains and in the
+    /// blocked ones alone. Without the second, a list whose blocks turn into allows would
+    /// keep its size and block nothing.
     pub collapse_ratio: CollapseRatio,
 }
 
@@ -75,8 +79,8 @@ impl Default for SanityChecks {
 impl SanityChecks {
     /// Accepts or rejects a staged body whole, and drops it either way.
     ///
-    /// `previous_count` is the size of the last good copy. A first ingest has none, so only
-    /// the minimum count applies to it.
+    /// `previous` is the size of the last good copy. A first ingest has none, so only the
+    /// minimum count applies to it.
     ///
     /// # Errors
     ///
@@ -84,7 +88,7 @@ impl SanityChecks {
     pub fn evaluate(
         &self,
         buffer: StagingBuffer,
-        previous_count: Option<usize>,
+        previous: Option<DomainCounts>,
     ) -> Result<ParsedAdlist, RejectReason> {
         if let Some(declared) = buffer.content_type().filter(|kind| kind.is_html()) {
             return Err(RejectReason::HtmlContentType(declared.essence().to_owned()));
@@ -93,20 +97,37 @@ impl SanityChecks {
             return Err(RejectReason::HtmlBodySniffed);
         }
         let parsed = ParsedAdlist::parse(buffer.bytes(), self.max_domains)?;
-        let found = parsed.domains().count();
+        let counts = parsed.domains().counts();
+        let found = counts.total();
         if found < self.min_valid_domains {
             return Err(RejectReason::TooFewValidDomains {
                 found,
                 required: self.min_valid_domains,
                 skipped_lines: parsed.skipped_lines(),
+                format: parsed.format(),
             });
         }
-        match previous_count {
-            Some(previous) if self.collapse_ratio.is_collapse(found, previous) => {
-                Err(RejectReason::CountCollapsed { found, previous })
-            }
-            _ => Ok(parsed),
+        let Some(previous) = previous else {
+            return Ok(parsed);
+        };
+        if self.collapse_ratio.is_collapse(found, previous.total()) {
+            return Err(RejectReason::CountCollapsed {
+                found,
+                previous: previous.total(),
+                format: parsed.format(),
+            });
         }
+        if self
+            .collapse_ratio
+            .is_collapse(counts.blocked, previous.blocked)
+        {
+            return Err(RejectReason::BlockedCollapsed {
+                found: counts.blocked,
+                previous: previous.blocked,
+                format: parsed.format(),
+            });
+        }
+        Ok(parsed)
     }
 }
 
@@ -122,7 +143,7 @@ fn starts_like_markup(body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::adlist::ContentType;
+    use crate::domain::adlist::{AdlistFormat, ContentType};
 
     fn staged(content_type: Option<&str>, body: &[u8]) -> StagingBuffer {
         let content_type = content_type.map(|value| ContentType::new(value.to_owned()));
@@ -137,7 +158,18 @@ mod tests {
             .collect()
     }
 
+    fn adblock_list(blocked: usize, allowed: usize) -> String {
+        let blocks = (0..blocked).map(|index| format!("||ads{index}.example.com^\n"));
+        let allows = (0..allowed).map(|index| format!("@@||cdn{index}.example.com^\n"));
+        blocks.chain(allows).collect()
+    }
+
+    const fn counts(blocked: usize, allowed: usize) -> DomainCounts {
+        DomainCounts { blocked, allowed }
+    }
+
     fn evaluate(count: usize, previous: Option<usize>) -> Result<ParsedAdlist, RejectReason> {
+        let previous = previous.map(|blocked| counts(blocked, 0));
         SanityChecks::default().evaluate(staged(None, list_of(count).as_bytes()), previous)
     }
 
@@ -190,7 +222,8 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 49,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
         assert_eq!(evaluate(50, None).unwrap().domains().count(), 50);
@@ -198,12 +231,8 @@ mod tests {
 
     #[test]
     fn allowed_domains_count_like_blocked_ones() {
-        let adblock_list = |blocked: usize, allowed: usize| -> String {
-            let blocks = (0..blocked).map(|index| format!("||ads{index}.example.com^\n"));
-            let allows = (0..allowed).map(|index| format!("@@||cdn{index}.example.com^\n"));
-            blocks.chain(allows).collect()
-        };
         let evaluate = |body: String, previous: Option<usize>| {
+            let previous = previous.map(|allowed| counts(0, allowed));
             SanityChecks::default().evaluate(staged(None, body.as_bytes()), previous)
         };
 
@@ -215,14 +244,16 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 49,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::Adblock,
             })
         );
         assert_eq!(
             evaluate(adblock_list(30, 20), Some(101)),
             Err(RejectReason::CountCollapsed {
                 found: 50,
-                previous: 101
+                previous: 101,
+                format: AdlistFormat::Adblock,
             })
         );
     }
@@ -235,15 +266,18 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 1,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
         let collapsed = list_of(100).repeat(10);
         assert_eq!(
-            SanityChecks::default().evaluate(staged(None, collapsed.as_bytes()), Some(1000)),
+            SanityChecks::default()
+                .evaluate(staged(None, collapsed.as_bytes()), Some(counts(1000, 0))),
             Err(RejectReason::CountCollapsed {
                 found: 100,
-                previous: 1000
+                previous: 1000,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
     }
@@ -256,7 +290,8 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 1,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::Adblock,
             })
         );
     }
@@ -297,7 +332,8 @@ mod tests {
             Err(RejectReason::TooFewValidDomains {
                 found: 49,
                 required: 50,
-                skipped_lines: 1
+                skipped_lines: 1,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
     }
@@ -309,9 +345,39 @@ mod tests {
             evaluate(499, Some(1000)),
             Err(RejectReason::CountCollapsed {
                 found: 499,
-                previous: 1000
+                previous: 1000,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
+    }
+
+    #[test]
+    fn the_blocked_domains_of_a_list_may_shrink_to_half_and_no_further_whatever_it_allows() {
+        let evaluate = |blocked: usize, allowed: usize| {
+            let body = adblock_list(blocked, allowed);
+            SanityChecks::default()
+                .evaluate(staged(None, body.as_bytes()), Some(counts(1000, 0)))
+                .map(|parsed| parsed.domains().counts())
+        };
+        let collapsed_to = |found: usize| {
+            Err(RejectReason::BlockedCollapsed {
+                found,
+                previous: 1000,
+                format: AdlistFormat::Adblock,
+            })
+        };
+        assert_eq!(evaluate(0, 500), collapsed_to(0));
+        assert_eq!(evaluate(499, 501), collapsed_to(499));
+        assert_eq!(evaluate(500, 1), Ok(counts(500, 1)));
+    }
+
+    #[test]
+    fn a_list_that_blocked_nothing_has_no_blocks_to_lose() {
+        let body = adblock_list(0, 60);
+        let verdict = SanityChecks::default()
+            .evaluate(staged(None, body.as_bytes()), Some(counts(0, 60)))
+            .map(|parsed| parsed.domains().counts());
+        assert_eq!(verdict, Ok(counts(0, 60)));
     }
 
     /// Held in an `f32`, 0.6 would be slightly more than 0.6 and reject the list of 600.
@@ -321,13 +387,19 @@ mod tests {
             collapse_ratio: CollapseRatio::new(0.6).unwrap(),
             ..SanityChecks::default()
         };
-        let evaluate = |count| checks.evaluate(staged(None, list_of(count).as_bytes()), Some(1000));
+        let evaluate = |count| {
+            checks.evaluate(
+                staged(None, list_of(count).as_bytes()),
+                Some(counts(1000, 0)),
+            )
+        };
         assert!(evaluate(600).is_ok());
         assert_eq!(
             evaluate(599),
             Err(RejectReason::CountCollapsed {
                 found: 599,
-                previous: 1000
+                previous: 1000,
+                format: AdlistFormat::HostsOrDomains,
             })
         );
     }
@@ -340,6 +412,7 @@ mod tests {
             collapse_ratio: CollapseRatio::new(1.0).unwrap(),
         };
         let accepts = |count: usize, previous: Option<usize>| {
+            let previous = previous.map(|blocked| counts(blocked, 0));
             checks
                 .evaluate(staged(None, list_of(count).as_bytes()), previous)
                 .is_ok()
@@ -365,10 +438,20 @@ mod tests {
         let reason = RejectReason::CountCollapsed {
             found: 499,
             previous: 1000,
+            format: AdlistFormat::HostsOrDomains,
         };
         assert_eq!(
             reason.describe(),
             "the list fell from 1000 to 499 valid domains"
+        );
+        let reason = RejectReason::BlockedCollapsed {
+            found: 0,
+            previous: 1000,
+            format: AdlistFormat::Adblock,
+        };
+        assert_eq!(
+            reason.describe(),
+            "the blocked domains of the list fell from 1000 to 0"
         );
     }
 }
