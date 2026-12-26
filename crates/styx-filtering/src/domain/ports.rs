@@ -55,7 +55,53 @@ pub enum HostResolutionError {
     },
 }
 
-/// Supplies the configured adlists and their last good copies.
+/// Hand-written allow and block domains supplied directly by policy configuration.
+///
+/// Unlike adlists, these never pass through HTTP fetching or sanity checks and are
+/// validated against the root domain at construction.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManualRules {
+    blocked: Vec<Name>,
+    allowed: Vec<Name>,
+}
+
+impl ManualRules {
+    /// Creates validated manual rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuleError::RootDomain`](crate::domain::matcher::RuleError::RootDomain)
+    /// if any domain is the root.
+    pub fn new(
+        blocked: Vec<Name>,
+        allowed: Vec<Name>,
+    ) -> Result<Self, crate::domain::matcher::RuleError> {
+        if blocked.iter().chain(&allowed).any(Name::is_root) {
+            return Err(crate::domain::matcher::RuleError::RootDomain);
+        }
+        Ok(Self { blocked, allowed })
+    }
+
+    /// Returns the manually blocked domains.
+    #[must_use]
+    pub fn blocked(&self) -> &[Name] {
+        &self.blocked
+    }
+
+    /// Returns the manually allowed domains.
+    #[must_use]
+    pub fn allowed(&self) -> &[Name] {
+        &self.allowed
+    }
+
+    /// Returns how many manual rules exist, blocked and allowed together.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.blocked.len().saturating_add(self.allowed.len())
+    }
+}
+
+/// Supplies the configured adlists, their last good copies, and hand-written rules.
 pub trait RuleStore: Send + Sync {
     /// Returns the adlists to ingest.
     ///
@@ -74,6 +120,15 @@ pub trait RuleStore: Send + Sync {
         &self,
         list: AdlistId,
     ) -> impl Future<Output = Result<Option<LastKnownGood>, StoreError>> + Send;
+
+    /// Returns the hand-written allow and block domains.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if the store cannot be read.
+    fn manual_rules(&self) -> impl Future<Output = Result<ManualRules, StoreError>> + Send {
+        std::future::ready(Ok(ManualRules::default()))
+    }
 }
 
 /// Records what became of each ingest.

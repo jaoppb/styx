@@ -7,4 +7,8 @@
 //! `thiserror` enum. No synchronous I/O: a database outage must degrade
 //! logging and admin, never resolution.
 
+pub mod config;
+pub mod handle;
 pub mod ingest;
+pub mod recovery;
+pub mod reload;

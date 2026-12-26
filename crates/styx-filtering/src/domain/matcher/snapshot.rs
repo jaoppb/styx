@@ -9,15 +9,37 @@ use super::{DomainRule, GroupMask, MatchedRule, OverriddenBlock, Verdict};
 #[derive(Debug)]
 pub struct MatcherSnapshot {
     trie: LabelTrie,
+    rule_count: usize,
 }
 
 impl MatcherSnapshot {
+    /// Returns a snapshot with no rules, which allows every query.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::from_rules([])
+    }
+
     /// Compiles `rules`, in any order. Rules on the same domain add up.
     #[must_use]
     pub fn from_rules<'list>(rules: impl IntoIterator<Item = DomainRule<'list>>) -> Self {
+        let rules: Vec<DomainRule<'list>> = rules.into_iter().collect();
+        let rule_count = rules.len();
         Self {
-            trie: LabelTrie::build(rules.into_iter().collect()),
+            trie: LabelTrie::build(rules),
+            rule_count,
         }
+    }
+
+    /// Returns `true` when the snapshot holds no rules.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.rule_count == 0
+    }
+
+    /// Returns how many domain rules were compiled into this snapshot.
+    #[must_use]
+    pub const fn rule_count(&self) -> usize {
+        self.rule_count
     }
 
     /// Decides `query` for a client in `groups`.
