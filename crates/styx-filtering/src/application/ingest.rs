@@ -1,5 +1,7 @@
 //! Runs every configured adlist through fetch, sanity checks and last-known-good.
 
+use std::sync::Arc;
+
 use styx_core::Clock;
 
 use crate::domain::adlist::{
@@ -138,7 +140,11 @@ where
         parsed: ParsedAdlist,
     ) -> Result<IngestedList, StoreError> {
         let skipped_lines = parsed.skipped_lines();
-        let copy = parsed.into_last_known_good(definition.id, self.clock.now_utc());
+        let copy = LastKnownGood {
+            list: definition.id,
+            domains: Arc::new(parsed.into_domains()),
+            fetched_at: self.clock.now_utc(),
+        };
         self.journal.record_success(copy.clone()).await?;
         tracing::info!(
             list = %definition.id,

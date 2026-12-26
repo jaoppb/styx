@@ -8,12 +8,9 @@ mod adblock;
 mod format;
 mod hosts;
 
-use std::sync::Arc;
-use std::time::SystemTime;
-
 use styx_proto::Name;
 
-use crate::domain::adlist::{AdlistDomains, AdlistId, LastKnownGood, RejectReason};
+use crate::domain::adlist::{AdlistDomains, RejectReason};
 use format::AdlistFormat;
 
 const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
@@ -62,14 +59,10 @@ impl ParsedAdlist {
         self.skipped_lines
     }
 
-    /// Turns an accepted list into the copy that stays in force.
+    /// Keeps the domains and drops what is known only about the body.
     #[must_use]
-    pub fn into_last_known_good(self, list: AdlistId, fetched_at: SystemTime) -> LastKnownGood {
-        LastKnownGood {
-            list,
-            domains: Arc::new(self.domains),
-            fetched_at,
-        }
+    pub fn into_domains(self) -> AdlistDomains {
+        self.domains
     }
 
     fn skip_line(&mut self) {
