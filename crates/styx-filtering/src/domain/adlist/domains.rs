@@ -5,6 +5,23 @@ use styx_proto::Name;
 use crate::domain::adlist::RejectReason;
 use crate::domain::matcher::RuleAction;
 
+/// How many domains an adlist blocks and allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DomainCounts {
+    /// Domains to block.
+    pub blocked: usize,
+    /// Domains to allow.
+    pub allowed: usize,
+}
+
+impl DomainCounts {
+    /// Returns both sides together.
+    #[must_use]
+    pub const fn total(self) -> usize {
+        self.blocked.saturating_add(self.allowed)
+    }
+}
+
 /// The domains one adlist blocks and allows, lowercased. Each side is sorted and holds a
 /// domain once, so a domain on both sides counts twice: it is two rules.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -32,7 +49,16 @@ impl AdlistDomains {
     /// Returns how many domains the list names, blocked and allowed together.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.blocked.len().saturating_add(self.allowed.len())
+        self.counts().total()
+    }
+
+    /// Returns how many domains the list names on each side.
+    #[must_use]
+    pub fn counts(&self) -> DomainCounts {
+        DomainCounts {
+            blocked: self.blocked.len(),
+            allowed: self.allowed.len(),
+        }
     }
 
     /// Adds a domain, or fails when there are `max_domains` already, on both sides together.

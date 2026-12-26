@@ -178,6 +178,10 @@ where
         previous: Option<LastKnownGood>,
     ) -> Result<IngestedList, StoreError> {
         let now = self.clock.now_utc();
+        let in_force = previous
+            .as_ref()
+            .map(|copy| copy.domains.counts())
+            .unwrap_or_default();
         let marker = StaleMarker {
             list: definition.id,
             reason,
@@ -191,7 +195,8 @@ where
             reason = %marker.reason,
             format = marker.reason.format().map(tracing::field::display),
             stale_for_secs = marker.age(now).as_secs(),
-            domains_in_force = marker.last_good_count.unwrap_or_default(),
+            blocked_in_force = in_force.blocked,
+            allowed_in_force = in_force.allowed,
             copy_age_secs = previous.as_ref().map(|copy| copy.age(now).as_secs()),
             "adlist rejected"
         );

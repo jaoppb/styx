@@ -1665,7 +1665,9 @@ above as follows. The reference for the syntax is AdGuard's page on
   each with every name below. A `|` after the `^` changes nothing, because both mark the
   end of the hostname: the AdGuard DNS filter writes most of its exceptions that way.
   `AdlistDomains` owns both collections and their count, for `ParsedAdlist` and
-  `LastKnownGood`, and the floor and collapse checks count both together.
+  `LastKnownGood`, and the floor and collapse checks count both together. The log of a
+  rejection gives the two counts of the copy in force apart, as `blocked_in_force` and
+  `allowed_in_force`.
 - *An allow from a list beats a block from any list*, the operator's own blocks included,
   because allow always beats block. A subscribed list can therefore unblock a name for the
   whole house, as it can block one. The accepted risk of #160 has a harder form here: a list

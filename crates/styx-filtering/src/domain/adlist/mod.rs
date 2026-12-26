@@ -16,7 +16,7 @@ mod staleness;
 mod url;
 
 pub use definition::{AdlistDefinition, AdlistId, AdlistSource};
-pub use domains::AdlistDomains;
+pub use domains::{AdlistDomains, DomainCounts};
 pub use error::{AdlistUrlError, CollapseRatioError, FetchError, RejectReason};
 pub use parser::{AdlistFormat, ParsedAdlist};
 pub use sanity::{CollapseRatio, SanityChecks};

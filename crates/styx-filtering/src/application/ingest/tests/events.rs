@@ -101,9 +101,14 @@ async fn a_rejection_is_logged_with_its_reason_even_when_the_store_cannot_record
 }
 
 #[tokio::test]
-async fn a_rejection_tells_how_long_the_list_was_stale_and_how_old_its_rules_are() {
+async fn a_rejection_tells_how_long_the_list_was_stale_and_which_rules_stay_in_force() {
     let harness = Harness::new(&[FIRST]);
-    harness.fetcher.serve(FIRST, list_of("ads", 60));
+    let body = list_of("ads", 60)
+        .replace("0.0.0.0 ", "||")
+        .replace(".com", ".com^");
+    harness
+        .fetcher
+        .serve(FIRST, body + "@@||cdn.example.com^\n");
     harness.ingest().await;
     harness.clock.advance(HOUR);
     harness.fetcher.fail(FIRST, FetchError::TimedOut);
@@ -114,5 +119,6 @@ async fn a_rejection_tells_how_long_the_list_was_stale_and_how_old_its_rules_are
     let rejection = harness.events.latest(Level::WARN);
     assert_eq!(rejection["stale_for_secs"], "3600");
     assert_eq!(rejection["copy_age_secs"], "7200");
-    assert_eq!(rejection["domains_in_force"], "60");
+    assert_eq!(rejection["blocked_in_force"], "60");
+    assert_eq!(rejection["allowed_in_force"], "1");
 }
