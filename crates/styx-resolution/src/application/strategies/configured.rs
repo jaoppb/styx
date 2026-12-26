@@ -1,11 +1,13 @@
-//! Static strategy dispatch wrapping the four concrete selection strategies.
+//! Static strategy dispatch wrapping the five concrete selection strategies.
 
 use std::time::Instant;
 
-use crate::application::strategies::{OrderedFailover, RaceAll, RoundRobin, Weighted};
+use crate::application::strategies::{
+    LowestLatency, OrderedFailover, RaceAll, RoundRobin, Weighted,
+};
 use crate::domain::selection::{MemberView, Selection, SelectionStrategy, StrategyName};
 
-/// Selection strategy enum dispatching statically across all four strategies.
+/// Selection strategy enum dispatching statically across all five strategies.
 #[derive(Debug)]
 pub enum ConfiguredStrategy {
     /// Try available upstreams in configured order.
@@ -13,9 +15,16 @@ pub enum ConfiguredStrategy {
     /// Round-robin across available upstreams.
     RoundRobin(RoundRobin),
     /// Send query concurrently to all available upstreams.
+    ///
+    /// # Privacy Warning
+    /// Every query is broadcast to all available members simultaneously, revealing
+    /// lookup traffic to every configured provider at once. Prefer `Fastest` when
+    /// you want low latency without broadcasting every query.
     Race(RaceAll),
     /// Draw candidate upstream proportionally to its assigned weight.
     Weighted(Weighted),
+    /// Order available upstreams by lowest smoothed round-trip time (SRTT).
+    Fastest(LowestLatency),
 }
 
 impl ConfiguredStrategy {
@@ -27,6 +36,7 @@ impl ConfiguredStrategy {
             StrategyName::RoundRobin => Self::RoundRobin(RoundRobin::new()),
             StrategyName::Race => Self::Race(RaceAll::new()),
             StrategyName::Weighted => Self::Weighted(Weighted::new()),
+            StrategyName::Fastest => Self::Fastest(LowestLatency::new()),
         }
     }
 }
@@ -38,6 +48,7 @@ impl SelectionStrategy for ConfiguredStrategy {
             Self::RoundRobin(s) => s.name(),
             Self::Race(s) => s.name(),
             Self::Weighted(s) => s.name(),
+            Self::Fastest(s) => s.name(),
         }
     }
 
@@ -47,6 +58,7 @@ impl SelectionStrategy for ConfiguredStrategy {
             Self::RoundRobin(s) => s.select(candidates, now),
             Self::Race(s) => s.select(candidates, now),
             Self::Weighted(s) => s.select(candidates, now),
+            Self::Fastest(s) => s.select(candidates, now),
         }
     }
 }
@@ -73,5 +85,24 @@ mod tests {
             ConfiguredStrategy::from_name(StrategyName::Weighted).name(),
             StrategyName::Weighted
         );
+        assert_eq!(
+            ConfiguredStrategy::from_name(StrategyName::Fastest).name(),
+            StrategyName::Fastest
+        );
+    }
+
+    #[test]
+    fn test_parse_pool_config_fastest_strategy() {
+        use crate::domain::config::PoolConfig;
+
+        let toml = r#"
+            strategy = "fastest"
+            [[members]]
+            name = "cf"
+            kind = "forwarder"
+            addr = "1.1.1.1:53"
+        "#;
+        let pool = PoolConfig::from_toml_str(toml).expect("valid fastest config");
+        assert_eq!(pool.strategy, StrategyName::Fastest);
     }
 }
