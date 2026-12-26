@@ -11,6 +11,7 @@ description = "styx filtering feature crate."
 styx-proto = { path = "../styx-proto" }
 styx-core = { path = "../styx-core" }
 arc-swap.workspace = true
+rand.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

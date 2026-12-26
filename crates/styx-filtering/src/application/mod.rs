@@ -11,4 +11,5 @@ pub mod config;
 pub mod handle;
 pub mod ingest;
 pub mod recovery;
+pub mod refresh;
 pub mod reload;

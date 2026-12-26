@@ -119,7 +119,7 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
     let recursion =
         RecursionWiring::load(recursion, pool_config, config.query_timeout, &clock).await?;
     let pools = Pools::build(pool_config, &recursion, &clock)?;
-    let (filter_policy, filtering_worker) = prepare_filtering(
+    let (filter_policy, filtering_workers) = prepare_filtering(
         filtering_config.as_ref(),
         &pools,
         &clock,
@@ -140,7 +140,7 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
     let background = BackgroundTasks::spawn(
         pools.probe_schedulers(&clock, pool_config.probe.tick),
         CacheStatsLogger::new(answer_cache, sleeper.clone(), CACHE_STATS_INTERVAL)?,
-        filtering_worker,
+        filtering_workers,
     );
     let server = Server::bind_with_encrypted(config, encrypted, pipeline, clock, sleeper)
         .await
@@ -174,7 +174,7 @@ async fn prepare_filtering(
     clock: &Arc<SystemClock>,
     sleeper: &Arc<SystemSleeper>,
     query_timeout: Duration,
-) -> anyhow::Result<(StyxFilterPolicy, Option<filtering::FilteringWorker>)> {
+) -> anyhow::Result<(StyxFilterPolicy, Option<filtering::FilteringWorkers>)> {
     let Some(cfg) = filtering_config else {
         return Ok((StyxFilterPolicy::disabled(), None));
     };
@@ -186,7 +186,7 @@ async fn prepare_filtering(
         query_timeout,
     )
     .await?;
-    Ok((prepared.policy, Some(prepared.worker)))
+    Ok((prepared.policy, Some(prepared.workers)))
 }
 
 /// Logs every bound listener address.

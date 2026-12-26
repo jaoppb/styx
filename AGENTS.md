@@ -168,7 +168,7 @@ styx/
 │   │   │   │                   # (including ManualRules)
 │   │   │   ├── application/    # IngestService, FilteringConfig ([filtering]),
 │   │   │   │                   # MatcherHandle (ArcSwap), ReloadService,
-│   │   │   │                   # BootRecoveryWorker
+│   │   │   │                   # BootRecoveryWorker, ScheduledRefreshWorker
 │   │   │   └── infrastructure/ # SourceAdlistFetcher over FileAdlistFetcher and
 │   │   │                       # HttpAdlistFetcher (hyper HTTP/1 client, rustls)
 │   │   └── fuzz/               # cargo-fuzz target: adlist parser
