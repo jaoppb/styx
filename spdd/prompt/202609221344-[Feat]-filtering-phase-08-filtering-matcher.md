@@ -1677,6 +1677,9 @@ above as follows. The reference for the syntax is AdGuard's page on
   count per side, and also rejects a list whose blocks fall below `collapse_ratio` of the
   previous ones, with `RejectReason::BlockedCollapsed`. A previous copy with no blocks has
   none to lose.
+  *Accepted risks*: the check has no minimum size, so a list of allows that drops its only
+  block is rejected until it blocks a domain again. It counts the domains a list names, so a
+  list that keeps its blocks and also allows the same names still passes.
 - *An allow from a list beats a block from any list*, the operator's own blocks included,
   because allow always beats block. It does so within the groups the list feeds, which until
   Phase 9 is every client. A subscribed list can therefore unblock a name for the whole
