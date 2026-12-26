@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** two `[[upstream.members]]` with the same `name`, or two members with the
+  same `name` inside one `[[upstream.conditional]]` entry, are now a startup error naming
+  the repeated name. Only the first of the two was ever queried or probed, so the second
+  gave no failover. Once renamed, the second joins the pool and starts receiving queries
+  as the strategy allows, so check that you still want it. Different pools can still use
+  the same name.
 - **Breaking:** `CacheStage::new` is gone from `styx-resolution`. It ignored the `[cache]`
   TTL bounds; build the stage with `CacheStage::from_config`, passing
   `&CacheConfig::default()` for the defaults `new` used.
