@@ -10,7 +10,7 @@ use styx_core::TestClock;
 use styx_proto::Name;
 
 use super::*;
-use crate::domain::adlist::{AdlistSource, ContentType, FetchError, StagingBuffer};
+use crate::domain::adlist::{AdlistFormat, AdlistSource, ContentType, FetchError, StagingBuffer};
 
 mod events;
 
@@ -235,11 +235,35 @@ async fn a_collapsed_refresh_keeps_the_previous_rules_in_force() {
         rejection(&after),
         &RejectReason::CountCollapsed {
             found: 499,
-            previous: 1000
+            previous: 1000,
+            format: AdlistFormat::HostsOrDomains,
         }
     );
     assert_eq!(after.in_force(), before.in_force());
     assert_eq!(harness.store.stored_count(FIRST), Some(1000));
+}
+
+#[tokio::test]
+async fn a_list_whose_blocks_turn_into_allows_keeps_the_previous_rules_in_force() {
+    let harness = Harness::new(&[FIRST]);
+    harness.fetcher.serve(FIRST, list_of("old", 1000));
+    let before = harness.ingest().await.remove(0);
+
+    let allows = (0..500).map(|index| format!("@@||cdn{index}.example.com^\n"));
+    harness.fetcher.serve(FIRST, allows.collect());
+    let after = harness.ingest().await.remove(0);
+    let reason = RejectReason::BlockedCollapsed {
+        found: 0,
+        previous: 1000,
+        format: AdlistFormat::Adblock,
+    };
+    assert_eq!(rejection(&after), &reason);
+    assert_eq!(after.in_force(), before.in_force());
+    assert_eq!(harness.store.stored_count(FIRST), Some(1000));
+    assert_eq!(
+        harness.store.stale(FIRST).map(|marker| marker.reason),
+        Some(reason)
+    );
 }
 
 #[tokio::test]
@@ -275,15 +299,17 @@ async fn the_domains_a_list_allows_are_kept_apart_from_the_ones_it_blocks() {
     let blocks: String = (0..50)
         .map(|index| format!("||ads{index}.example.com^\n"))
         .collect();
-    let body = format!("{blocks}@@||cdn.example.com^\nexample.com##.banner\n");
+    let body =
+        format!("{blocks}@@||cdn.example.com^\n@@|img.example.com^|\nexample.com##.banner\n");
     harness.fetcher.serve(FIRST, body);
     let ingested = harness.ingest().await.remove(0);
     let IngestOutcome::Accepted {
         copy,
-        skipped_lines: 1,
+        skipped_lines: 2,
+        skipped_exceptions: 1,
     } = ingested.outcome
     else {
-        panic!("one skipped line expected: {ingested:?}");
+        panic!("two skipped lines, one an exception, expected: {ingested:?}");
     };
     let cdn = Name::from_ascii("cdn.example.com").unwrap();
     assert_eq!(copy.domains.blocked().len(), 50);
@@ -354,7 +380,8 @@ async fn a_stale_list_ages_from_its_first_rejection_until_it_recovers() {
             reason: RejectReason::TooFewValidDomains {
                 found: 3,
                 required: 50,
-                skipped_lines: 0
+                skipped_lines: 0,
+                format: AdlistFormat::HostsOrDomains,
             },
             since: failed_at,
             last_good_at: Some(accepted_at),

@@ -272,8 +272,8 @@ inherits that commitment rather than re-deciding it.
 
 ## Entities
 
-*(Adlist ingestion was built differently: see the amendment for issue #160 in work
-stream 4.)*
+*(Adlist ingestion was built differently: see the amendments for issues #160 and #102 in
+work stream 4.)*
 
 ```mermaid
 classDiagram
@@ -929,7 +929,7 @@ posture differs by half of the crate:
 ### Crate and module layout
 
 *(The `adlist/`, `ports.rs`, `parser.rs` and `ingest_fixtures.rs` entries were built
-differently: see the amendment for issue #160 in work stream 4.)*
+differently: see the amendments for issues #160 and #102 in work stream 4.)*
 
 ```text
 styx-filtering/
@@ -1596,10 +1596,13 @@ from the text and diagrams of this canvas as follows.)*
 - *Rules are names.* `LastKnownGood` holds the domains of a list as lowercased
   `styx-proto` `Name`s, not `DomainRule`s: every entry of an adlist is a block. The
   builder adds the action, the groups and the origin.
+  *(Superseded by the amendment of issue #102 below: an adblock list may allow too, so a
+  list gives the action.)*
 - *The parser is in `domain::adlist::parser`*, not in `infrastructure`. `SanityChecks`
   calls it, `domain` may not name `infrastructure`, and it does no I/O. `ParsedAdlist`
   replaces `HostsParser` and `DomainListParser`: it tells the format line by line, so a
   list needs no format setting.
+  *(Superseded by the amendment of issue #102 below: the format is told per list.)*
 - *What a line may block.* A name needs two labels, and its last label may be neither
   numeric nor `localdomain` (with or without `4` or `6`): hosts lists carry the machine's
   own entries, such as `127.0.0.1 local`. A hosts entry counts only with an unspecified or
@@ -1653,6 +1656,8 @@ above as follows. The reference for the syntax is AdGuard's page on
   domain. An `[Adblock …]` header above the first of them decides. Without one, the list is
   adblock when it has more of those rules than entries, so a stray line does not flip a
   list. Hosts entries and plain domains are still told apart line by line, as #160 left them.
+  `ParsedAdlist` keeps the format. The log names it as `format` when a list is accepted, and
+  when it is rejected for its counts: those variants of `RejectReason` carry it.
 - *Only the first 1,000 of those lines decide.* The parser reads the whole body again, so
   counting to the end would add work that grows with the list. With 1,000 of them or more,
   it takes at least 500 stray lines at the top to flip a list, so a few do not. Comments,
@@ -1663,10 +1668,22 @@ above as follows. The reference for the syntax is AdGuard's page on
   each with every name below. A `|` after the `^` changes nothing, because both mark the
   end of the hostname: the AdGuard DNS filter writes most of its exceptions that way.
   `AdlistDomains` owns both collections and their count, for `ParsedAdlist` and
-  `LastKnownGood`, and the floor and collapse checks count both together.
+  `LastKnownGood`, and the floor and collapse checks count both together. The log of a
+  rejection gives the two counts of the copy in force apart, as `blocked_in_force` and
+  `allowed_in_force`.
+- *The blocked domains may not collapse on their own either.* Counted only together, a list
+  that went from 1,000 blocks to none and 500 allows would replace its last good copy, and
+  nothing it blocked would stay blocked. `evaluate` takes the previous `DomainCounts`, one
+  count per side, and also rejects a list whose blocks fall below `collapse_ratio` of the
+  previous ones, with `RejectReason::BlockedCollapsed`. A previous copy with no blocks has
+  none to lose.
+  *Accepted risks*: the check has no minimum size, so a list of allows that drops its only
+  block is rejected until it blocks a domain again. It counts the domains a list names, so
+  a list that keeps its blocks and also allows the same names still passes.
 - *An allow from a list beats a block from any list*, the operator's own blocks included,
-  because allow always beats block. A subscribed list can therefore unblock a name for the
-  whole house, as it can block one. The accepted risk of #160 has a harder form here: a list
+  because allow always beats block. It does so within the groups the list feeds, which until
+  Phase 9 is every client. A subscribed list can therefore unblock a name for the whole
+  house, as it can block one. The accepted risk of #160 has a harder form here: a list
   that allows a public suffix, as `@@||co.uk^`, unblocks everything below it, and nothing
   beats an allow.
 - *The limits of #160 cover both sides.* `max_domains` counts blocks and allows together,
@@ -1679,8 +1696,12 @@ above as follows. The reference for the syntax is AdGuard's page on
   wildcards, regular expressions, patterns with no `||` or not ending in `^` or `^|`, and any
   rule with a `$` modifier. A modifier is never dropped to keep its rule, since that could
   widen the rule or change what it means. #107 covers `$dnstype`; no issue covers the others
-  yet. A list of nothing but `##.banner` rules, with no header, is not told as adblock: its
-  lines read as comments, so it is rejected with none counted.
+  yet. The exact-host exception `@@|host^|` is skipped because a rule here always covers the
+  names below its own, so it would allow more than the list asks for. A list of nothing but
+  `##.banner` rules, with no header, is not told as adblock: its lines read as comments, so
+  it is rejected with none counted.
+- *A skipped exception is also counted apart*, as `skipped_exceptions`, which is part of
+  `skipped_lines`: it tells an operator that the list meant to allow more than it does.
 - *A single label is refused here too*, although `||zip^` is a valid way to block a whole
   top-level domain. One line of a remote list would block, or allow, every site under it.
   The known cost: HaGeZi's "Most Abused TLDs" lists hold little else, so they fall below the
@@ -1856,7 +1877,10 @@ follows.)*
   they belong to the home: its public IPv4 addresses, and any public IPv6 address with
   other first 64 bits. Examples of the latter are the router's address on the provider's
   side, a prefix on the same link that styx has no address in, or only a deprecated one,
-  and every device when styx runs in a container with a network of its own. The opposite
+  and every device when styx runs in a container with a network of its own. The public
+  IPv4 address is an accepted risk that is easy to use: the server that redirects sees it
+  as the source of the connection. It can redirect to that address, and the request lands
+  on a router that serves its admin page there to clients of the local network. The opposite
   is not covered either: a private address may lie beyond the router, on the provider's
   network, and a server there keeps the right to redirect into the home. That takes a list
   whose host resolves to such an address, as by a forged DNS answer, and control of what

@@ -54,7 +54,7 @@ async fn an_accepted_list_is_logged_with_what_it_blocks_allows_and_skips() {
     let blocks: String = (0..60)
         .map(|index| format!("||ads{index}.example.com^\n"))
         .collect();
-    let body = blocks + "@@||cdn.example.com^\nexample.com##.banner\n/ads.js\n";
+    let body = blocks + "@@||cdn.example.com^\n@@|img.example.com^|\nexample.com##.banner\n";
     harness.fetcher.serve(FIRST, body);
     harness.ingest().await;
 
@@ -62,6 +62,27 @@ async fn an_accepted_list_is_logged_with_what_it_blocks_allows_and_skips() {
     assert_eq!(acceptance["blocked"], "60");
     assert_eq!(acceptance["allowed"], "1");
     assert_eq!(acceptance["skipped_lines"], "2");
+    assert_eq!(acceptance["skipped_exceptions"], "1");
+    assert_eq!(acceptance["format"], "adblock");
+}
+
+#[tokio::test]
+async fn a_rejection_names_the_format_only_of_a_list_whose_domains_were_counted() {
+    let harness = Harness::new(&[FIRST]);
+    harness.fetcher.serve(FIRST, list_of("ads", 1000));
+    harness.ingest().await;
+    let adblock_rules = |count: usize| "||ads.example.com^\n".repeat(count);
+    for (body, format) in [
+        (list_of("ads", 3), Some("hosts or domains")),
+        (list_of("ads", 60), Some("hosts or domains")),
+        (adblock_rules(3), Some("adblock")),
+        ("<html>".to_owned(), None),
+    ] {
+        harness.fetcher.serve(FIRST, body);
+        harness.ingest().await;
+        let rejection = harness.events.latest(Level::WARN);
+        assert_eq!(rejection.get("format").map(String::as_str), format);
+    }
 }
 
 #[tokio::test]
@@ -80,9 +101,14 @@ async fn a_rejection_is_logged_with_its_reason_even_when_the_store_cannot_record
 }
 
 #[tokio::test]
-async fn a_rejection_tells_how_long_the_list_was_stale_and_how_old_its_rules_are() {
+async fn a_rejection_tells_how_long_the_list_was_stale_and_which_rules_stay_in_force() {
     let harness = Harness::new(&[FIRST]);
-    harness.fetcher.serve(FIRST, list_of("ads", 60));
+    let body = list_of("ads", 60)
+        .replace("0.0.0.0 ", "||")
+        .replace(".com", ".com^");
+    harness
+        .fetcher
+        .serve(FIRST, body + "@@||cdn.example.com^\n");
     harness.ingest().await;
     harness.clock.advance(HOUR);
     harness.fetcher.fail(FIRST, FetchError::TimedOut);
@@ -93,5 +119,6 @@ async fn a_rejection_tells_how_long_the_list_was_stale_and_how_old_its_rules_are
     let rejection = harness.events.latest(Level::WARN);
     assert_eq!(rejection["stale_for_secs"], "3600");
     assert_eq!(rejection["copy_age_secs"], "7200");
-    assert_eq!(rejection["domains_in_force"], "60");
+    assert_eq!(rejection["blocked_in_force"], "60");
+    assert_eq!(rejection["allowed_in_force"], "1");
 }

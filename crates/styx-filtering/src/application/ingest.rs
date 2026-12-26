@@ -1,10 +1,12 @@
 //! Runs every configured adlist through fetch, sanity checks and last-known-good.
 
+use std::sync::Arc;
+
 use styx_core::Clock;
 
 use crate::domain::adlist::{
-    AdlistDefinition, AdlistId, LastKnownGood, ParsedAdlist, RejectReason, SanityChecks,
-    StaleMarker,
+    AdlistDefinition, AdlistId, DomainCounts, LastKnownGood, ParsedAdlist, RejectReason,
+    SanityChecks, StaleMarker,
 };
 use crate::domain::ports::{AdlistFetcher, IngestJournal, RuleStore, StoreError};
 
@@ -39,6 +41,9 @@ pub enum IngestOutcome {
         /// Lines of the body that gave no domain to block or allow. Blank lines, comments and
         /// the header of an adblock list are not counted.
         skipped_lines: usize,
+        /// How many of those lines are exceptions of an adblock list, `@@` rules that gave no
+        /// domain to allow.
+        skipped_exceptions: usize,
     },
     /// The new body was rejected.
     Rejected {
@@ -115,8 +120,8 @@ where
 
     async fn ingest(&self, definition: AdlistDefinition) -> Result<IngestedList, StoreError> {
         let previous = self.store.last_known_good(definition.id).await?;
-        let previous_count = previous.as_ref().map(LastKnownGood::count);
-        match self.fetch_checked(&definition, previous_count).await {
+        let previous_counts = previous.as_ref().map(|copy| copy.domains.counts());
+        match self.fetch_checked(&definition, previous_counts).await {
             Ok(parsed) => self.accept(&definition, parsed).await,
             Err(reason) => self.reject(definition, reason, previous).await,
         }
@@ -125,11 +130,11 @@ where
     async fn fetch_checked(
         &self,
         definition: &AdlistDefinition,
-        previous_count: Option<usize>,
+        previous: Option<DomainCounts>,
     ) -> Result<ParsedAdlist, RejectReason> {
         let staged = self.fetcher.fetch(definition, self.byte_limit).await?;
         let checks = self.checks;
-        on_blocking_thread(move || checks.evaluate(staged, previous_count)).await
+        on_blocking_thread(move || checks.evaluate(staged, previous)).await
     }
 
     async fn accept(
@@ -137,15 +142,23 @@ where
         definition: &AdlistDefinition,
         parsed: ParsedAdlist,
     ) -> Result<IngestedList, StoreError> {
+        let format = parsed.format();
         let skipped_lines = parsed.skipped_lines();
-        let copy = parsed.into_last_known_good(definition.id, self.clock.now_utc());
+        let skipped_exceptions = parsed.skipped_exceptions();
+        let copy = LastKnownGood {
+            list: definition.id,
+            domains: Arc::new(parsed.into_domains()),
+            fetched_at: self.clock.now_utc(),
+        };
         self.journal.record_success(copy.clone()).await?;
         tracing::info!(
             list = %definition.id,
             source = %definition.source,
+            format = %format,
             blocked = copy.domains.blocked().len(),
             allowed = copy.domains.allowed().len(),
             skipped_lines,
+            skipped_exceptions,
             "adlist accepted"
         );
         Ok(IngestedList {
@@ -153,6 +166,7 @@ where
             outcome: IngestOutcome::Accepted {
                 copy,
                 skipped_lines,
+                skipped_exceptions,
             },
         })
     }
@@ -164,6 +178,10 @@ where
         previous: Option<LastKnownGood>,
     ) -> Result<IngestedList, StoreError> {
         let now = self.clock.now_utc();
+        let in_force = previous
+            .as_ref()
+            .map(|copy| copy.domains.counts())
+            .unwrap_or_default();
         let marker = StaleMarker {
             list: definition.id,
             reason,
@@ -175,8 +193,10 @@ where
             list = %definition.id,
             source = %definition.source,
             reason = %marker.reason,
+            format = marker.reason.format().map(tracing::field::display),
             stale_for_secs = marker.age(now).as_secs(),
-            domains_in_force = marker.last_good_count.unwrap_or_default(),
+            blocked_in_force = in_force.blocked,
+            allowed_in_force = in_force.allowed,
             copy_age_secs = previous.as_ref().map(|copy| copy.age(now).as_secs()),
             "adlist rejected"
         );

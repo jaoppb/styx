@@ -39,10 +39,30 @@ pub(super) enum Reach {
     Internet,
 }
 
+impl Reach {
+    fn includes(self, place: Place) -> bool {
+        self == Self::Anywhere || place == Place::Internet
+    }
+
+    /// Returns where the next hop may lead once a server in `place` has answered. A reach is
+    /// never widened again.
+    fn after(self, place: Place) -> Self {
+        match place {
+            Place::Local => self,
+            Place::Internet | Place::Special => Self::Internet,
+        }
+    }
+}
+
 pub(super) struct Connection {
     pub(super) stream: TcpStream,
-    pub(super) address: IpAddr,
-    pub(super) is_on_own_network: bool,
+    /// Where a redirect from this server may lead.
+    pub(super) next_reach: Reach,
+}
+
+struct SuccessfulAttempt {
+    address: IpAddr,
+    connection: Connection,
 }
 
 struct FailedAttempt {
@@ -68,27 +88,28 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
             .into_iter()
             .take(MAX_ADDRESSES)
             .enumerate()
-            .partition(|(_, address)| {
-                reach == Reach::Anywhere || (self.place_of)(*address) == Place::Internet
-            });
+            .partition(|(_, address)| reach.includes((self.place_of)(*address)));
         let mut errors: BTreeMap<usize, String> = refused
             .into_iter()
-            .map(|(order, address)| (order, refusal(address)))
+            .map(|(order, address)| {
+                tracing::debug!(%address, "out of reach for a redirect");
+                (order, refusal(address))
+            })
             .collect();
         let mut waiting = within_reach.into_iter();
         let mut attempts = JoinSet::new();
         loop {
             if let Some((order, address)) = waiting.next() {
                 tracing::debug!(%address, "connecting");
-                attempts.spawn(attempt(order, address, url.port(), reach));
+                attempts.spawn(attempt(order, address, url.port(), reach, self.place_of));
             }
             let Ok(finished) = timeout(NEXT_ATTEMPT_DELAY, attempts.join_next()).await else {
                 continue;
             };
             match finished {
-                Some(Ok(Ok(connection))) => {
-                    tracing::debug!(address = %connection.address, "connected");
-                    return Ok(connection);
+                Some(Ok(Ok(attempt))) => {
+                    tracing::debug!(address = %attempt.address, "connected");
+                    return Ok(attempt.connection);
                 }
                 Some(Ok(Err(attempt))) => {
                     tracing::debug!(error = attempt.error, "an address failed");
@@ -140,7 +161,6 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
 }
 
 fn refusal(address: IpAddr) -> String {
-    tracing::debug!(%address, "out of reach for a redirect");
     format!("{address}: a redirect from outside the local network may not lead here")
 }
 
@@ -149,21 +169,29 @@ async fn attempt(
     address: IpAddr,
     port: u16,
     reach: Reach,
-) -> Result<Connection, FailedAttempt> {
+    place_of: fn(IpAddr) -> Place,
+) -> Result<SuccessfulAttempt, FailedAttempt> {
     let failed = |error: io::Error| FailedAttempt {
         order,
         error: format!("{address}: {error}"),
     };
     let stream = TcpStream::connect((address, port)).await.map_err(failed)?;
     let own = stream.local_addr().map_err(failed)?.ip();
-    let is_on_own_network = is_on_own_network(own, address);
-    if reach == Reach::Internet && is_on_own_network {
+    let place = if is_on_own_network(own, address) {
+        Place::Local
+    } else {
+        place_of(address)
+    };
+    if !reach.includes(place) {
         let error = refusal(address);
         return Err(FailedAttempt { order, error });
     }
-    Ok(Connection {
+    let connection = Connection {
         stream,
+        next_reach: reach.after(place),
+    };
+    Ok(SuccessfulAttempt {
         address,
-        is_on_own_network,
+        connection,
     })
 }

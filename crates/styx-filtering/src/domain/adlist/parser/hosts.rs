@@ -1,26 +1,65 @@
 //! Reads hosts entries and plain domains, which one list may mix.
 
 use std::net::IpAddr;
+use std::str::SplitAsciiWhitespace;
 
 use super::{has_only_hostname_characters, parse_domain, ParsedAdlist};
-use crate::domain::adlist::domains::DomainAction;
 use crate::domain::adlist::RejectReason;
+use crate::domain::matcher::RuleAction;
+
+/// What a line of a hosts or domain list says.
+enum HostsLine<'line> {
+    /// Nothing, or only a comment.
+    Blank,
+    /// A hosts entry that sends these names nowhere.
+    Sink(SplitAsciiWhitespace<'line>),
+    /// A hosts entry that names a real address.
+    RealAddress,
+    /// A domain on its own, which may still not be one a list may block.
+    Domain(&'line str),
+    /// Anything else. What comes before a comment has to be UTF-8.
+    Unreadable,
+}
+
+impl<'line> HostsLine<'line> {
+    /// Classifies a line. One whose first field is an IP address is a hosts entry.
+    fn classify(line: &'line [u8]) -> Self {
+        let Ok(entry) = std::str::from_utf8(without_comment(line)) else {
+            return Self::Unreadable;
+        };
+        let mut fields = entry.split_ascii_whitespace();
+        let Some(first) = fields.next() else {
+            return Self::Blank;
+        };
+        if let Ok(address) = first.parse::<IpAddr>() {
+            return if is_sink(address) {
+                Self::Sink(fields)
+            } else {
+                Self::RealAddress
+            };
+        }
+        if fields.next().is_none() && has_only_hostname_characters(first) {
+            return Self::Domain(first);
+        }
+        Self::Unreadable
+    }
+}
 
 impl ParsedAdlist {
-    /// Reads one line. A line whose first field is an IP address is a hosts entry, and any
-    /// other is a domain on its own.
+    /// Reads one line, which blocks every name of a hosts entry or a domain on its own.
     pub(super) fn read_hosts_line(
         &mut self,
         line: &[u8],
         max_domains: usize,
     ) -> Result<(), RejectReason> {
-        let entry = without_comment(line).trim_ascii();
-        if entry.is_empty() {
-            return Ok(());
-        }
         let count_before = self.domains.count();
-        if let Ok(text) = std::str::from_utf8(entry) {
-            self.read_entry(text, max_domains)?;
+        match HostsLine::classify(line) {
+            HostsLine::Blank => return Ok(()),
+            HostsLine::Sink(mut names) => {
+                names.try_for_each(|name| self.block(name, max_domains))?;
+            }
+            HostsLine::Domain(name) => self.block(name, max_domains)?,
+            HostsLine::RealAddress | HostsLine::Unreadable => {}
         }
         if self.domains.count() == count_before {
             self.skip_line();
@@ -28,44 +67,21 @@ impl ParsedAdlist {
         Ok(())
     }
 
-    fn read_entry(&mut self, entry: &str, max_domains: usize) -> Result<(), RejectReason> {
-        let mut fields = entry.split_ascii_whitespace();
-        let Some(first) = fields.next() else {
-            return Ok(());
-        };
-        let Ok(address) = first.parse::<IpAddr>() else {
-            if fields.next().is_some() {
-                return Ok(());
-            }
-            return self.block(first, max_domains);
-        };
-        if !is_sink(address) {
-            return Ok(());
-        }
-        fields.try_for_each(|field| self.block(field, max_domains))
-    }
-
     fn block(&mut self, text: &str, max_domains: usize) -> Result<(), RejectReason> {
         let Some(domain) = parse_domain(text) else {
             return Ok(());
         };
-        self.domains.add(DomainAction::Block, domain, max_domains)
+        self.domains.add(RuleAction::Block, domain, max_domains)
     }
 }
 
 /// Returns true for a line with the shape of a hosts entry or of a domain on its own,
-/// whether or not it names something a list may block. What comes before a comment has to be
-/// UTF-8.
+/// whether or not it names something a list may block.
 pub(super) fn is_entry(line: &[u8]) -> bool {
-    let Ok(entry) = std::str::from_utf8(without_comment(line)) else {
-        return false;
-    };
-    let mut fields = entry.split_ascii_whitespace();
-    let Some(first) = fields.next() else {
-        return false;
-    };
-    first.parse::<IpAddr>().is_ok()
-        || (fields.next().is_none() && has_only_hostname_characters(first))
+    matches!(
+        HostsLine::classify(line),
+        HostsLine::Sink(_) | HostsLine::RealAddress | HostsLine::Domain(_)
+    )
 }
 
 /// Cuts a comment, which starts the line or follows a space. A marker glued to a name is

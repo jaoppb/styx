@@ -9,8 +9,8 @@
 use styx_proto::Name;
 
 use super::{parse_domain, ParsedAdlist};
-use crate::domain::adlist::domains::DomainAction;
 use crate::domain::adlist::RejectReason;
+use crate::domain::matcher::RuleAction;
 
 const HEADER_START: &[u8] = b"[adblock";
 const EXCEPTION: &[u8] = b"@@";
@@ -38,11 +38,14 @@ impl ParsedAdlist {
             return Ok(());
         }
         let (action, pattern) = match line.strip_prefix(EXCEPTION) {
-            Some(pattern) => (DomainAction::Allow, pattern),
-            None => (DomainAction::Block, line),
+            Some(pattern) => (RuleAction::Allow, pattern),
+            None => (RuleAction::Block, line),
         };
         let Some(domain) = parse_pattern(pattern) else {
             self.skip_line();
+            if action == RuleAction::Allow {
+                self.skipped_exceptions = self.skipped_exceptions.saturating_add(1);
+            }
             return Ok(());
         };
         self.domains.add(action, domain, max_domains)
@@ -117,6 +120,7 @@ mod tests {
         assert_eq!(parsed.domains().allowed(), names(&["cdn.example.com"]));
         assert_eq!(parsed.domains().count(), 2);
         assert_eq!(parsed.skipped_lines(), 0);
+        assert_eq!(parsed.skipped_exceptions(), 0);
     }
 
     #[test]
@@ -131,11 +135,13 @@ mod tests {
     fn comments_headers_and_blank_lines_are_neither_rules_nor_skipped_lines() {
         let parsed =
             parse("! ||a.example.com^\n!\n!#if x\n# ||b.example.com^\n#\n\n  \n[Adblock Plus]\n");
-        assert_eq!(parsed, ParsedAdlist::default());
+        assert_eq!(parsed.domains().count(), 0);
+        assert_eq!(parsed.skipped_lines(), 0);
 
         let body = b"[Adblock Plus 2.0]\n! caf\xE9\n# caf\xE9\n";
         let parsed = ParsedAdlist::parse(body, usize::MAX).unwrap();
-        assert_eq!(parsed, ParsedAdlist::default());
+        assert_eq!(parsed.domains().count(), 0);
+        assert_eq!(parsed.skipped_lines(), 0);
     }
 
     #[test]
@@ -191,10 +197,11 @@ mod tests {
             "||example.com^ # why",
             "||caf\u{e9}.example.com^",
         ] {
-            for line in [rule.to_owned(), format!("@@{rule}")] {
+            for (line, exceptions) in [(rule.to_owned(), 0), (format!("@@{rule}"), 1)] {
                 let parsed = parse(&line);
                 assert_eq!(parsed.domains().count(), 0, "{line}");
                 assert_eq!(parsed.skipped_lines(), 1, "{line}");
+                assert_eq!(parsed.skipped_exceptions(), exceptions, "{line}");
             }
         }
     }
@@ -210,11 +217,12 @@ mod tests {
             "unknown",
             "",
         ] {
-            for start in ["", "@@"] {
+            for (start, exceptions) in [("", 0), ("@@", 1)] {
                 let line = format!("{start}||example.com^${modifier}");
                 let parsed = parse(&line);
                 assert_eq!(parsed.domains().count(), 0, "{line}");
                 assert_eq!(parsed.skipped_lines(), 1, "{line}");
+                assert_eq!(parsed.skipped_exceptions(), exceptions, "{line}");
             }
         }
     }
