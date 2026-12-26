@@ -60,6 +60,11 @@ pub(super) struct Connection {
     pub(super) next_reach: Reach,
 }
 
+struct SuccessfulAttempt {
+    address: IpAddr,
+    connection: Connection,
+}
+
 struct FailedAttempt {
     order: usize,
     error: String,
@@ -96,18 +101,17 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
         loop {
             if let Some((order, address)) = waiting.next() {
                 tracing::debug!(%address, "connecting");
-                let attempt = attempt(order, address, url.port(), reach, self.place_of);
-                attempts.spawn(async move { (address, attempt.await) });
+                attempts.spawn(attempt(order, address, url.port(), reach, self.place_of));
             }
             let Ok(finished) = timeout(NEXT_ATTEMPT_DELAY, attempts.join_next()).await else {
                 continue;
             };
             match finished {
-                Some(Ok((address, Ok(connection)))) => {
-                    tracing::debug!(%address, "connected");
-                    return Ok(connection);
+                Some(Ok(Ok(attempt))) => {
+                    tracing::debug!(address = %attempt.address, "connected");
+                    return Ok(attempt.connection);
                 }
-                Some(Ok((_, Err(attempt)))) => {
+                Some(Ok(Err(attempt))) => {
                     tracing::debug!(error = attempt.error, "an address failed");
                     errors.insert(attempt.order, attempt.error)
                 }
@@ -166,7 +170,7 @@ async fn attempt(
     port: u16,
     reach: Reach,
     place_of: fn(IpAddr) -> Place,
-) -> Result<Connection, FailedAttempt> {
+) -> Result<SuccessfulAttempt, FailedAttempt> {
     let failed = |error: io::Error| FailedAttempt {
         order,
         error: format!("{address}: {error}"),
@@ -182,8 +186,12 @@ async fn attempt(
         let error = refusal(address);
         return Err(FailedAttempt { order, error });
     }
-    Ok(Connection {
+    let connection = Connection {
         stream,
         next_reach: reach.after(place),
+    };
+    Ok(SuccessfulAttempt {
+        address,
+        connection,
     })
 }
