@@ -11,6 +11,7 @@ pub mod cache_config;
 pub mod cache_stage;
 pub mod cache_stats_logger;
 pub mod certificate;
+mod in_flight;
 pub mod pipeline;
 pub mod pool;
 pub mod probe_scheduler;

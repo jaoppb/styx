@@ -44,8 +44,8 @@ impl JudgedAnswer<'_> {
     }
 }
 
-/// Logs a validation that is dropped before it ends. The pipeline drops the whole stage when
-/// the request's deadline passes, so nothing after the `await` would run to say so.
+/// Logs a validation that is dropped before it ends. The detached flight drops the
+/// validation when its deadline passes, so nothing after the `await` would run to say so.
 pub(crate) struct RunningValidation<'a> {
     answer: JudgedAnswer<'a>,
     ended: bool,

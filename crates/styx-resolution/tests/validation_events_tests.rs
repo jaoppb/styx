@@ -21,7 +21,6 @@ use styx_proto::{
 use styx_resolution::{
     AnswerCache, CacheConfig, CacheStage, ResponseValidator, TerminalHandler, TtlPolicy, Validation,
 };
-use tokio::sync::Notify;
 use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt;
@@ -134,40 +133,45 @@ async fn an_answer_that_is_cached_logs_no_verdict_and_no_unfinished_validation()
     fixture.shutdown().await;
 }
 
-/// Says when it was called, and never returns a verdict.
+/// Never returns a verdict.
 #[derive(Default)]
-struct StalledValidator {
-    called: Notify,
-}
+struct StalledValidator;
 
 impl ResponseValidator for StalledValidator {
     async fn validate(&self, _response: &Message, _deadline: Instant) -> Validation {
-        self.called.notify_one();
         std::future::pending().await
     }
 }
 
-/// The pipeline drops the stage at the request's deadline, which on its own does not tell a
-/// slow validation from a slow upstream.
+/// The detached flight drops the validation at its deadline, which on its own does not tell
+/// a slow validation from a slow upstream.
 #[tokio::test]
-async fn a_validation_cut_short_is_named_when_its_query_is_dropped() {
+async fn a_validation_cut_short_is_named_when_its_flight_times_out() {
     let log = Log::default();
     let _guard = log.install();
     let fixture = Fixture::boot(ScriptedValidator::new(SECURE), 3600).await;
-    let validator = Arc::new(StalledValidator::default());
     let stage = CacheStage::from_config(
         Arc::clone(&fixture.cache),
         Arc::clone(fixture.stage.pool()),
         &CacheConfig::default(),
         Arc::clone(&fixture.clock),
-        QUERY_TIMEOUT,
+        std::time::Duration::from_millis(50),
     )
-    .with_validator(Arc::clone(&validator));
+    .with_validator(Arc::new(StalledValidator));
     let request = fixture.request(query(VALIDATING));
 
-    tokio::select! {
-        answered = stage.handle_terminal(&request) => panic!("answered: {answered:?}"),
-        () = validator.called.notified() => {}
+    let answered = stage.handle_terminal(&request).await;
+    assert!(answered.is_err(), "expected timeout, got {answered:?}");
+
+    let deadline = Instant::now()
+        .checked_add(QUERY_TIMEOUT)
+        .unwrap_or_else(Instant::now);
+    while log
+        .lines_with("dropped while its answer was being validated")
+        .is_empty()
+        && Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 
     let event = log.only("dropped while its answer was being validated");
