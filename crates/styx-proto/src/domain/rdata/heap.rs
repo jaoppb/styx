@@ -11,6 +11,7 @@ impl RData {
             Self::A(_) | Self::Aaaa(_) => 0,
             Self::Cname(target) | Self::Ns(target) | Self::Ptr(target) => target.wire_len(),
             Self::Soa(soa) => sum(&[soa.mname().wire_len(), soa.rname().wire_len()]),
+            Self::Hinfo(hinfo) => sum(&[hinfo.cpu().octets.len(), hinfo.os().octets.len()]),
             Self::Mx(mx) => mx.exchange().wire_len(),
             Self::Txt(txt) => txt
                 .strings()
@@ -52,8 +53,8 @@ mod tests {
     use super::*;
     use crate::domain::name::Name;
     use crate::domain::rdata::{
-        CharacterString, DnskeyRdata, DsRdata, MxRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata,
-        SoaRdata, SrvRdata, TxtRdata, TypeBitmap, UnknownRdata,
+        CharacterString, DnskeyRdata, DsRdata, HinfoRdata, MxRdata, Nsec3ParamRdata, Nsec3Rdata,
+        NsecRdata, SoaRdata, SrvRdata, TxtRdata, TypeBitmap, UnknownRdata,
     };
     use crate::domain::record::RecordType;
 
@@ -86,6 +87,7 @@ mod tests {
             (RData::Ns(short.clone()), 9),
             (RData::Ptr(short.clone()), 9),
             (RData::Soa(soa), 9 + 13),
+            (RData::Hinfo(HinfoRdata::new(string(7), string(0))), 7),
             (RData::Mx(MxRdata::new(10, long.clone())), 13),
             (RData::Txt(txt), 2 * inline_string + 5 + 7),
             (RData::Srv(SrvRdata::new(1, 2, 53, long)), 13),

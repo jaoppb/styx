@@ -2,11 +2,11 @@
 
 use crate::application::encoder::Encoder;
 use crate::domain::error::EncodeError;
-use crate::domain::rdata::basic::{MxRdata, SoaRdata, SrvRdata, TxtRdata};
+use crate::domain::rdata::basic::{HinfoRdata, MxRdata, SoaRdata, SrvRdata, TxtRdata};
 use crate::domain::rdata::dnssec::{
     DnskeyRdata, DsRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata, RrsigRdata,
 };
-use crate::domain::rdata::RData;
+use crate::domain::rdata::{CharacterString, RData};
 
 impl Encoder {
     /// Encodes typed RDATA into the buffer.
@@ -16,6 +16,7 @@ impl Encoder {
             RData::Aaaa(addr) => self.write_slice(&addr.octets()),
             RData::Cname(name) | RData::Ns(name) | RData::Ptr(name) => self.write_name(name),
             RData::Soa(soa) => self.encode_soa(soa),
+            RData::Hinfo(hinfo) => self.encode_hinfo(hinfo),
             RData::Mx(mx) => self.encode_mx(mx),
             RData::Txt(txt) => self.encode_txt(txt),
             RData::Srv(srv) => self.encode_srv(srv),
@@ -54,6 +55,19 @@ impl Encoder {
         self.write_u32(soa.expire())?;
         self.write_u32(soa.minimum())?;
         Ok(())
+    }
+
+    fn encode_hinfo(&mut self, hinfo: &HinfoRdata) -> Result<(), EncodeError> {
+        self.write_character_string(hinfo.cpu())?;
+        self.write_character_string(hinfo.os())?;
+        Ok(())
+    }
+
+    fn write_character_string(&mut self, value: &CharacterString) -> Result<(), EncodeError> {
+        let len = u8::try_from(value.octets.len())
+            .map_err(|_| EncodeError::RdLengthOverflow(value.octets.len()))?;
+        self.write_u8(len)?;
+        self.write_slice(&value.octets)
     }
 
     fn encode_mx(&mut self, mx: &MxRdata) -> Result<(), EncodeError> {

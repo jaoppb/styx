@@ -11,7 +11,7 @@ mod serial_time;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-pub use basic::{MxRdata, SoaRdata, SrvRdata, TxtRdata};
+pub use basic::{HinfoRdata, MxRdata, SoaRdata, SrvRdata, TxtRdata};
 pub use dnssec::{
     DnskeyRdata, DsRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata, RrsigRdata, TypeBitmap,
 };
@@ -98,6 +98,8 @@ pub enum RData {
     Ptr(Name),
     /// Start of Authority (RFC 1035).
     Soa(SoaRdata),
+    /// Host information (RFC 1035).
+    Hinfo(HinfoRdata),
     /// Mail exchange (RFC 1035).
     Mx(MxRdata),
     /// Text strings (RFC 1035).
@@ -131,6 +133,7 @@ impl RData {
             Self::Ns(_) => RecordType::NS,
             Self::Ptr(_) => RecordType::PTR,
             Self::Soa(_) => RecordType::SOA,
+            Self::Hinfo(_) => RecordType::HINFO,
             Self::Mx(_) => RecordType::MX,
             Self::Txt(_) => RecordType::TXT,
             Self::Srv(_) => RecordType::SRV,

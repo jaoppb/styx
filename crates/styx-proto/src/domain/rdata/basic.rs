@@ -1,6 +1,6 @@
 //! Basic DNS resolution RDATA types (RFC 1035, RFC 2782).
 //!
-//! Includes SOA, MX, TXT, and SRV record data structures.
+//! Includes SOA, HINFO, MX, TXT, and SRV record data structures.
 
 use crate::domain::name::Name;
 use crate::domain::rdata::CharacterString;
@@ -80,6 +80,35 @@ impl SoaRdata {
     #[must_use]
     pub fn minimum(&self) -> u32 {
         self.minimum
+    }
+}
+
+/// Host information record data (RFC 1035 §3.3.2).
+///
+/// Used by RFC 8482 §4.2 to answer `ANY` queries with `CPU = "RFC8482"` and `OS = ""`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HinfoRdata {
+    cpu: CharacterString,
+    os: CharacterString,
+}
+
+impl HinfoRdata {
+    /// Creates a new [`HinfoRdata`] from CPU and OS character strings.
+    #[must_use]
+    pub const fn new(cpu: CharacterString, os: CharacterString) -> Self {
+        Self { cpu, os }
+    }
+
+    /// CPU type character string.
+    #[must_use]
+    pub const fn cpu(&self) -> &CharacterString {
+        &self.cpu
+    }
+
+    /// Operating system type character string.
+    #[must_use]
+    pub const fn os(&self) -> &CharacterString {
+        &self.os
     }
 }
 
