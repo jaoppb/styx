@@ -40,6 +40,14 @@ pub enum RejectReason {
         /// The limit, in domains.
         limit: usize,
     },
+    /// Accepting this list would push combined rules past the process ceiling.
+    #[error("combined domains ({total}) exceed the limit of {limit}")]
+    TooManyTotalDomains {
+        /// Combined count including manual rules and all in-force lists.
+        total: usize,
+        /// Configured process ceiling.
+        limit: usize,
+    },
     /// Too few lines of the body hold a domain.
     #[error(
         "the list has {found} valid domains and {skipped_lines} lines without one, \

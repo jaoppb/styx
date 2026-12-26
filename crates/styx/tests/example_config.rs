@@ -1,8 +1,9 @@
-//! The example configuration is one file read by two crates' parsers: `styx-resolution`
-//! takes the server, supervisor, upstream and `[tls]` tables and `styx-recursion` takes
-//! `[recursion]`. Only the composition root may name both, so only it can prove the whole
-//! file parses.
+//! The example configuration is one file read by three crates' parsers: `styx-resolution`
+//! takes the server, supervisor, upstream, `[cache]` and `[tls]` tables, `styx-recursion`
+//! takes `[recursion]`, and `styx-filtering` takes `[filtering]`. Only the composition
+//! root may name all three, so only it can prove the whole file parses.
 
+use styx_filtering::FilteringConfig;
 use styx_recursion::application::config::RecursionSection;
 use styx_resolution::{ServerConfig, TlsConfig};
 use styx_testkit::ExampleDocument;
@@ -16,22 +17,26 @@ struct Parsed {
     server: ServerConfig,
     recursion: RecursionSection,
     tls_enabled: bool,
+    filtering_enabled: bool,
 }
 
-fn parse_through_both(text: &str) -> Result<Parsed, String> {
+fn parse_through_all(text: &str) -> Result<Parsed, String> {
     Ok(Parsed {
         server: ServerConfig::from_toml_str(text).map_err(|error| error.to_string())?,
         recursion: RecursionSection::from_toml_str(text).map_err(|error| error.to_string())?,
         tls_enabled: TlsConfig::from_toml_str(text)
             .map_err(|error| error.to_string())?
             .is_some(),
+        filtering_enabled: FilteringConfig::from_toml_str(text)
+            .map_err(|error| error.to_string())?
+            .is_some(),
     })
 }
 
-/// What is wrong with `text` as a whole config file, or `None` when both parsers accept it
-/// and it still configures a recursor member whose merged recursion settings are valid.
-fn problem_with(text: &str) -> Option<String> {
-    let parsed = match parse_through_both(text) {
+/// What is wrong with `text` as a whole config file, or `None` when every parser accepts
+/// it and it still configures a recursor member whose merged recursion settings are valid.
+fn problem_with(text: &str, expect_filtering_disabled: bool) -> Option<String> {
+    let parsed = match parse_through_all(text) {
         Ok(parsed) => parsed,
         Err(problem) => return Some(problem),
     };
@@ -45,6 +50,9 @@ fn problem_with(text: &str) -> Option<String> {
     if parsed.tls_enabled {
         return Some("the example turns encrypted inbound on by default".to_owned());
     }
+    if expect_filtering_disabled && parsed.filtering_enabled {
+        return Some("the example turns filtering on by default".to_owned());
+    }
     parsed
         .recursion
         .validate(&recursors, parsed.server.query_timeout)
@@ -53,14 +61,14 @@ fn problem_with(text: &str) -> Option<String> {
 }
 
 #[test]
-fn example_parses_through_the_server_and_the_recursion_parser() {
-    assert_eq!(problem_with(EXAMPLE_CONFIG), None);
+fn example_parses_through_all_section_parsers() {
+    assert_eq!(problem_with(EXAMPLE_CONFIG, true), None);
 }
 
 #[test]
-fn example_with_every_commented_key_switched_on_parses_through_both() {
+fn example_with_every_commented_key_switched_on_parses_through_all() {
     assert_eq!(
-        problem_with(&ExampleDocument::parse(EXAMPLE_CONFIG).enabled()),
+        problem_with(&ExampleDocument::parse(EXAMPLE_CONFIG).enabled(), false),
         None
     );
 }
@@ -68,7 +76,7 @@ fn example_with_every_commented_key_switched_on_parses_through_both() {
 #[test]
 fn a_file_without_a_pool_is_reported() {
     assert_eq!(
-        problem_with("query_timeout_secs = 5\n").as_deref(),
+        problem_with("query_timeout_secs = 5\n", true).as_deref(),
         Some("the example configures no pool")
     );
 }
@@ -85,7 +93,7 @@ kind = "forwarder"
 addr = "9.9.9.9:53"
 "#;
     assert_eq!(
-        problem_with(forwarders_only).as_deref(),
+        problem_with(forwarders_only, true).as_deref(),
         Some("the example keeps no recursor member")
     );
 }

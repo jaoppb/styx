@@ -3,9 +3,9 @@
 # Copy to styx.toml (or pass the path as the first argument) and adjust. styx exits at
 # startup when there is no styx.toml in the current directory and no path is given.
 #
-# Every key the server, supervisor, upstream, cache, tls and recursion sections accept appears below,
-# live or as a commented-out line showing its built-in default. Uncomment a line to
-# change it.
+# Every key the server, supervisor, upstream, cache, tls, filtering and recursion sections
+# accept appears below, live or as a commented-out line showing its built-in default.
+# Uncomment a line to change it.
 
 # Addresses for the UDP and TCP listeners. The built-in default is 127.0.0.1:53, a
 # privileged port; this example uses 5300 so it starts without elevated rights.
@@ -190,6 +190,18 @@ addr = "9.9.9.9:53"
 # max_streams_per_connection = 100
 # max_queries_per_connection = 10000
 # max_request_body_bytes = 4096
+
+# Filtering policy and adlist fetch bounds (ADR 0033). Off unless `[filtering]` is
+# uncommented. Policy keys (`lists`, `allow`, `block`) will move to the database in
+# Phase 9; the fetch bounds stay in this file.
+# [filtering]
+# lists = ["https://example.com/blocklist.txt"]
+# allow = []
+# block = []
+# fetch_timeout_secs = 30
+# max_list_bytes = 33554432
+# max_domains = 2000000
+# max_total_domains = 4000000
 
 # Infrastructure for the recursor, shared by every recursor member as its default. The
 # root-hints file is the only source of root servers; it is loaded and checked when the

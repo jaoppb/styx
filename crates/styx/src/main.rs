@@ -19,9 +19,11 @@
 // earlier build.
 #![recursion_limit = "256"]
 
+mod background;
 mod command;
 mod dnssec;
 mod encrypted;
+mod filtering;
 mod health;
 mod pools;
 mod recursion_wiring;
@@ -31,18 +33,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
+use background::BackgroundTasks;
 use command::Invocation;
 use dnssec::{ProductionValidator, PushedReferrals};
+use filtering::StyxFilterPolicy;
 use pools::Pools;
 use recursion_wiring::RecursionWiring;
 use styx_core::{SystemClock, SystemSleeper};
+use styx_filtering::FilteringConfig;
 use styx_recursion::application::config::RecursionSection;
 use styx_resolution::{
-    AllowAllFilter, CacheConfig, CacheStage, CacheStatsLogger, ConfiguredStrategy, DiscardObserver,
-    NoLocalRecords, Pipeline, ProbeScheduler, Server, ServerConfig, ShardedAnswerCache, TlsConfig,
+    CacheConfig, CacheStage, CacheStatsLogger, ConfiguredStrategy, DiscardObserver, NoLocalRecords,
+    Pipeline, Server, ServerConfig, ShardedAnswerCache, TlsConfig,
 };
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
 use upstream::PoolUpstream;
@@ -58,7 +61,7 @@ type ConcreteCache = ShardedAnswerCache<SystemClock>;
 type ConcreteStage =
     CacheStage<ConcreteCache, ConfiguredStrategy, PoolUpstream, SystemClock, ProductionValidator>;
 type ConcretePipeline =
-    Pipeline<NoLocalRecords, AllowAllFilter, DiscardObserver, SystemClock, ConcreteStage>;
+    Pipeline<NoLocalRecords, StyxFilterPolicy, DiscardObserver, SystemClock, ConcreteStage>;
 
 /// Dispatches to the resolver, to `styx pin` or to `styx health`.
 #[tokio::main]
@@ -100,6 +103,7 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
         recursion,
         cache,
         tls,
+        filtering: filtering_config,
     } = load_config(path).await?;
     let pool_config = config
         .upstream
@@ -107,6 +111,7 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
         .context("missing [upstream] configuration")?;
 
     let clock = Arc::new(SystemClock::new());
+    let sleeper = Arc::new(SystemSleeper::new());
     let encrypted = match tls {
         Some(tls) => Some(encrypted::prepare(tls, Arc::clone(&clock)).await?),
         None => None,
@@ -114,6 +119,14 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
     let recursion =
         RecursionWiring::load(recursion, pool_config, config.query_timeout, &clock).await?;
     let pools = Pools::build(pool_config, &recursion, &clock)?;
+    let (filter_policy, filtering_worker) = prepare_filtering(
+        filtering_config.as_ref(),
+        &pools,
+        &clock,
+        &sleeper,
+        config.query_timeout,
+    )
+    .await?;
     let answer_cache = build_cache(clock.clone(), &cache)?;
     let pipeline = build_pipeline(
         pools.clone(),
@@ -122,67 +135,58 @@ async fn run(path: Option<String>) -> anyhow::Result<()> {
         answer_cache.clone(),
         &cache,
         recursion.chain_material(),
+        filter_policy,
     );
-
-    let sleeper = Arc::new(SystemSleeper::new());
     let background = BackgroundTasks::spawn(
         pools.probe_schedulers(&clock, pool_config.probe.tick),
         CacheStatsLogger::new(answer_cache, sleeper.clone(), CACHE_STATS_INTERVAL)?,
+        filtering_worker,
     );
-
-    let mut server = Server::bind_with_encrypted(config, encrypted, pipeline, clock, sleeper)
+    let server = Server::bind_with_encrypted(config, encrypted, pipeline, clock, sleeper)
         .await
         .context("failed to bind server listeners")?;
-
     log_listeners(&server);
+    wait_and_shutdown(server, background).await
+}
 
+async fn wait_and_shutdown(
+    mut server: Server<
+        NoLocalRecords,
+        StyxFilterPolicy,
+        DiscardObserver,
+        SystemClock,
+        ConcreteStage,
+    >,
+    background: BackgroundTasks,
+) -> anyhow::Result<()> {
     tokio::signal::ctrl_c()
         .await
         .context("failed to listen for shutdown signal")?;
-
     tracing::info!("shutdown signal received; closing listeners");
     let (server_stopped, background_stopped) = tokio::join!(server.shutdown(), background.stop());
     server_stopped.context("failed to shut down server")?;
     background_stopped
 }
 
-/// The tasks that run beside the listeners, sharing one shutdown token.
-struct BackgroundTasks {
-    shutdown: CancellationToken,
-    probe_schedulers: Vec<JoinHandle<()>>,
-    cache_stats: JoinHandle<()>,
-}
-
-impl BackgroundTasks {
-    /// Starts one probe scheduler per pool: the main one and each conditional one.
-    fn spawn(
-        schedulers: Vec<ProbeScheduler<ConfiguredStrategy, PoolUpstream, SystemClock>>,
-        stats_logger: CacheStatsLogger<ConcreteCache, SystemSleeper>,
-    ) -> Self {
-        let shutdown = CancellationToken::new();
-        Self {
-            probe_schedulers: schedulers
-                .into_iter()
-                .map(|scheduler| tokio::spawn(scheduler.run(shutdown.clone())))
-                .collect(),
-            cache_stats: tokio::spawn(stats_logger.run(shutdown.clone())),
-            shutdown,
-        }
-    }
-
-    /// Cancels every task and waits for all of them, even when one of them failed.
-    async fn stop(self) -> anyhow::Result<()> {
-        self.shutdown.cancel();
-        let mut probe_schedulers = Vec::with_capacity(self.probe_schedulers.len());
-        for probe_scheduler in self.probe_schedulers {
-            probe_schedulers.push(probe_scheduler.await);
-        }
-        let cache_stats = self.cache_stats.await;
-        for probe_scheduler in probe_schedulers {
-            probe_scheduler.context("probe scheduler task failed")?;
-        }
-        cache_stats.context("cache stats logger task failed")
-    }
+async fn prepare_filtering(
+    filtering_config: Option<&FilteringConfig>,
+    pools: &Pools,
+    clock: &Arc<SystemClock>,
+    sleeper: &Arc<SystemSleeper>,
+    query_timeout: Duration,
+) -> anyhow::Result<(StyxFilterPolicy, Option<filtering::FilteringWorker>)> {
+    let Some(cfg) = filtering_config else {
+        return Ok((StyxFilterPolicy::disabled(), None));
+    };
+    let prepared = filtering::prepare(
+        cfg,
+        pools.clone(),
+        Arc::clone(clock),
+        Arc::clone(sleeper),
+        query_timeout,
+    )
+    .await?;
+    Ok((prepared.policy, Some(prepared.worker)))
 }
 
 /// Logs every bound listener address.
@@ -214,6 +218,7 @@ fn build_pipeline(
     cache: Arc<ConcreteCache>,
     cache_config: &CacheConfig,
     chain_material: Arc<PushedReferrals<SystemClock>>,
+    filter_policy: StyxFilterPolicy,
 ) -> Arc<ConcretePipeline> {
     let validator = dnssec::production_validator(
         Arc::clone(&pools.main),
@@ -235,7 +240,7 @@ fn build_pipeline(
     Arc::new(
         Pipeline::new(
             Arc::new(NoLocalRecords::new()),
-            Arc::new(AllowAllFilter::new()),
+            Arc::new(filter_policy),
             Arc::new(DiscardObserver::new()),
             clock,
         )
@@ -251,6 +256,7 @@ struct LoadedConfig {
     recursion: RecursionSection,
     cache: CacheConfig,
     tls: Option<TlsConfig>,
+    filtering: Option<FilteringConfig>,
 }
 
 /// The config path named on the command line, or `styx.toml` in the current directory.
@@ -273,8 +279,8 @@ async fn read_config(path: &str) -> anyhow::Result<String> {
 }
 
 /// Reads the TOML file once and parses the sections it owns: the server and pool, the
-/// `[cache]` and `[tls]` sections (`styx-resolution`), and the `[recursion]` section
-/// (`styx-recursion`).
+/// `[cache]` and `[tls]` sections (`styx-resolution`), the `[recursion]` section
+/// (`styx-recursion`), and the `[filtering]` section (`styx-filtering`).
 async fn load_config(arg: Option<String>) -> anyhow::Result<LoadedConfig> {
     let path = config_path(arg).await?;
     let content = read_config(&path).await?;
@@ -289,11 +295,14 @@ async fn load_config(arg: Option<String>) -> anyhow::Result<LoadedConfig> {
         .with_context(|| format!("failed to parse [cache] from {path}"))?;
     let tls = TlsConfig::from_toml_str(&content)
         .with_context(|| format!("failed to parse [tls] from {path}"))?;
+    let filtering = FilteringConfig::from_toml_str(&content)
+        .with_context(|| format!("failed to parse [filtering] from {path}"))?;
     Ok(LoadedConfig {
         server: config,
         recursion,
         cache,
         tls,
+        filtering,
     })
 }
 

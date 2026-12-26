@@ -8,7 +8,15 @@ pub mod application;
 pub mod domain;
 pub mod infrastructure;
 
+pub use application::config::{FilteringConfig, FilteringConfigError};
+pub use application::handle::MatcherHandle;
 pub use application::ingest::{IngestOutcome, IngestService, IngestedList};
+pub use application::recovery::{
+    next_retry_delay, BootRecoveryWorker, INITIAL_RETRY_DELAY, MAX_RETRY_DELAY,
+};
+pub use application::reload::{
+    ReloadError, ReloadReport, ReloadService, ReloadTrigger, StaleListSummary,
+};
 pub use domain::adlist::{
     AdlistDefinition, AdlistDomains, AdlistHost, AdlistId, AdlistSource, AdlistUrl, AdlistUrlError,
     CollapseRatio, CollapseRatioError, ContentType, FetchError, LastKnownGood, ParsedAdlist,
@@ -19,7 +27,8 @@ pub use domain::matcher::{
     RuleError, Verdict,
 };
 pub use domain::ports::{
-    AdlistFetcher, HostResolutionError, HostResolver, IngestJournal, RuleStore, StoreError,
+    AdlistFetcher, HostResolutionError, HostResolver, IngestJournal, ManualRules, RuleStore,
+    StoreError,
 };
 pub use infrastructure::file_fetcher::FileAdlistFetcher;
 pub use infrastructure::http_fetcher::{HttpAdlistFetcher, HttpFetcherError};

@@ -30,6 +30,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1405,6 +1414,7 @@ dependencies = [
  "rustix",
  "styx-core",
  "styx-dnssec",
+ "styx-filtering",
  "styx-net",
  "styx-proto",
  "styx-recursion",
@@ -1444,18 +1454,23 @@ dependencies = [
 name = "styx-filtering"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
  "rcgen",
  "rustls",
+ "serde",
  "stats_alloc",
  "styx-core",
  "styx-proto",
+ "styx-testkit",
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "webpki-roots",
