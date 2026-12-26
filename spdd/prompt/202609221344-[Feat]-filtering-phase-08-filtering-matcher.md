@@ -1856,7 +1856,10 @@ follows.)*
   they belong to the home: its public IPv4 addresses, and any public IPv6 address with
   other first 64 bits. Examples of the latter are the router's address on the provider's
   side, a prefix on the same link that styx has no address in, or only a deprecated one,
-  and every device when styx runs in a container with a network of its own. The opposite
+  and every device when styx runs in a container with a network of its own. The public
+  IPv4 address is an accepted risk that is easy to use: the server that redirects sees it
+  as the source of the connection. It can redirect to that address, and the request lands
+  on a router that serves its admin page there to clients of the local network. The opposite
   is not covered either: a private address may lie beyond the router, on the provider's
   network, and a server there keeps the right to redirect into the home. That takes a list
   whose host resolves to such an address, as by a forged DNS answer, and control of what
