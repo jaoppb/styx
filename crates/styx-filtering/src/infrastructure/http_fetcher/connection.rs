@@ -73,7 +73,10 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
             });
         let mut errors: BTreeMap<usize, String> = refused
             .into_iter()
-            .map(|(order, address)| (order, refusal(address)))
+            .map(|(order, address)| {
+                tracing::debug!(%address, "out of reach for a redirect");
+                (order, refusal(address))
+            })
             .collect();
         let mut waiting = within_reach.into_iter();
         let mut attempts = JoinSet::new();
@@ -140,7 +143,6 @@ impl<R: HostResolver> HttpAdlistFetcher<R> {
 }
 
 fn refusal(address: IpAddr) -> String {
-    tracing::debug!(%address, "out of reach for a redirect");
     format!("{address}: a redirect from outside the local network may not lead here")
 }
 

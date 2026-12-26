@@ -1,7 +1,16 @@
+use std::io::Write;
+use std::sync::Mutex;
+
 use tokio::net::TcpSocket;
+use tracing::subscriber::{set_default, DefaultGuard, NoSubscriber};
+use tracing::Dispatch;
 
 use super::redirects::found;
 use super::*;
+use crate::domain::adlist::{AdlistDefinition, AdlistId, AdlistSource};
+use crate::domain::ports::AdlistFetcher;
+use crate::infrastructure::file_fetcher::FileAdlistFetcher;
+use crate::infrastructure::source_fetcher::SourceAdlistFetcher;
 
 /// Stands for a public address, since a test cannot start a server on a real one.
 const PUBLIC: Ipv4Addr = Ipv4Addr::new(127, 0, 3, 1);
@@ -11,6 +20,46 @@ const OWN: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const PRIVATE: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 1);
 /// Stands for an address that may be anywhere, such as a 6to4 one.
 const SPECIAL: Ipv4Addr = Ipv4Addr::new(127, 0, 4, 1);
+
+/// What the thread of one test logged.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct LogGuard {
+    _log: DefaultGuard,
+    /// While only one subscriber exists, `tracing` lets the first thread that reaches an event
+    /// decide for the whole process whether it is enabled, and other tests have no subscriber.
+    _second: Dispatch,
+}
+
+impl Log {
+    fn install(&self) -> LogGuard {
+        let log = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || log.clone())
+            .finish();
+        LogGuard {
+            _log: set_default(subscriber),
+            _second: Dispatch::new(NoSubscriber::default()),
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
 
 fn fetcher_resolving_to(addresses: &[Ipv4Addr]) -> HttpAdlistFetcher<FixedResolver> {
     let addresses = addresses.iter().copied().map(IpAddr::from).collect();
@@ -158,6 +207,42 @@ async fn a_public_address_of_the_own_network_is_local() {
     let url = AdlistUrl::parse(&url_at(&own)).unwrap();
     let staged = fetcher.fetch(&url, BYTE_LIMIT).await;
     assert_eq!(staged.unwrap().bytes(), BODY.as_bytes());
+}
+
+/// One address is refused before a connection and the other only after it.
+#[tokio::test]
+async fn each_refused_address_is_logged_once_within_the_span_of_its_fetch() {
+    let own = start_on(OWN, 0, |_| ok("", BODY)).await;
+    let moved = own.url("http", "/list");
+    let public = start_on(PUBLIC, 0, move |_| found(&moved)).await;
+    let url = AdlistUrl::parse(&url_at(&public)).unwrap();
+    let definition = AdlistDefinition {
+        id: AdlistId::new(7),
+        source: AdlistSource::Url(url),
+        stale: None,
+    };
+    let fetcher = SourceAdlistFetcher::new(
+        FileAdlistFetcher::new(TIME_LIMIT),
+        fetcher_resolving_to(&[PRIVATE, OWN]),
+    );
+
+    let log = Log::default();
+    let guard = log.install();
+    let fetched = fetcher.fetch(&definition, BYTE_LIMIT).await;
+    drop(guard);
+
+    assert_failed_with(fetched, "may not lead here");
+    let text = log.text();
+    let refusals: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("out of reach") || line.contains("may not lead here"))
+        .collect();
+    assert_eq!(refusals.len(), 2, "{text}");
+    let span = format!("fetch_adlist{{list=7 source={}", definition.source);
+    for (line, address) in refusals.iter().zip([PRIVATE, OWN]) {
+        assert!(line.contains(&span), "{line}");
+        assert!(line.contains(&address.to_string()), "{line}");
+    }
 }
 
 /// The other tests of this file replace the check that `new` sets. `0.0.0.0` is neither local
