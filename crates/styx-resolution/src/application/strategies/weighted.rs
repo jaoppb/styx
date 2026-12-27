@@ -4,8 +4,12 @@
 //! returning the selected winner first with the remaining available members
 //! serving as sequential fallbacks.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
+
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 
 use crate::domain::selection::{rotate, MemberView, Selection, SelectionStrategy, StrategyName};
 use crate::domain::weight::Weight;
@@ -13,18 +17,33 @@ use crate::domain::weight::Weight;
 /// Selects candidate upstreams weighted by their configured relative weight.
 #[derive(Debug, Default)]
 pub struct Weighted {
-    draw_counter: AtomicU64,
+    rng: Mutex<Option<Box<StdRng>>>,
     rr_fallback_cursor: AtomicUsize,
 }
 
 impl Weighted {
-    /// Creates a new `Weighted` strategy.
+    /// Creates a new `Weighted` strategy, lazily seeded from OS entropy on first draw.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            draw_counter: AtomicU64::new(0),
+            rng: Mutex::new(None),
             rr_fallback_cursor: AtomicUsize::new(0),
         }
+    }
+
+    /// Creates a new `Weighted` strategy seeded deterministically from `seed`.
+    #[must_use]
+    pub fn with_seed(seed: u64) -> Self {
+        Self {
+            rng: Mutex::new(Some(Box::new(StdRng::seed_from_u64(seed)))),
+            rr_fallback_cursor: AtomicUsize::new(0),
+        }
+    }
+
+    fn draw_target(&self, total_weight: u64) -> u64 {
+        let mut guard = self.rng.lock().unwrap_or_else(PoisonError::into_inner);
+        let rng = guard.get_or_insert_with(|| Box::new(rand::make_rng()));
+        rng.random_range(..total_weight)
     }
 
     fn select_round_robin(&self, available: &[&MemberView]) -> Selection {
@@ -64,10 +83,7 @@ impl SelectionStrategy for Weighted {
             return self.select_round_robin(&available);
         }
 
-        let draw_idx = self.draw_counter.fetch_add(1, Ordering::Relaxed);
-        let draw_target = draw_idx
-            .checked_rem(u64::from(total_weight.value()))
-            .unwrap_or(0);
+        let draw_target = self.draw_target(u64::from(total_weight.value()));
 
         let mut cumulative: u64 = 0;
         let mut winner_idx = 0;
@@ -139,28 +155,80 @@ mod tests {
 
     #[test]
     fn test_weighted_proportional_distribution() {
-        let strat = Weighted::new();
+        let strat = Weighted::with_seed(0x57_78_10_85);
         let now = Instant::now();
+        let heavy_id = UpstreamId::new("heavy");
+        let light_id = UpstreamId::new("light");
         let candidates = vec![
             make_weighted_view("heavy", 3, true),
             make_weighted_view("light", 1, true),
         ];
 
-        let mut heavy_count = 0;
-        let mut light_count = 0;
-
-        for _ in 0..40 {
+        let mut picks = Vec::with_capacity(4_000);
+        for _ in 0..4_000 {
             let Selection::Sequential(ids) = strat.select(&candidates, now) else {
-                continue;
+                panic!("expected sequential selection");
             };
-            match ids.first() {
-                Some(id) if id == &UpstreamId::new("heavy") => heavy_count += 1,
-                Some(id) if id == &UpstreamId::new("light") => light_count += 1,
-                _ => {}
-            }
+            picks.push(ids[0].clone());
         }
 
-        assert_eq!(heavy_count, 30);
-        assert_eq!(light_count, 10);
+        let heavy_count = picks.iter().filter(|id| *id == &heavy_id).count();
+        let light_count = picks.iter().filter(|id| *id == &light_id).count();
+        assert_eq!(heavy_count + light_count, 4_000);
+        assert!(
+            (2_850..=3_150).contains(&heavy_count),
+            "expected heavy_count within ±5% relative of 3000 (2850..=3150), got {heavy_count}"
+        );
+
+        for period in 1..=64 {
+            let repeats_with_period = picks
+                .iter()
+                .zip(picks.iter().skip(period))
+                .all(|(a, b)| a == b);
+            assert!(
+                !repeats_with_period,
+                "weighted sequence repeated with fixed period {period}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_weighted_same_seed_is_deterministic_and_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Weighted>();
+
+        let now = Instant::now();
+        let candidates = vec![
+            make_weighted_view("a", 3, true),
+            make_weighted_view("b", 1, true),
+        ];
+        let first = Weighted::with_seed(42);
+        let second = Weighted::with_seed(42);
+        for _ in 0..32 {
+            assert_eq!(
+                first.select(&candidates, now),
+                second.select(&candidates, now)
+            );
+        }
+    }
+
+    #[test]
+    fn test_weighted_new_lazily_seeds_and_selects_all_available() {
+        let strat = Weighted::new();
+        let now = Instant::now();
+        let a = UpstreamId::new("a");
+        let b = UpstreamId::new("b");
+        let candidates = vec![
+            make_weighted_view("a", 3, true),
+            make_weighted_view("b", 1, true),
+        ];
+
+        for _ in 0..4 {
+            let Selection::Sequential(ids) = strat.select(&candidates, now) else {
+                panic!("expected sequential selection");
+            };
+            assert_eq!(ids.len(), 2);
+            assert!(ids.contains(&a) && ids.contains(&b));
+        }
     }
 }

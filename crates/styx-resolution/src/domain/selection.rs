@@ -19,9 +19,16 @@ pub enum StrategyName {
     /// Round-robin across available upstreams.
     RoundRobin,
     /// Send query concurrently to all available upstreams.
+    ///
+    /// # Privacy Warning
+    /// Every query is broadcast to all available members simultaneously, revealing
+    /// lookup traffic to every configured provider at once. Prefer `Fastest` when
+    /// you want low latency without broadcasting every query.
     Race,
     /// Draw candidate upstream proportionally to its assigned weight.
     Weighted,
+    /// Order available upstreams by lowest smoothed round-trip time (SRTT).
+    Fastest,
 }
 
 /// A read-only projection of a pool member presented to selection strategies.

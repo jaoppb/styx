@@ -29,7 +29,9 @@ pub use cache_stats_logger::CacheStatsLogger;
 pub use pipeline::Pipeline;
 pub use pool::{PoolMember, UpstreamPool};
 pub use probe_scheduler::ProbeScheduler;
-pub use strategies::{ConfiguredStrategy, OrderedFailover, RaceAll, RoundRobin, Weighted};
+pub use strategies::{
+    ConfiguredStrategy, LowestLatency, OrderedFailover, RaceAll, RoundRobin, Weighted,
+};
 pub use terminal::{PoolTerminal, RefusedTerminal, TerminalHandler};
 pub use trial_guard::TrialGuard;
 pub use validation::NoValidation;
