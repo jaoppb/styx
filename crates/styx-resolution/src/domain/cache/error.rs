@@ -72,4 +72,15 @@ pub enum CacheError {
     /// Attempted to construct an RRset with no RDATA.
     #[error("RRset must contain at least one RDATA record")]
     EmptyRRset,
+
+    /// Prefetch hit threshold must be at least 2 when prefetch is enabled.
+    #[error("prefetch_min_hits ({min_hits}) must be at least 2 when prefetch is enabled")]
+    InvalidPrefetchMinHits {
+        /// Configured minimum hit count.
+        min_hits: u64,
+    },
+
+    /// Prefetch concurrency bound must be at least 1 when prefetch is enabled.
+    #[error("prefetch_max_concurrent must be greater than zero when prefetch is enabled")]
+    ZeroPrefetchConcurrency,
 }

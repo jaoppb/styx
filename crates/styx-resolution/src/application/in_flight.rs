@@ -191,6 +191,7 @@ pub(crate) struct FlightContext<A, S, U, C, V> {
     pub(crate) admission: crate::domain::cache::admission::Admission,
     pub(crate) validator: std::sync::Arc<V>,
     pub(crate) clock: std::sync::Arc<C>,
+    pub(crate) prefetch: Option<std::sync::Arc<crate::application::prefetch::PrefetchTracker>>,
     pub(crate) question: Question,
     pub(crate) deadline: std::time::Instant,
 }

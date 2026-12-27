@@ -161,6 +161,13 @@ addr = "9.9.9.9:53"
 # ttl_floor_secs = 5
 # ttl_ceiling_secs = 86400
 # negative_ttl_ceiling_secs = 300
+# Background prefetch for popular entries hit inside the final 10% of their effective
+# TTL. Enabled by default and automatically skipped when the effective pool uses `race`.
+# When enabled, `prefetch_min_hits` must be at least 2 (a name hit once is never
+# prefetched) and `prefetch_max_concurrent` must be at least 1.
+# prefetch_enabled = true
+# prefetch_min_hits = 2
+# prefetch_max_concurrent = 16
 
 # Encrypted inbound: DNS over TLS (RFC 7858) and DNS over HTTPS over HTTP/2 (RFC 8484),
 # in front of the same pipeline as UDP and TCP. Off unless enabled. With both cert_path and

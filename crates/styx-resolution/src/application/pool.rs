@@ -415,6 +415,12 @@ where
     pub fn members(&self) -> &[PoolMember<U>] {
         &self.members
     }
+
+    /// Returns the name of this pool's configured selection strategy.
+    #[must_use]
+    pub fn strategy_name(&self) -> crate::domain::selection::StrategyName {
+        self.strategy.name()
+    }
 }
 
 pub(crate) fn record_span_outcome(

@@ -3,22 +3,22 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use styx_core::{Clock, Upstream, UpstreamKind};
+use styx_core::{Clock, Upstream};
 use styx_proto::Question;
 
 use crate::application::cache_config::CacheConfig;
-use crate::application::in_flight::{
-    map_flight_error, FlightContext, ShardedFlights, SharedAnswer, SharedOutcome, SharedResult,
+use crate::application::cache_flight::{
+    apply_and_log, finish_for_caller, resolve_coalesced_owned, run_flight,
 };
+use crate::application::in_flight::{FlightContext, ShardedFlights, SharedAnswer, SharedResult};
 use crate::application::pool::UpstreamPool;
+use crate::application::prefetch::{spawn_prefetch, PrefetchConfig, PrefetchTracker};
 use crate::application::terminal::TerminalHandler;
 use crate::application::validation::NoValidation;
-use crate::application::verdict::{apply_verdict, Caching, NotCached, Terms};
-use crate::application::verdict_events::{JudgedAnswer, RunningValidation};
+use crate::application::verdict::{Caching, NotCached};
 use crate::domain::answer::{ResolutionOutcome, ResolutionResponse, ResolvedSource};
 use crate::domain::cache::admission::Admission;
-use crate::domain::cache::admission_request::AdmissionRequest;
-use crate::domain::cache::capacity::DEFAULT_SHARDS;
+use crate::domain::cache::capacity::{DEFAULT_MAX_ENTRIES, DEFAULT_SHARDS};
 use crate::domain::cache::entry::CacheEntry;
 use crate::domain::cache::error::CacheError;
 use crate::domain::cache::key::CacheKey;
@@ -26,9 +26,9 @@ use crate::domain::cache::port::{AnswerCache, Lookup};
 use crate::domain::client_reply::RequestedDnssec;
 use crate::domain::conditional::ConditionalRoutes;
 use crate::domain::error::PipelineError;
-use crate::domain::ports::validation::{Disposition, ResponseValidator, Validation};
+use crate::domain::ports::validation::ResponseValidator;
 use crate::domain::request::RequestContext;
-use crate::domain::selection::SelectionStrategy;
+use crate::domain::selection::{SelectionStrategy, StrategyName};
 
 /// Resolution terminal stage integrating the answer cache with the upstream pool.
 ///
@@ -48,6 +48,7 @@ pub struct CacheStage<A, S, U, C, V = NoValidation> {
     clock: Arc<C>,
     query_timeout: Duration,
     flights: Arc<ShardedFlights<CacheKey, SharedResult>>,
+    prefetch: Option<Arc<PrefetchTracker>>,
 }
 
 impl<A, S, U, C> CacheStage<A, S, U, C>
@@ -67,13 +68,20 @@ where
         clock: Arc<C>,
         query_timeout: Duration,
     ) -> Self {
-        Self::with_admission_and_shards(
+        let prefetch = PrefetchTracker::from_config(
+            config.prefetch,
+            config.capacity.max_entries(),
+            config.shards,
+        )
+        .map(Arc::new);
+        Self::with_settings(
             cache,
             pool,
             Admission::new(config.ttl),
             clock,
             query_timeout,
             config.shards,
+            prefetch,
         )
     }
 
@@ -86,23 +94,31 @@ where
         clock: Arc<C>,
         query_timeout: Duration,
     ) -> Self {
-        Self::with_admission_and_shards(
+        let prefetch = PrefetchTracker::from_config(
+            PrefetchConfig::default(),
+            DEFAULT_MAX_ENTRIES,
+            DEFAULT_SHARDS,
+        )
+        .map(Arc::new);
+        Self::with_settings(
             cache,
             pool,
             admission,
             clock,
             query_timeout,
             DEFAULT_SHARDS,
+            prefetch,
         )
     }
 
-    fn with_admission_and_shards(
+    fn with_settings(
         cache: Arc<A>,
         pool: Arc<UpstreamPool<S, U, C>>,
         admission: Admission,
         clock: Arc<C>,
         query_timeout: Duration,
         shards: usize,
+        prefetch: Option<Arc<PrefetchTracker>>,
     ) -> Self {
         Self {
             cache,
@@ -113,6 +129,7 @@ where
             clock,
             query_timeout,
             flights: Arc::new(ShardedFlights::new(shards)),
+            prefetch,
         }
     }
 
@@ -131,6 +148,7 @@ where
             clock: self.clock,
             query_timeout: self.query_timeout,
             flights: self.flights,
+            prefetch: self.prefetch,
         }
     }
 }
@@ -166,26 +184,6 @@ where
         &self.pool
     }
 
-    fn handle_cache_hit(
-        &self,
-        ctx: &RequestContext,
-        entry: &CacheEntry,
-    ) -> Result<ResolutionResponse, PipelineError> {
-        let now = self.clock.now_monotonic();
-        let message = entry
-            .to_response(now, RequestedDnssec::of(&ctx.query))
-            .map_err(|e| PipelineError::Internal(e.to_string()))?;
-
-        let outcome = ResolutionOutcome::Resolved {
-            source: ResolvedSource::CacheHit,
-            rcode: message.header.rcode,
-            cacheable: true,
-            authentic_data: message.header.authentic_data,
-        };
-
-        Ok(ResolutionResponse::new(message, outcome))
-    }
-
     /// In-flight count across all shards (test helper).
     #[cfg(test)]
     pub(crate) fn in_flight_count(&self) -> usize {
@@ -201,6 +199,58 @@ where
     C: Clock + 'static,
     V: ResponseValidator,
 {
+    fn handle_cache_hit(
+        &self,
+        ctx: &RequestContext,
+        key: &CacheKey,
+        question: &Question,
+        entry: &CacheEntry,
+    ) -> Result<ResolutionResponse, PipelineError> {
+        let now = self.clock.now_monotonic();
+        let message = entry
+            .to_response(now, RequestedDnssec::of(&ctx.query))
+            .map_err(|e| PipelineError::Internal(e.to_string()))?;
+        self.maybe_prefetch(key, question, entry, now);
+        let outcome = ResolutionOutcome::Resolved {
+            source: ResolvedSource::CacheHit,
+            rcode: message.header.rcode,
+            cacheable: true,
+            authentic_data: message.header.authentic_data,
+        };
+        Ok(ResolutionResponse::new(message, outcome))
+    }
+
+    fn maybe_prefetch(
+        &self,
+        key: &CacheKey,
+        question: &Question,
+        entry: &CacheEntry,
+        now: Instant,
+    ) {
+        let Some(tracker) = &self.prefetch else {
+            return;
+        };
+        let pool = self
+            .conditional
+            .route(&question.qname)
+            .unwrap_or(&self.pool);
+        if pool.strategy_name() == StrategyName::Race {
+            return;
+        }
+        let Some(permit) = tracker.record_hit_and_claim(key, entry.deadline().at(), now) else {
+            return;
+        };
+        let refresh_deadline = now.checked_add(self.query_timeout).unwrap_or(now);
+        let flights = Arc::clone(&self.flights);
+        let flight = self.flight_context(question.clone(), refresh_deadline);
+        let prefetch_key = key.clone();
+        spawn_prefetch(prefetch_key.clone(), permit, async move {
+            resolve_coalesced_owned(flights, flight, prefetch_key)
+                .await
+                .map(|_| ())
+        });
+    }
+
     async fn resolve_uncacheable(
         &self,
         ctx: &RequestContext,
@@ -229,24 +279,12 @@ where
         question: Question,
         deadline: Instant,
     ) -> SharedResult {
-        let remaining = deadline.saturating_duration_since(self.clock.now_monotonic());
-        if remaining.is_zero() {
-            return Err(PipelineError::Internal("query deadline exceeded".into()));
-        }
-        let outcome = self
-            .flights
-            .join_or_lead_for(key, remaining, move || {
-                let flight = self.flight_context(question, deadline);
-                async move {
-                    match tokio::time::timeout(remaining, run_flight(flight, true)).await {
-                        Ok(result) => result,
-                        Err(_) => Err(PipelineError::Internal("query deadline exceeded".into())),
-                    }
-                }
-            })
-            .await
-            .map_err(map_flight_error)?;
-        outcome.value
+        resolve_coalesced_owned(
+            Arc::clone(&self.flights),
+            self.flight_context(question, deadline),
+            key,
+        )
+        .await
     }
 
     fn flight_context(
@@ -261,114 +299,11 @@ where
             admission: self.admission.clone(),
             validator: Arc::clone(&self.validator),
             clock: Arc::clone(&self.clock),
+            prefetch: self.prefetch.clone(),
             question,
             deadline,
         }
     }
-}
-
-/// Resolves `question` upstream, validates main-pool answers, and admits cacheable entries
-/// **before returning** so `SingleFlight` clears the entry only after the cache is filled.
-///
-/// Conditional routes are not validated: such domains are local ones an operator sends to a
-/// LAN server, and building their chain would ask the main pool — the public upstreams —
-/// about the very names the route keeps off them. They are served as unvalidated, without AD
-/// and never refused, the way a validating resolver's `domain-insecure` list treats them.
-async fn run_flight<A, S, U, C, V>(
-    flight: FlightContext<A, S, U, C, V>,
-    admit: bool,
-) -> SharedResult
-where
-    A: AnswerCache,
-    S: SelectionStrategy,
-    U: Upstream + Clone + 'static,
-    C: Clock,
-    V: ResponseValidator,
-{
-    let route = flight.conditional.route(&flight.question.qname);
-    let pool = route.unwrap_or(&flight.pool);
-    let upstream_resp = pool.resolve(&flight.question, flight.deadline).await?;
-    let source = match upstream_resp.kind {
-        UpstreamKind::Forwarder => ResolvedSource::Upstream,
-        UpstreamKind::Recursor => ResolvedSource::Recursion,
-    };
-    let mut message = upstream_resp.message;
-    let answer = JudgedAnswer {
-        question: &flight.question,
-        answered_by: &upstream_resp.answered_by,
-    };
-    let validation = match route {
-        Some(_) => Validation::UNVALIDATED,
-        None => validate(flight.validator.as_ref(), answer, &message, flight.deadline).await,
-    };
-    let outcome = match validation.disposition {
-        Disposition::Refuse => SharedOutcome::Refused { message },
-        Disposition::Admit { .. } => {
-            let terms = Terms {
-                checking_disabled: false,
-                now: flight.clock.now_utc(),
-                ttl: *flight.admission.ttl(),
-            };
-            let caching = apply_verdict(&mut message, validation, terms)?;
-            if admit && caching == Caching::Allowed {
-                let now = flight.clock.now_monotonic();
-                let request = AdmissionRequest::new(&flight.question, &message, source.into(), now)
-                    .map_err(|e| PipelineError::Internal(e.to_string()))?;
-                let _ = flight.cache.admit(flight.admission.evaluate(request));
-            }
-            SharedOutcome::Admitted { message, caching }
-        }
-    };
-    Ok(SharedAnswer {
-        answered_by: upstream_resp.answered_by,
-        source,
-        status: validation.status,
-        outcome,
-    })
-}
-
-async fn validate<V: ResponseValidator>(
-    validator: &V,
-    answer: JudgedAnswer<'_>,
-    message: &styx_proto::Message,
-    deadline: Instant,
-) -> Validation {
-    let running = RunningValidation::of(answer);
-    let validation = validator.validate(message, deadline).await;
-    running.end();
-    validation
-}
-
-fn apply_and_log(
-    question: &Question,
-    checking_disabled: bool,
-    shared: SharedAnswer,
-) -> Result<(styx_proto::Message, ResolvedSource, Caching), PipelineError> {
-    let SharedAnswer {
-        answered_by,
-        source,
-        status,
-        outcome,
-    } = shared;
-    let answer = JudgedAnswer {
-        question,
-        answered_by: &answered_by,
-    };
-    let applied = outcome.into_validated(source, status, checking_disabled);
-    match &applied {
-        Ok((_, _, caching)) => answer.log_applied(status, &Ok(*caching)),
-        Err(err) => answer.log_applied(status, &Err(err.clone())),
-    }
-    applied
-}
-
-fn finish_for_caller(
-    question: &Question,
-    checking_disabled: bool,
-    shared: SharedAnswer,
-) -> Result<ResolutionResponse, PipelineError> {
-    let (message, source, caching) = apply_and_log(question, checking_disabled, shared)?;
-    Ok(SharedAnswer::response(message, source, caching))
 }
 
 impl<A, S, U, C, V> TerminalHandler for CacheStage<A, S, U, C, V>
@@ -403,7 +338,7 @@ where
         };
 
         match self.cache.lookup(&key) {
-            Lookup::Hit(entry) => self.handle_cache_hit(ctx, &entry),
+            Lookup::Hit(entry) => self.handle_cache_hit(ctx, &key, question, &entry),
             Lookup::Miss | Lookup::Expired => {
                 let shared = self
                     .resolve_coalesced(key, question.clone(), deadline)

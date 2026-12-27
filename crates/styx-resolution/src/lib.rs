@@ -16,8 +16,8 @@ pub mod infrastructure;
 // Public re-exports for convenience
 pub use application::{
     CacheConfig, CacheStage, CacheStatsLogger, ConfiguredStrategy, NoValidation, OrderedFailover,
-    Pipeline, PoolMember, PoolTerminal, ProbeScheduler, RaceAll, RefusedTerminal, RoundRobin,
-    TerminalHandler, TrialGuard, UpstreamPool, Weighted,
+    Pipeline, PoolMember, PoolTerminal, PrefetchConfig, ProbeScheduler, RaceAll, RefusedTerminal,
+    RoundRobin, TerminalHandler, TrialGuard, UpstreamPool, Weighted,
 };
 pub use domain::answer::{
     AnswerSource, ForgedAnswer, ForgedSource, ResolutionOutcome, ResolutionResponse,

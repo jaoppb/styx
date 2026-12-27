@@ -7,6 +7,7 @@
 use serde::Deserialize;
 use styx_proto::Ttl;
 
+use crate::application::prefetch::PrefetchConfig;
 use crate::domain::cache::bytes::HeapBytes;
 use crate::domain::cache::capacity::{CacheCapacity, DEFAULT_SHARDS};
 use crate::domain::cache::error::CacheError;
@@ -22,6 +23,8 @@ pub struct CacheConfig {
     pub shards: usize,
     /// The clamps applied to the TTL of every admitted answer.
     pub ttl: TtlPolicy,
+    /// Background refresh settings for popular entries nearing expiry.
+    pub prefetch: PrefetchConfig,
 }
 
 impl Default for CacheConfig {
@@ -30,6 +33,7 @@ impl Default for CacheConfig {
             capacity: CacheCapacity::default(),
             shards: DEFAULT_SHARDS,
             ttl: TtlPolicy::default(),
+            prefetch: PrefetchConfig::default(),
         }
     }
 }
@@ -48,6 +52,9 @@ struct RawCache {
     ttl_floor_secs: Option<u32>,
     ttl_ceiling_secs: Option<u32>,
     negative_ttl_ceiling_secs: Option<u32>,
+    prefetch_enabled: Option<bool>,
+    prefetch_min_hits: Option<u64>,
+    prefetch_max_concurrent: Option<usize>,
 }
 
 impl CacheConfig {
@@ -57,8 +64,8 @@ impl CacheConfig {
     /// # Errors
     /// Returns [`ConfigError::Toml`] for malformed TOML or an unknown key, and
     /// [`ConfigError::Invalid`] when the bounds cannot be split across the shards (no
-    /// shards, fewer entries than shards, or a byte share too small for one answer) or
-    /// when the TTL floor exceeds the TTL ceiling.
+    /// shards, fewer entries than shards, or a byte share too small for one answer), when
+    /// the TTL floor exceeds the TTL ceiling, or when prefetch settings are invalid.
     pub fn from_toml_str(content: &str) -> Result<Self, ConfigError> {
         let file: RawFile = toml::from_str(content)?;
         let defaults = Self::default();
@@ -73,6 +80,7 @@ impl CacheConfig {
             ),
             shards: raw.shards.unwrap_or(defaults.shards),
             ttl: ttl_policy(&raw, &defaults.ttl)?,
+            prefetch: prefetch_config(&raw, &defaults.prefetch)?,
         };
         config
             .capacity
@@ -80,6 +88,19 @@ impl CacheConfig {
             .map_err(|error| ConfigError::Invalid(format!("[cache]: {error}")))?;
         Ok(config)
     }
+}
+
+fn prefetch_config(
+    raw: &RawCache,
+    defaults: &PrefetchConfig,
+) -> Result<PrefetchConfig, ConfigError> {
+    let enabled = raw.prefetch_enabled.unwrap_or(defaults.enabled());
+    let min_hits = raw.prefetch_min_hits.unwrap_or(defaults.min_hits());
+    let max_concurrent = raw
+        .prefetch_max_concurrent
+        .unwrap_or(defaults.max_concurrent());
+    PrefetchConfig::new(enabled, min_hits, max_concurrent)
+        .map_err(|error| ConfigError::Invalid(format!("[cache]: {error}")))
 }
 
 fn ttl_policy(raw: &RawCache, defaults: &TtlPolicy) -> Result<TtlPolicy, ConfigError> {
@@ -198,5 +219,30 @@ mod tests {
     fn an_unknown_key_is_refused() {
         let error = CacheConfig::from_toml_str("[cache]\nmax_entry = 5").expect_err("typo");
         assert!(matches!(error, ConfigError::Toml(_)));
+    }
+
+    #[test]
+    fn prefetch_keys_override_defaults_and_validate_when_enabled() {
+        let config = CacheConfig::from_toml_str(
+            "[cache]\nprefetch_enabled = true\nprefetch_min_hits = 4\nprefetch_max_concurrent = 8",
+        )
+        .expect("parses");
+        assert!(config.prefetch.enabled());
+        assert_eq!(config.prefetch.min_hits(), 4);
+        assert_eq!(config.prefetch.max_concurrent(), 8);
+
+        let disabled = CacheConfig::from_toml_str(
+            "[cache]\nprefetch_enabled = false\nprefetch_min_hits = 0\nprefetch_max_concurrent = 0",
+        )
+        .expect("disabled skips bounds");
+        assert!(!disabled.prefetch.enabled());
+
+        let low_hits = CacheConfig::from_toml_str("[cache]\nprefetch_min_hits = 1")
+            .expect_err("min hits below 2");
+        assert!(low_hits.to_string().contains("prefetch_min_hits"));
+
+        let zero_conc = CacheConfig::from_toml_str("[cache]\nprefetch_max_concurrent = 0")
+            .expect_err("zero concurrency");
+        assert!(zero_conc.to_string().contains("prefetch_max_concurrent"));
     }
 }
