@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
+use styx_proto::Ttl;
 
+use crate::domain::answer::DEFAULT_ANY_RESPONSE_TTL;
 use crate::domain::client_access::{ClientAccess, ClientNetwork};
 use crate::domain::config::PoolConfig;
 use crate::domain::error::ConfigError;
@@ -60,6 +62,8 @@ pub(super) struct RawConfig {
     pub(super) filter_aaaa: bool,
     #[serde(default = "default_doh_canary")]
     pub(super) doh_canary: bool,
+    #[serde(default = "default_any_response_ttl")]
+    pub(super) any_response_ttl_secs: u32,
     #[serde(default)]
     pub(super) allow_networks: Option<Vec<String>>,
     #[serde(default)]
@@ -89,6 +93,10 @@ const fn default_doh_canary() -> bool {
     true
 }
 
+const fn default_any_response_ttl() -> u32 {
+    DEFAULT_ANY_RESPONSE_TTL.seconds()
+}
+
 /// Infrastructure configuration loaded from a TOML file.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -106,6 +114,8 @@ pub struct ServerConfig {
     pub filter_aaaa: bool,
     /// Whether the DoH canary `use-application-dns.net` is answered NXDOMAIN.
     pub doh_canary: bool,
+    /// TTL applied to synthesized RFC 8482 `HINFO` answers to `ANY` queries.
+    pub any_response_ttl: Ttl,
     /// Which client addresses the listeners answer; every other peer is dropped unread.
     pub client_access: ClientAccess,
     /// Policy controlling supervisor retry backoff and healthy run reset.
@@ -166,6 +176,7 @@ impl ServerConfig {
             ),
             filter_aaaa: raw.filter_aaaa,
             doh_canary: raw.doh_canary,
+            any_response_ttl: Ttl::from_secs(raw.any_response_ttl_secs),
             client_access,
             supervisor,
             upstream,

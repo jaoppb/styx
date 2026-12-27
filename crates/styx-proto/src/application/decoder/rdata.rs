@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use crate::application::decoder::Decoder;
 use crate::domain::edns::EdnsOption;
 use crate::domain::error::DecodeError;
-use crate::domain::rdata::basic::{MxRdata, SoaRdata, SrvRdata, TxtRdata};
+use crate::domain::rdata::basic::{HinfoRdata, MxRdata, SoaRdata, SrvRdata, TxtRdata};
 use crate::domain::rdata::dnssec::{
     DnskeyRdata, DsRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata, RrsigRdata, TypeBitmap,
 };
@@ -25,6 +25,7 @@ impl<'a> Decoder<'a> {
             RecordType::NS => Ok(RData::Ns(self.read_name()?)),
             RecordType::PTR => Ok(RData::Ptr(self.read_name()?)),
             RecordType::SOA => self.decode_soa(),
+            RecordType::HINFO => self.decode_hinfo(rdlen),
             RecordType::MX => self.decode_mx(),
             RecordType::TXT => self.decode_txt(rdlen),
             RecordType::SRV => self.decode_srv(),
@@ -88,6 +89,31 @@ impl<'a> Decoder<'a> {
         Ok(RData::Soa(SoaRdata::new(
             mname, rname, serial, refresh, retry, expire, minimum,
         )))
+    }
+
+    fn decode_hinfo(&mut self, rdlen: usize) -> Result<RData, DecodeError> {
+        let start = self.cursor.position();
+        let cpu = self.read_character_string(start, rdlen)?;
+        let os = self.read_character_string(start, rdlen)?;
+        Ok(RData::Hinfo(HinfoRdata::new(cpu, os)))
+    }
+
+    fn read_character_string(
+        &mut self,
+        rdata_start: usize,
+        rdlen: usize,
+    ) -> Result<CharacterString, DecodeError> {
+        let consumed = self.cursor.position().saturating_sub(rdata_start);
+        if consumed >= rdlen {
+            return Err(DecodeError::RdataOverrun);
+        }
+        let len = usize::from(self.cursor.read_u8()?);
+        let next = consumed.saturating_add(1).saturating_add(len);
+        if next > rdlen {
+            return Err(DecodeError::RdataOverrun);
+        }
+        let octets = self.cursor.read_slice(len)?.to_vec();
+        Ok(CharacterString::new(octets))
     }
 
     fn decode_mx(&mut self) -> Result<RData, DecodeError> {

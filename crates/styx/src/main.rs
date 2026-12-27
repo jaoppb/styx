@@ -241,6 +241,7 @@ fn build_pipeline(
         )
         .with_locally_served(config.locally_served())
         .with_filter_aaaa(config.filter_aaaa)
+        .with_any_response_ttl(config.any_response_ttl)
         .with_terminal(cache_stage),
     )
 }

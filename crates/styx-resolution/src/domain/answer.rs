@@ -1,9 +1,15 @@
 //! DNS resolution outcome, provenance tracking, and forged answer synthesis.
 
-use styx_proto::{Header, Message, MessageKind, RecordType, ResourceRecord, ResponseCode, Ttl};
+use styx_proto::{
+    CharacterString, Header, HinfoRdata, Message, MessageKind, Question, RData, RecordClass,
+    RecordType, ResourceRecord, ResponseCode, Ttl,
+};
 
 use crate::domain::locally_served::{LocallyServedReply, LOCALLY_SERVED_TTL};
 use crate::domain::request::RequestContext;
+
+/// Default TTL for synthesized RFC 8482 §4.2 `HINFO` answers to `ANY` queries (1 hour).
+pub const DEFAULT_ANY_RESPONSE_TTL: Ttl = Ttl::from_secs(3600);
 
 /// Provenance of a resolved or forged answer.
 ///
@@ -17,6 +23,8 @@ pub enum AnswerSource {
     Blocked,
     /// Answered NODATA because the `filter_aaaa` switch is on.
     AaaaFiltered,
+    /// Answered with a synthesized RFC 8482 `HINFO` record for an `ANY` query.
+    Rfc8482,
     /// Answered by styx itself: an RFC 6303 empty zone, an RFC 6761 special-use name, or the
     /// DoH canary.
     LocallyServed,
@@ -39,6 +47,8 @@ pub enum ForgedSource {
     Blocked,
     /// Answered NODATA because the `filter_aaaa` switch is on.
     AaaaFiltered,
+    /// Answered with a synthesized RFC 8482 `HINFO` record for an `ANY` query.
+    Rfc8482,
     /// Answered by styx itself: an RFC 6303 empty zone, an RFC 6761 special-use name, or the
     /// DoH canary.
     LocallyServed,
@@ -50,6 +60,7 @@ impl ForgedSource {
             Self::LocalRecord => AnswerSource::LocalRecord,
             Self::Blocked => AnswerSource::Blocked,
             Self::AaaaFiltered => AnswerSource::AaaaFiltered,
+            Self::Rfc8482 => AnswerSource::Rfc8482,
             Self::LocallyServed => AnswerSource::LocallyServed,
         }
     }
@@ -220,6 +231,29 @@ impl ForgedAnswer {
             reply.rcode,
             LOCALLY_SERVED_TTL,
             ForgedSource::LocallyServed,
+        )
+    }
+
+    /// Constructs the RFC 8482 §4.2 synthesized `HINFO "RFC8482" ""` reply to an `ANY` query.
+    #[must_use]
+    pub fn rfc8482(ctx: &RequestContext, question: &Question, ttl: Ttl) -> Self {
+        let rdata = RData::Hinfo(HinfoRdata::new(
+            CharacterString::new(b"RFC8482".to_vec()),
+            CharacterString::new(Vec::new()),
+        ));
+        let record = ResourceRecord::new(
+            question.qname.clone(),
+            RecordType::HINFO,
+            RecordClass::In,
+            ttl,
+            rdata,
+        );
+        Self::build_with_source(
+            ctx,
+            vec![record],
+            ResponseCode::NOERROR,
+            ttl,
+            ForgedSource::Rfc8482,
         )
     }
 

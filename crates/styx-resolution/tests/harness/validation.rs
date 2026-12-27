@@ -75,7 +75,7 @@ pub fn signed_answer_of(original_ttl: u32, signed_for: u32) -> Vec<ResourceRecor
 pub fn script_of(answer: Vec<ResourceRecord>) -> ZoneScript {
     ZoneScript::new()
         .answer(QNAME, RecordType::A, answer.clone())
-        .answer(QNAME, RecordType::ANY, answer)
+        .answer(QNAME, RecordType::IXFR, answer)
 }
 
 /// The bits a client sets on its query.
@@ -246,11 +246,12 @@ impl Fixture {
             .expect("reply")
     }
 
-    /// Asks for `ANY`, a question the cache has no key for.
+    /// Asks for `IXFR`, an uncacheable meta-type question that still reaches the cache stage
+    /// (`ANY` is answered locally per RFC 8482 before reaching it).
     pub async fn ask_uncacheable(&self) -> Message {
         let mut asked = query(VALIDATING);
         if let Some(question) = asked.questions.first_mut() {
-            question.qtype = RecordType::ANY;
+            question.qtype = RecordType::IXFR;
         }
         self.send(&asked).await
     }

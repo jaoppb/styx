@@ -28,6 +28,8 @@ impl RecordType {
     pub const SOA: Self = Self { value: 6 };
     /// Domain name pointer (RFC 1035).
     pub const PTR: Self = Self { value: 12 };
+    /// Host information (RFC 1035).
+    pub const HINFO: Self = Self { value: 13 };
     /// Mail exchange (RFC 1035).
     pub const MX: Self = Self { value: 15 };
     /// Text strings (RFC 1035).
@@ -96,6 +98,7 @@ impl fmt::Display for RecordType {
             Self::CNAME => write!(f, "CNAME"),
             Self::SOA => write!(f, "SOA"),
             Self::PTR => write!(f, "PTR"),
+            Self::HINFO => write!(f, "HINFO"),
             Self::MX => write!(f, "MX"),
             Self::TXT => write!(f, "TXT"),
             Self::AAAA => write!(f, "AAAA"),

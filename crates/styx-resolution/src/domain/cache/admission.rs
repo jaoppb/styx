@@ -103,6 +103,7 @@ impl Admission {
             AnswerSource::LocalRecord
             | AnswerSource::Blocked
             | AnswerSource::AaaaFiltered
+            | AnswerSource::Rfc8482
             | AnswerSource::LocallyServed => Some(RejectReason::ForgedAnswer),
             AnswerSource::CacheHit | AnswerSource::Error => Some(RejectReason::InadmissibleSource),
             AnswerSource::Upstream | AnswerSource::Recursion => None,

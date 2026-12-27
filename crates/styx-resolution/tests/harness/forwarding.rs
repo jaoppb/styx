@@ -137,6 +137,7 @@ where
         )
         .with_locally_served(config.locally_served())
         .with_filter_aaaa(config.filter_aaaa)
+        .with_any_response_ttl(config.any_response_ttl)
         .with_terminal(Arc::new(stage));
         let sleeper = Arc::new(SystemSleeper::new());
         let server = Server::bind(config, Arc::new(pipeline), clock, sleeper)

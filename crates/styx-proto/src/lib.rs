@@ -21,7 +21,7 @@ pub use domain::header::{Header, MessageKind, Opcode, ResponseCode, ResponseCode
 pub use domain::message::Message;
 pub use domain::name::{Label, LabelRef, Name, MAX_LABEL_LEN, MAX_NAME_LEN};
 pub use domain::question::Question;
-pub use domain::rdata::basic::{MxRdata, SoaRdata, SrvRdata, TxtRdata};
+pub use domain::rdata::basic::{HinfoRdata, MxRdata, SoaRdata, SrvRdata, TxtRdata};
 pub use domain::rdata::dnssec::{
     DnskeyRdata, DsRdata, Nsec3ParamRdata, Nsec3Rdata, NsecRdata, RrsigRdata, TypeBitmap,
 };
