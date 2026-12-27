@@ -23,6 +23,9 @@ const SCHEMA: &[SchemaTable] = &[SchemaTable {
         "ttl_floor_secs",
         "ttl_ceiling_secs",
         "negative_ttl_ceiling_secs",
+        "prefetch_enabled",
+        "prefetch_min_hits",
+        "prefetch_max_concurrent",
     ],
 }];
 
@@ -34,6 +37,9 @@ fn cache_fields(raw: &RawCache) {
         ttl_floor_secs: _,
         ttl_ceiling_secs: _,
         negative_ttl_ceiling_secs: _,
+        prefetch_enabled: _,
+        prefetch_min_hits: _,
+        prefetch_max_concurrent: _,
     } = raw;
 }
 

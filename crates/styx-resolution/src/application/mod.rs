@@ -8,12 +8,14 @@
 //! logging and admin, never resolution.
 
 pub mod cache_config;
+mod cache_flight;
 pub mod cache_stage;
 pub mod cache_stats_logger;
 pub mod certificate;
 mod in_flight;
 pub mod pipeline;
 pub mod pool;
+pub mod prefetch;
 pub mod probe_scheduler;
 pub(crate) mod reply_judge;
 pub mod strategies;
@@ -29,6 +31,7 @@ pub use cache_stage::CacheStage;
 pub use cache_stats_logger::CacheStatsLogger;
 pub use pipeline::Pipeline;
 pub use pool::{PoolMember, UpstreamPool};
+pub use prefetch::PrefetchConfig;
 pub use probe_scheduler::ProbeScheduler;
 pub use strategies::{ConfiguredStrategy, OrderedFailover, RaceAll, RoundRobin, Weighted};
 pub use terminal::{PoolTerminal, RefusedTerminal, TerminalHandler};
